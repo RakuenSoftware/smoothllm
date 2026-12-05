@@ -33,10 +33,11 @@ SmoothLLM is not an inference engine, model manager, inference API or orchestrat
 | [Coherent memory research](docs/COHERENT-MEMORY-RESEARCH.md) | Intel USM, NVIDIA ATS/CDMM and memory tiering |
 | [CPU topology research](docs/CPU-TOPOLOGY-RESEARCH.md) | ISA, bandwidth, resctrl and CPU power qualification |
 | [Serving latency research](docs/SERVING-LATENCY-RESEARCH.md) | Network queues, interrupts and kernel housekeeping |
+| [Linux 7.4 integration](docs/LINUX-7.4-INTEGRATION.md) | RC source handling, patch audit and qualification |
 
 ## Status
 
-Design stage. No hardware qualification or measured performance improvements are claimed.
+Design stage. Linux 7.4 is the target kernel baseline. No hardware qualification or measured performance improvements are claimed.
 
 ## License
 
