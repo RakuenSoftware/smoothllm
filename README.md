@@ -32,6 +32,7 @@ SmoothLLM is not an inference engine, model manager, inference API or orchestrat
 | [UMA and release research](docs/UMA-RELEASE-RESEARCH.md) | Shared-memory accelerators and kernel/driver qualification |
 | [Coherent memory research](docs/COHERENT-MEMORY-RESEARCH.md) | Intel USM, NVIDIA ATS/CDMM and memory tiering |
 | [CPU topology research](docs/CPU-TOPOLOGY-RESEARCH.md) | ISA, bandwidth, resctrl and CPU power qualification |
+| [Serving latency research](docs/SERVING-LATENCY-RESEARCH.md) | Network queues, interrupts and kernel housekeeping |
 
 ## Status
 
