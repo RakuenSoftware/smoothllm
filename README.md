@@ -34,6 +34,7 @@ SmoothLLM is not an inference engine, model manager, inference API or orchestrat
 | [CPU topology research](docs/CPU-TOPOLOGY-RESEARCH.md) | ISA, bandwidth, resctrl and CPU power qualification |
 | [Serving latency research](docs/SERVING-LATENCY-RESEARCH.md) | Network queues, interrupts and kernel housekeeping |
 | [Linux 7.4 integration](docs/LINUX-7.4-INTEGRATION.md) | RC source handling, patch audit and qualification |
+| [Kernel profile training](docs/KERNEL-PROFILE-TRAINING.md) | AutoFDO, Propeller, training and holdout validation |
 
 ## Status
 
