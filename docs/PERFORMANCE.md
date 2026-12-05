@@ -21,6 +21,9 @@ Discover -> measure -> evaluate -> optimize -> validate -> persist. Benchmark CP
 - Storage: NVMe/Optane, read-ahead, I/O scheduler, mmap versus buffered loading, model cache, ZFS ARC limits and optional dataset snapshots. Avoid duplicate caching and starving inference memory.
 - Telemetry: scheduler wait, GPU submission/fence latency, utilization, page faults, migrations, transfer bandwidth, storage stalls, power and thermal throttling; use sampled low-overhead instrumentation.
 
+## Intel heterogeneous compute
+Benchmark P-core/E-core placement on hybrid CPUs using hardware feedback and actual topology. Candidate policies place latency-sensitive dispatch on P-cores and management, downloads, telemetry and housekeeping on E-cores; benchmark tokenization and tensor workers on P-cores versus all cores. Verify BORE interaction with asymmetric scheduling; avoid rigid affinity defaults. Evaluate Xe compute scheduling, preemption and memory migration under sustained inference without compromising recovery. Integrated GPU workloads contend for system memory bandwidth; measure CPU/GPU concurrency and shared allocations. Qualify AMX on supported Xeon/Core hardware with OS permission and engine support. OpenVINO NPU auxiliary inference is a later energy-efficiency experiment; measure whole-system energy and operator coverage.
+
 ## Native builds
 Keep shared kernel inclusive (x86-64-v2). Engine builds can target v2/v3 (AVX2/FMA), v4 (AVX-512), Zen 2/3/4/5, Intel AMX where OS and hardware support it, and ARM64 NEON/SVE. Select only after checking CPU and OS feature support. Prefer runtime dispatch where practical. Evaluate PGO/LTO/native compilation against reproducible generic builds; maintain fallback and build provenance.
 
