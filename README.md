@@ -6,7 +6,7 @@ Based on Debian Trixie and [SmoothKernel](https://github.com/RakuenSoftware/smoo
 
 ## Design goals
 
-- Native ROCm, CUDA, Vulkan and CPU execution, with optional isolated runtimes where compatibility requires them.
+- Native ROCm, CUDA, Intel SYCL/Level Zero, Vulkan and CPU execution, with optional isolated runtimes where compatibility requires them.
 - One shared kernel, including BORE and independently validated heterogeneous compute improvements.
 - Automatic hardware discovery, benchmarking, calibration and topology-aware model placement.
 - Runtime-independent inference orchestration and architecture-specific binaries.
@@ -20,7 +20,7 @@ SmoothLLM is not an inference engine. It coordinates existing engines and optimi
 | Document | Scope |
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | System boundaries, SmoothGUI, services and installation |
-| [GPU compatibility](docs/GPU-COMPATIBILITY.md) | ROCm, CUDA, Vulkan, native runtimes and release qualification |
+| [GPU compatibility](docs/GPU-COMPATIBILITY.md) | ROCm, CUDA, Intel compute, Vulkan, native runtimes and release qualification |
 | [Performance design](docs/PERFORMANCE.md) | BORE, kernel changes, calibration, topology and memory placement |
 | [Benchmarks](docs/BENCHMARKS.md) | Baselines, workloads, metrics and release gates |
 | [Roadmap](docs/ROADMAP.md) | Milestones, acceptance criteria and open decisions |
