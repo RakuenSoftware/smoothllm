@@ -4,20 +4,19 @@ Design-stage milestones, not delivery commitments.
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| 0.1 | Debian/SmoothKernel bootable headless image, hardware probe, native llama.cpp CPU/HIP/CUDA/SYCL/Vulkan, SmoothGUI integration contract | Boot and correct inference on qualified AMD, NVIDIA and Intel reference systems; recovery path |
-| 0.2 | Hardware calibration, native build variants, benchmark suite, runtime manifests | Reproducible baselines and persisted profiles; measurable comparisons |
-| 0.3 | Topology-aware placement, hybrid memory, multi-GPU and tuning | Correctness and stability under pressure; placement and fallback validated |
-| 0.4 | Additional engines, management and inference APIs, versioned updates | Engine capability contracts, authenticated endpoints, upgrade/rollback |
-| 0.5 | Advanced kernel research, concurrent serving, optional memory/agent integrations and qualified NPU orchestration | Isolated BORE and tuning measurements; resource isolation |
-| 1.0 | Qualified appliance | Published support matrix, reproducible releases, signed packages, regression gates, documented recovery |
-| 2.x | Optional distributed inference, heterogeneous accelerator research | Explicit network/topology qualification |
+| 0.1 | Headless Debian/SmoothKernel image, native CPU/HIP/CUDA/SYCL/Vulkan packages, SmoothGUI administration | Boot and run unmodified upstream inference software on qualified AMD/NVIDIA/Intel hardware; recovery |
+| 0.2 | Reproducible OS benchmark suite, hardware diagnostics, driver/runtime manifests | Controlled Debian/Ubuntu/CachyOS comparisons and compatibility evidence |
+| 0.3 | Shared kernel experiments and LLM-specific system tuning | Isolated BORE, memory, NUMA and power measurements; safe defaults and rollback |
+| 0.4 | Optimized userspace packages and architecture-specific builds | ABI, correctness, security updates and measured performance |
+| 0.5 | Broader hardware/application qualification, optional OpenVINO/NPU support | Native upstream application compatibility and sustained-load tests |
+| 1.0 | Qualified performance-oriented distribution | Published support matrix, reproducible signed releases, regression gates and recovery |
 
 ## Immediate work
-1. Inspect SmoothGUI and shared installer/APT/signing contracts; do not duplicate them.
-2. Establish AMD, NVIDIA and Intel hardware CI and compatibility manifest schema.
-3. Qualify in-tree AMDGPU against ROCm and NVIDIA DKMS against shared kernel; qualify Intel Xe/i915 with NEO/Level Zero/SYCL; retain Vulkan/CPU fallback.
-4. Implement probe and benchmark harness before speculative tuning.
-5. Establish BORE A/B baseline and evaluate shared kernel config changes with other Smooth flavors.
-6. Implement native runtime activation/rollback and minimal orchestration, then expose management through SmoothGUI.
 
-Open decisions: exact driver/runtime versions, supported GPU list, implementation language, package names, API schema, SmoothGUI extension mechanism, hardware CI availability, signing readiness, redistribution review, benchmark thresholds. No separate kernel fork or frontend planned. Optional containers remain available where dependency compatibility requires them.
+1. Inspect SmoothKernel build/patch/config pipeline and shared installer/APT/signing contracts.
+2. Resolve Debian package dependency closure for AMD, NVIDIA and Intel native compute stacks; qualify physical hardware.
+3. Establish stock OS and matched BORE A/B baselines with unmodified applications.
+4. Investigate kernel patches, memory/NUMA policies, optimized libraries and compiler settings individually.
+5. Package validated system defaults and expose administration through SmoothGUI.
+
+Open decisions: exact driver versions, hardware CI, package variants, SmoothGUI integration, signing readiness, redistribution and benchmark thresholds. No custom inference daemon, model placement planner, engine adapter framework or inference API is planned. Application-level orchestration is outside scope.
