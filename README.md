@@ -26,6 +26,7 @@ SmoothLLM is not an inference engine, model manager, inference API or orchestrat
 | [Roadmap](docs/ROADMAP.md) | Development milestones and acceptance criteria |
 | [Investigation](docs/INVESTIGATION.md) | Research findings and prioritized experiments |
 | [Kernel and userspace research](docs/KERNEL-USERSPACE-RESEARCH.md) | Verified kernel capabilities, compiler and memory experiments, Debian library variants |
+| [Build and packaging research](docs/BUILD-PACKAGING-RESEARCH.md) | Build pipeline audit and native compute dependency qualification |
 
 ## Status
 
