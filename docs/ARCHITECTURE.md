@@ -20,7 +20,7 @@ flowchart TD
  CORE --> TUNE[Calibration and system tuning]
  CORE --> ENG[Inference engine adapters]
  CLIENT[Inference clients] --> ENG
- ENG --> RT[Native HIP / CUDA / Vulkan / CPU]
+ ENG --> RT[Native HIP / CUDA / SYCL / Vulkan / CPU]
  TUNE --> K[SmoothKernel]
  RT --> K
  K --> HW[Bare metal]
@@ -28,6 +28,8 @@ flowchart TD
 
 ## Proposed components
 Names are provisional, not existing packages: smoothllmd (orchestration), smoothllm-probe (topology), smoothllm-tuning (policy), smoothllm-bench (calibration), smoothllm-models (catalog/cache), smoothllm-runtime (versioned runtimes), smoothllm-api (management). Optional cluster and agent integration later. SmoothGUI consumes management APIs for topology, live performance, model residency, calibration, runtime updates/rollback and advanced tuning. Inference endpoints remain directly accessible with appropriate authentication.
+
+Compute devices (CPU, discrete/integrated GPU, NPU and future accelerators) are first-class resources. Each advertises supported numerical formats/operators, model architectures, backend compatibility, memory capacity and measured bandwidth, transfer costs, power/thermal limits and concurrency. Shared memory is accounted for once; cross-device execution requires explicit engine support. Intel GPU support is a 0.1 target; OpenVINO NPU orchestration follows the basic device abstraction. Candidate auxiliary workloads include embeddings and classification, subject to operator and model qualification.
 
 Engine adapters expose capabilities, supported model formats, placement controls, lifecycle, health and metrics. Start with llama.cpp; qualify vLLM/PyTorch, Ollama and other engines independently. Do not promise features an adapter cannot implement. Optional Aimee shared native memory integration, agents and distributed inference are later extensions, not core dependencies.
 
