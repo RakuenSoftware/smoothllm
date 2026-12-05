@@ -25,6 +25,8 @@ SmoothLLM is not an inference engine. It coordinates existing engines and optimi
 | [Benchmarks](docs/BENCHMARKS.md) | Baselines, workloads, metrics and release gates |
 | [Roadmap](docs/ROADMAP.md) | Milestones, acceptance criteria and open decisions |
 
+| [Investigation](docs/INVESTIGATION.md) | Initial upstream findings and qualification experiments |
+
 ## Status
 
 Design stage. The documentation describes intended architecture, not implemented functionality or measured performance improvements. GPU compatibility and performance must be established on physical hardware before release.
