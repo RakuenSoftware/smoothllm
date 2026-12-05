@@ -1,20 +1,23 @@
 # Benchmark and release qualification
 
-No performance claims until reproducible measurements exist.
+No performance claims until reproducible measurements exist. The primary question is whether an otherwise unmodified inference application runs better on SmoothLLM.
 
 ## Baselines
-Compare stock Debian 13, vendor-supported Ubuntu with official drivers, SmoothKernel without BORE, SmoothKernel with BORE, and full SmoothLLM tuning. Separate scheduler-only A/B from distribution and runtime changes. Match model hash, quantization, engine commit, compiler, runtime, context, prompt/output lengths, batch, sampling, concurrency, firmware, clocks, power limits and ambient conditions where possible. Record differences explicitly.
 
-## Workloads
-CPU-only, GPU-resident, CPU/GPU hybrid, single and multi-GPU, dense and MoE, short and long context, cold and warm model load, single interactive request, concurrent serving, background agents, CPU/memory/storage contention, sustained thermal soak. Include AMD HIP versus Vulkan, NVIDIA CUDA, and Intel SYCL versus ANV Vulkan; qualify OpenVINO and PyTorch XPU separately; compare correctness as well as speed. Use fixed seeds and representative prompts; record output validation and errors.
+Compare Debian 13, vendor-supported Ubuntu, CachyOS and SmoothLLM on identical physical hardware. Use identical application binaries where ABI permits, model hashes, quantization, context, prompts, output lengths, batch, sampling, concurrency, placement flags, firmware, clocks, power limits and ambient conditions. Record unavoidable driver/runtime differences. Compare llama.cpp, vLLM and Radiance where supported. Do not change application placement to manufacture OS gains.
 
-## Metrics
-Prompt and generation tokens/sec separately, time to first token, p50/p95/p99 inter-token latency, request throughput, model load time, peak RAM/VRAM, GPU idle time, CPU scheduling delays, transfer bandwidth, energy/token and thermal stability. Distinguish wall power from GPU-only power. Warm up, repeat, publish dispersion and raw results. Report failed runs and OOMs, not just winners.
+Separate matched SmoothKernel BORE on/off tests, preemption/timer changes, individual sysctl policies, optimized library builds and full distribution comparisons. Optimized application binaries are a separate experimental arm, not an OS-only result.
 
-## Reference hardware
-AMD RX 7900 XTX (single/dual), NVIDIA RTX 3090/4090, Intel Arc A770 16 GB and B580, Intel Core Ultra integrated GPU and hybrid CPU, Intel Xeon with AMX, and AMD Ryzen AI shared-memory systems are candidate targets, not certified hardware. Add NPU tests once driver/runtime support is qualified. Measure hybrid-core affinity, integrated GPU memory contention, discrete GPU transfers and auxiliary workload energy.
+## Workloads and metrics
+
+CPU-only, GPU-resident, hybrid, single/multi-GPU, dense/MoE, short/long context, cold/warm model loading, interactive/concurrent serving, background contention and sustained thermal load. Use fixed seeds and validate output correctness. Measure prompt/generation tokens/sec, TTFT, p50/p95/p99 inter-token latency, request throughput, load time, peak RAM/VRAM, idle OS overhead, CPU scheduling delays, GPU idle time, transfer bandwidth, energy/token and thermal stability. Distinguish wall power from GPU-only power. Repeat with warmup, publish dispersion, raw data, errors and OOMs.
+
+## Hardware
+
+Candidate targets: AMD RX 7900 XTX single/dual, NVIDIA RTX 3090/4090, Intel Arc A770/B580, Core Ultra integrated GPU/hybrid CPU, Xeon AMX and AMD Ryzen AI. Qualify HIP, CUDA, SYCL, Vulkan and CPU separately; OpenVINO/NPU later. These are not certified hardware.
 
 ## Release gates
-Build and boot shared kernel; test signed DKMS and firmware; run physical AMD/NVIDIA/Intel compute tests and fallback; run correctness, regression, sustained load, multi-GPU and upgrade/rollback tests. Record exact compatibility tuples. Define regression thresholds from baseline variance and workload objectives before promotion; do not invent universal percentages. Block stable promotion on correctness, security or reliability failure. Keep last known good kernel/runtime tuple and provide recovery instructions. Track security updates separately from performance experiments.
 
-Benchmark tooling should export machine-readable JSON and human-readable summaries for SmoothGUI. Calibration uses a bounded subset; full release qualification is separate. Publish reproducible commands, manifests and raw measurements without personal identifiers or prompts.
+Build and boot shared kernel, signed DKMS, firmware, physical accelerator compute, correctness, regression, sustained load, multi-GPU and upgrade/rollback. Test normal upstream application installation and execution without SmoothLLM-specific adapters. Record exact compatibility tuples; set thresholds from baseline variance before promotion. Block correctness, security and reliability failures; retain recovery path and timely security updates. Test other Smooth flavors for shared kernel regressions.
+
+Export reproducible commands, manifests and raw measurements; optionally display system diagnostics/results in SmoothGUI. No mandatory benchmark service or application orchestration.
