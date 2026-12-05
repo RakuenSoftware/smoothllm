@@ -1,33 +1,36 @@
-# Initial feasibility investigation — 2026-12-05
+# Initial feasibility investigation
 
-Status: desk research; no physical hardware or benchmark results.
+Status: desk research only. Scope corrected to OS engineering, not inference orchestration.
 
-## Findings
-- AMD's general ROCm matrix includes Debian 13 for selected hardware, not blanket Radeon support. An upstream community report describes gfx1100 installation on Debian 13 but does not establish vendor support or inference correctness. Qualify exact kernel/firmware/runtime tuples; test in-tree KFD first.
-- CUDA requires matching host driver libraries and kernel modules; qualify DKMS/signing and actual compute. Intel SYCL requires NEO/IGC/Level Zero and compatible Xe/i915; Vulkan is an independent fallback where supported, not guaranteed universal.
-- llama.cpp already exposes device enumeration, NUMA policy, tensor overrides, CPU MoE offload, expert caching, GPU layer counts, split mode, tensor split, memory fitting and load modes. Pin engine revisions and discover supported options rather than assume stable flags.
-- SYCL exposes architecture-specific builds, XMX, staged uploads, Level Zero allocation and attention options. Treat these as calibration candidates, not global defaults.
-- Upstream discussion identifies synchronous GPU-to-CPU MoE transfers as a possible bottleneck. Reproduce with traces before changing engine or kernel; contribute fixes upstream where appropriate.
+## Existing evidence
 
-## First implementation investigation
-| Work item | Experiment | Acceptance |
+SmoothKernel provides BORE, NUMA, preemption, AMDGPU/KFD, Intel Xe/i915, HMM and other relevant capabilities. Its inspected AMD64 config lacks PCI_P2PDMA, CGROUP_DMEM and IOMMUFD; evaluate rather than enable indiscriminately. BTF retention and Intel NPU driver support need investigation.
+
+AMD general ROCm Debian support is not blanket Radeon support. CUDA requires matching host driver libraries/modules and DKMS qualification. Intel SYCL requires compatible NEO/IGC/Level Zero and Xe/i915. Vulkan is an independent fallback where supported. No hardware tuple is certified.
+
+llama.cpp already exposes device selection, NUMA, tensor overrides, MoE offload, split modes and memory fitting. This confirms these functions belong to upstream applications, not SmoothLLM. Keep their settings fixed for OS comparisons. GPU fence waits and CPU/GPU transfers are potential bottlenecks to profile, not justification for building an orchestration layer.
+
+## Research workstreams
+
+| Workstream | Investigation | Evidence required |
 |---|---|---|
-| GPU qualification | Native CPU/Vulkan/HIP/CUDA/SYCL smoke tests, exact driver tuple | Correct output, stable load, recorded provenance |
-| Topology | hwloc/sysfs, PCI BDF and NUMA mapping, vendor enumeration | Stable device identities, no double-counted shared memory |
-| Placement | llama.cpp device, layer, tensor, MoE and fit controls | Feasible configurations, correctness, measured objective |
-| Scheduler | Matched BORE on/off under idle and contended loads | Repeated TTFT, throughput, p95/p99 token latency |
-| Memory | CPU bandwidth, host/device and peer transfer, NUMA policy | Measured topology cost matrix |
-| Packaging | Versioned runtime manifests, loader isolation and rollback | Reproducible activation without global library conflicts |
+| Shared kernel | Audit build pipeline, CachyOS patches, BORE, preemption, timer, memory and device config | Matched kernel builds and physical A/B results |
+| Native compute | Debian dependency closure, driver ABI, firmware, signing, runtime packaging | Reproducible install and upstream application smoke tests |
+| Userspace | glibc, allocators, BLAS, compiler, Mesa, ISA variants, PGO/LTO | ABI/correctness and isolated benchmark results |
+| System defaults | NUMA, memory reclaim, huge pages, CPU power, IRQ, storage/cache and idle services | Measured performance, stability and rollback |
+| Distribution | Shared installer, APT, SmoothGUI, release/recovery | Bootable image and normal application installation |
+| Benchmarking | Debian, Ubuntu, CachyOS, SmoothLLM with fixed application/model | Raw results, variance, correctness and energy |
 
-Prioritize placement and backend choice before speculative kernel patches. Measure scheduler wait, GPU fence waits, memory stalls and transfer bandwidth to distinguish bottlenecks. Use perf/tracepoints and vendor profilers where supported. Compare baseline and tuned runs with identical model and engine revision. Keep correctness, thermal stability and recovery as hard gates.
+Prioritize kernel engineering, native GPU compatibility and system-level measurement. Profile with perf/tracepoints and vendor tools to distinguish scheduler wait, memory stalls and GPU synchronization. Application fixes, if warranted, belong upstream and are not required for OS functionality.
 
-## Sources
-- [AMD ROCm compatibility](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html)
-- [AMD Radeon on Debian discussion](https://github.com/ROCm/TheRock/discussions/8004) (community report, not certification)
-- [llama.cpp CLI](https://github.com/ggml-org/llama.cpp/blob/master/tools/cli/README.md)
-- [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
-- [llama.cpp SYCL](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/SYCL.md)
-- [MoE transfer discussion](https://github.com/ggml-org/llama.cpp/discussions/31811) (hypothesis requiring reproduction)
+## References
 
-## Outstanding
-Exact runtime package versions and dependency closure, SmoothGUI integration contract, physical AMD/NVIDIA/Intel runners, kernel build and signed module tests, benchmark results. No compatibility or speed claims yet.
+- [SmoothKernel](https://github.com/RakuenSoftware/smoothkernel)
+- [ROCm compatibility](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html)
+- [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/)
+- [Intel Compute Runtime](https://github.com/intel/compute-runtime)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)
+- [vLLM](https://github.com/vllm-project/vllm)
+- [CachyOS kernel patches](https://github.com/CachyOS/kernel-patches)
+
+Outstanding: exact package dependency closure, physical hardware runners, kernel builds, signed module tests, SmoothGUI contract and benchmark results. Radiance's exact upstream repository/version should be identified before qualification. No measured gains or compatibility claims.
