@@ -20,7 +20,7 @@ Use hwloc/lstopo, lscpu, numactl, PCI sysfs and lspci for topology; STREAM or eq
 5. Test optional CPU partitioning only if traces show scheduling interference.
 6. Validate selected settings across CPU, GPU and hybrid workloads and other hardware; reject regressions in correctness, stability or energy objective.
 
-No application orchestration, tensor placement or custom inference API. No profile implementation or hardware tests in this pass.
+No profile implementation or hardware tests in this pass.
 
 ## References
 - https://manpages.debian.org/trixie/tuned/tuned-profiles.7.en.html

@@ -4,7 +4,7 @@ No performance claims until reproducible measurements exist. The primary questio
 
 ## Baselines
 
-Compare Debian 13, vendor-supported Ubuntu, CachyOS and SmoothLLM on identical physical hardware. Use identical application binaries where ABI permits, model hashes, quantization, context, prompts, output lengths, batch, sampling, concurrency, placement flags, firmware, clocks, power limits and ambient conditions. Record unavoidable driver/runtime differences. Compare llama.cpp, vLLM and Radiance where supported. Do not change application placement to manufacture OS gains.
+Compare Debian 13, vendor-supported Ubuntu, CachyOS and SmoothLLM on identical physical hardware. Use identical application binaries where ABI permits, model hashes, quantization, context, prompts, output lengths, batch, sampling, concurrency, placement flags, firmware, clocks, power limits and ambient conditions. Record unavoidable driver/runtime differences. Compare the [target applications](SCOPE.md#application-targets) where supported. Do not change application placement to manufacture OS gains.
 
 Separate matched SmoothKernel BORE on/off tests, preemption/timer changes, individual sysctl policies, optimized library builds and full distribution comparisons. Optimized application binaries are a separate experimental arm, not an OS-only result.
 
@@ -20,4 +20,4 @@ Candidate targets: AMD RX 7900 XTX single/dual, NVIDIA RTX 3090/4090, Intel Arc 
 
 Build and boot shared kernel, signed DKMS, firmware, physical accelerator compute, correctness, regression, sustained load, multi-GPU and upgrade/rollback. Test normal upstream application installation and execution without SmoothLLM-specific adapters. Record exact compatibility tuples; set thresholds from baseline variance before promotion. Block correctness, security and reliability failures; retain recovery path and timely security updates. Test other Smooth flavors for shared kernel regressions.
 
-Export reproducible commands, manifests and raw measurements; optionally display system diagnostics/results in SmoothGUI. No mandatory benchmark service or application orchestration.
+Export reproducible commands, manifests and raw measurements; optionally display system diagnostics/results in the admin UI. No mandatory benchmark service.

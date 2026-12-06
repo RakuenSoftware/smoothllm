@@ -29,4 +29,4 @@ Linux CXL reclaim can prefer demotion to slower NUMA nodes over swap when demoti
 - https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-620-70-06/index.html
 - https://docs.kernel.org/6.18/driver-api/cxl/allocation/reclaim.html
 
-No kernel changes, package builds or physical tests performed. No inference middleware.
+No kernel changes, package builds or physical tests performed.

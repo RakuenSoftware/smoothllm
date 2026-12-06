@@ -28,4 +28,4 @@ NVIDIA GPUDirect Storage can bypass host bounce buffers but requires cuFile/cuOb
 - https://docs.nvidia.com/gpudirect-storage/design-guide/application-suitability.html
 - https://man7.org/linux/man-pages/man2/madvise.2.html
 
-Outstanding: exact driver source audit, physical GPU and storage benchmarks, GDS support matrix and generated kernel config validation. No application middleware or kernel modifications.
+Outstanding: exact driver source audit, physical GPU and storage benchmarks, GDS support matrix and generated kernel config validation. No kernel modifications.
