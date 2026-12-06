@@ -25,6 +25,8 @@ Computed from the Trixie and trixie-backports `Packages`/`Contents` indexes (fir
 - **A Debian-native llama.cpp path exists.** trixie-backports carries `libggml0-backend-hip` 0.27.0-1~bpo13+1, linked against Debian's `libamdhip64-5`, `libhipblas0` and `librocblas0`, alongside Vulkan, BLAS and RPC backends. That gives an all-Debian HIP/Vulkan llama.cpp baseline for milestone 0.1 with no vendor repository.
 - **AMD's repository has no Debian 13 dist.** `repo.radeon.com/rocm/apt/<version>/dists/` lists only `jammy` and `noble` for 7.2.4 and `latest`. The Debian 13 vendor repository mentioned above was not found there. Using AMD's current ROCm on Trixie means installing Noble packages, which the protocol above rejects unless qualified.
 
+**apt solver confirmation (2026-12-06).** `apt-get -s install --no-install-recommends` was run against trixie, trixie-updates and trixie-backports using a throwaway apt state and an empty dpkg status, so it simulated a clean system on the reference host without touching its packages. It agreed with the index result: the ROCm roots install 150 packages with no errors or conflicts, and `-t trixie-backports libggml0-backend-hip libggml0-backend-vulkan` installs 33. The versions match the list above. A chroot install and physical compute remain outstanding.
+
 Proposed 0.1 path: Debian's ROCm plus backports ggml as the first qualified gfx1100 tuple on the in-tree SmoothKernel KFD. AMD 7.2.x via Noble packages or a SmoothLLM rebuild would be a separate, later experiment. Outstanding: apt simulation in a clean chroot, KFD compatibility of ROCr 6.1.2 with the 7.2/7.4 kernel, and physical compute plus correctness on the 7900 XTX.
 
 ## References

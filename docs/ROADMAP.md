@@ -4,10 +4,20 @@ Design-stage milestones, not delivery commitments. Proposed hardware order, rank
 
 ## Hardware order
 
-1. **Reference workstation:** Threadripper 3970X, 256 GB DDR4, 2× RX 7900 XTX (gfx1100), Optane. It covers AMD HIP, RADV/Vulkan, CPU, multi-GPU peer transfers and NUMA. Its Zen 2 CPU has no documented branch-sampling path for AutoFDO/Propeller ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)), so it is a validation target only for kernel PGO.
+1. **Reference workstation:** Threadripper 3970X, 256 GB DDR4, 2× RX 7900 XTX (gfx1100), an RTX 5080 (GB203, Blackwell), Optane. It covers AMD HIP, RADV/Vulkan, CPU, multi-GPU peer transfers and NUMA, and also NVIDIA CUDA on Blackwell, which requires the open kernel modules ([UMA-RELEASE-RESEARCH](UMA-RELEASE-RESEARCH.md)). Its Zen 2 CPU has no documented branch-sampling path for AutoFDO/Propeller ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)), so it is a validation target only for kernel PGO.
 2. **Next AMD:** Ryzen AI Max (gfx1151, UMA) and a Zen 4 machine for profile collection.
-3. **NVIDIA:** RTX 3090/4090 once a physical runner exists.
+3. **NVIDIA:** the reference workstation's RTX 5080 first (open modules, signed DKMS), then RTX 3090/4090 for the proprietary/legacy branch paths.
 4. **Intel:** Arc A770/B580 and Core Ultra iGPU, then the NPU.
+
+### The reference workstation is a production hypervisor
+
+As of 2026-12-06 the 3970X host runs Proxmox VE 9.2 (kernel 7.0.14-pve) with production containers: aimee, UniFi, Plex, GitHub runners and a llama.cpp service. Load averages around 35 are normal. That rules out three things:
+
+- **Kernel A/B boots** (stock Debian, SmoothKernel, variants) require rebooting the hypervisor. They need planned maintenance windows, or better, a dedicated boot disk so SmoothLLM runs bare-metal without replacing PVE.
+- **Benchmarks** must not run while containers are active. The evidence standard needs an idle host: stop or migrate the workloads, and record that in the manifest.
+- **GPU passthrough** to containers (llama-qwen4 and others) must be released before the host or a SmoothLLM boot uses `/dev/kfd`.
+
+Non-disruptive work (apt simulation, package and index research, kernel builds elsewhere) can continue without a window.
 
 ## Milestones
 
