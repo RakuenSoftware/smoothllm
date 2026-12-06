@@ -1,6 +1,6 @@
 # Bare-metal performance design
 
-Status: research hypotheses, not benchmark results. Optimize the OS so unmodified llama.cpp, vLLM, Radiance and other inference applications benefit.
+Status: research hypotheses, not benchmark results ([evidence standard](SCOPE.md#evidence-standard)). Optimize the OS so unmodified inference applications ([targets](SCOPE.md#application-targets)) benefit.
 
 ## Shared kernel
 
@@ -8,13 +8,13 @@ SmoothKernel already supplies BORE, dynamic preemption, HZ=1000, NUMA, cache sch
 
 BORE is an EEVDF-derived burst-aware CPU scheduler. Test whether dispatch and synchronization latency improve TTFT and tail latency under contention, hybrid inference and concurrent workloads. Dedicated GPU-bound decoding may see little change; sustained CPU inference can trade latency for throughput. Compare matched BORE on/off kernels, then isolate preemption, timer frequency, cache-aware scheduling and alternative sched_ext policies. No claimed gains before measurement.
 
-Evaluate PCI_P2PDMA, CGROUP_DMEM, IOMMUFD (disabled in the inspected AMD64 config), BTF retention for eBPF diagnostics, DMA-BUF, NUMA locality, IRQ affinity, housekeeping cores and full tickless support. PCI P2P support does not guarantee vendor peer access; device-memory accounting depends on drivers. Evaluate GPU memory migration, Xe compute preemption and PCIe transfers. CXL is longer-term research. Do not disable security mitigations or IOMMU for default performance.
+Evaluate PCI_P2PDMA, CGROUP_DMEM, IOMMUFD (disabled in the inspected AMD64 config), BTF retention for eBPF diagnostics, DMA-BUF, NUMA locality, IRQ affinity, housekeeping cores and full tickless support. PCI P2P support does not guarantee vendor peer access; device-memory accounting depends on drivers. Evaluate GPU memory migration, Xe compute preemption and PCIe transfers. CXL is longer-term research. See [guardrails](SCOPE.md#safety-guardrails-for-defaults).
 
 ## Optimized userspace
 
 Investigate glibc, allocators (e.g. jemalloc/mimalloc where compatible), BLAS and mathematical libraries, GCC/LLVM, GPU compiler infrastructure, Mesa and Vulkan. Compare stock packages with architecture-specific builds, PGO/LTO and upstream optimizations. Maintain ABI compatibility, reproducibility, security update cadence and generic fallbacks. Do not globally preload allocators or replace critical libraries without qualification.
 
-Keep shared kernel broadly compatible (x86-64-v2 baseline). Evaluate userspace x86-64-v3/v4, Zen family targets, Intel AMX where supported, ARM64 NEON/SVE. Check CPU and OS feature support before selecting packages; prefer runtime dispatch when practical. Optional optimized inference application packages must retain upstream behavior and be benchmarked separately from OS-only changes.
+Keep the shared kernel broadly compatible: it builds for generic x86-64 (`-march=x86-64`, v1) today, and any v3 kernel would be a measured experimental variant first. Evaluate userspace x86-64-v3/v4, Zen family targets, Intel AMX where supported, ARM64 NEON/SVE. Check CPU and OS feature support before selecting packages; prefer runtime dispatch when practical. Optional optimized inference application packages must retain upstream behavior and be benchmarked separately from OS-only changes.
 
 ## System defaults
 
@@ -22,7 +22,7 @@ Keep shared kernel broadly compatible (x86-64-v2 baseline). Evaluate userspace x
 - Memory: first-touch, THP madvise versus always, explicit huge pages where supported, reclaim, swap, pinned memory budgets, pressure monitoring and sufficient OS reserve.
 - GPU: supported power/clock profiles, thermal limits, device permissions and PCIe topology; no default overclocking.
 - Storage: NVMe/Optane, read-ahead, I/O scheduler, mmap and page cache behavior, optional ZFS ARC limits and snapshots; avoid starving inference memory.
-- Services: minimize idle CPU/RAM usage; keep SmoothGUI and diagnostics outside inference execution.
+- Services: minimize idle CPU/RAM usage; keep the admin service and diagnostics outside inference execution.
 - Telemetry: sampled scheduler wait, GPU submission/fence latency, faults, migrations, transfer bandwidth, power and thermal throttling.
 
 ## Hardware-specific research

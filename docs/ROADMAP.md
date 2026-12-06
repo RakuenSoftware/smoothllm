@@ -1,22 +1,33 @@
 # Roadmap
 
-Design-stage milestones, not delivery commitments.
+Design-stage milestones, not delivery commitments. Proposed hardware order, ranked by what is physically available for qualification. A vendor moves earlier only when matching hardware and a CI runner exist.
+
+## Hardware order
+
+1. **Reference workstation:** Threadripper 3970X, 256 GB DDR4, 2× RX 7900 XTX (gfx1100), Optane. It covers AMD HIP, RADV/Vulkan, CPU, multi-GPU peer transfers and NUMA. Its Zen 2 CPU has no documented branch-sampling path for AutoFDO/Propeller ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)), so it is a validation target only for kernel PGO.
+2. **Next AMD:** Ryzen AI Max (gfx1151, UMA) and a Zen 4 machine for profile collection.
+3. **NVIDIA:** RTX 3090/4090 once a physical runner exists.
+4. **Intel:** Arc A770/B580 and Core Ultra iGPU, then the NPU.
+
+## Milestones
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| 0.1 | Headless Debian/SmoothKernel image, native CPU/HIP/CUDA/SYCL/Vulkan packages, SmoothGUI administration | Boot and run unmodified upstream inference software on qualified AMD/NVIDIA/Intel hardware; recovery |
-| 0.2 | Reproducible OS benchmark suite, hardware diagnostics, driver/runtime manifests | Controlled Debian/Ubuntu/CachyOS comparisons and compatibility evidence |
-| 0.3 | Shared kernel experiments and LLM-specific system tuning | Isolated BORE, memory, NUMA and power measurements; safe defaults and rollback |
-| 0.4 | Optimized userspace packages and architecture-specific builds | ABI, correctness, security updates and measured performance |
-| 0.5 | Broader hardware/application qualification, optional OpenVINO/NPU support | Native upstream application compatibility and sustained-load tests |
-| 1.0 | Qualified performance-oriented distribution | Published support matrix, reproducible signed releases, regression gates and recovery |
+| 0.1 | Headless Debian/SmoothKernel image via a smoothiso wrapper. Qualified ROCm/HIP for gfx1100, RADV/Vulkan and CPU. Pinned, qualified kernel. Diagnostics CLI | Unmodified llama.cpp (HIP, Vulkan, CPU) installs and runs on the reference workstation. Recovery and rollback work. Stock Debian 13 vs SmoothLLM baseline published |
+| 0.2 | Reproducible OS benchmark suite, driver/runtime manifests, own APT suite. Admin service API | Controlled Debian/Ubuntu/CachyOS comparisons with raw data. vLLM (ROCm) qualified |
+| 0.3 | Shared kernel experiments (SmoothKernel variants) and TuneD profiles. NVIDIA CUDA if hardware is available | Isolated BORE, HZ/preemption, compiler, memory, NUMA and power results. Defaults only where measured, with rollback |
+| 0.4 | Optimized userspace variants (glibc-hwcaps), admin UI on SmoothGUI. Intel SYCL/Level Zero if hardware is available | ABI, correctness, security-update cadence and measured benefit for each variant |
+| 0.5 | Broader hardware and application qualification. Optional OpenVINO/NPU. Kernel PGO if a profiling host exists | Native upstream application compatibility and sustained-load tests |
+| 1.0 | Qualified distribution | Published support matrix, reproducible signed releases, regression gates and recovery |
 
 ## Immediate work
 
-1. Inspect SmoothKernel build/patch/config pipeline and shared installer/APT/signing contracts.
-2. Resolve Debian package dependency closure for AMD, NVIDIA and Intel native compute stacks; qualify physical hardware.
-3. Establish stock OS and matched BORE A/B baselines with unmodified applications.
-4. Investigate kernel patches, memory/NUMA policies, optimized libraries and compiler settings individually.
-5. Package validated system defaults and expose administration through SmoothGUI.
+1. **SmoothKernel experimental variants.** Proposed on SmoothKernel branch `experimental-variants`: isolated variant releases, versions, build and output directories; no `linux-libc-dev` or metapackages; BORE/HZ/preemption/compiler/LTO/fragment knobs with resolved-config assertions; pinned RC sources; build manifests. Merge it, then run one full variant build and boot it.
+2. **Baseline measurement on the reference workstation.** Stock Debian 13 kernel against production SmoothKernel, using a fixed llama.cpp build (HIP and Vulkan) and fixed model, following [BENCHMARKS](BENCHMARKS.md). This decides whether a performance story exists beyond the compute environment.
+3. **ROCm for gfx1100 on Trixie.** The index-level closure is done: Debian's ROCm resolves completely, rocBLAS ships gfx1100 kernels, backports has a HIP ggml backend, and AMD publishes no Debian 13 dist ([results](BUILD-PACKAGING-RESEARCH.md#index-level-rocm-closure-for-gfx1100-2026-12-06)). Next: apt simulation in a clean chroot, then physical compute on the 7900 XTX.
+4. **Kernel tracking decision.** Choose between pinning and a qualified channel ([ARCHITECTURE](ARCHITECTURE.md#kernel-tracking)).
+5. **Identify Radiance upstream** or drop it from the target list ([SCOPE](SCOPE.md#application-targets)).
 
-Open decisions: exact driver versions, hardware CI, package variants, SmoothGUI integration, signing readiness, redistribution and benchmark thresholds. No custom inference daemon, model placement planner, engine adapter framework or inference API is planned. Application-level orchestration is outside scope.
+## Open decisions
+
+Exact driver versions, hardware CI runners, package variants, the admin service's relation to `tierd`, kernel tracking, signing readiness, redistribution and benchmark thresholds.

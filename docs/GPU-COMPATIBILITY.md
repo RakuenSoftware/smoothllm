@@ -1,6 +1,6 @@
 # GPU compatibility and native runtimes
 
-Status: proposed distribution packaging and qualification plan. Native compute stacks must work with unmodified upstream applications, including llama.cpp, vLLM and Radiance where supported; no SmoothLLM-specific adapters or orchestration are required. Vendor support and SmoothLLM validation are distinct. No GPU combination is certified yet.
+Status: proposed distribution packaging and qualification plan. Native compute stacks must work with unmodified upstream applications ([targets](SCOPE.md#application-targets)); no SmoothLLM-specific adapters are required. Vendor support and SmoothLLM validation are distinct. No GPU combination is certified yet.
 
 ## AMD
 Prefer SmoothKernel in-tree AMDGPU/KFD with matching linux-firmware-smooth. Existing kernel config enables AMDGPU, HSA/KFD, SVM and HMM. Expose /dev/kfd and appropriate /dev/dri/renderD* nodes with least privilege. Do not blindly install vendor amdgpu-dkms over the shared driver. AMD's container instructions use a host driver; an Ubuntu container resolves userspace dependencies, not kernel ABI/driver incompatibility. Independently validate in-tree driver compatibility with each ROCm release; if incompatible, retain a known-good shared kernel/runtime or qualify a vendor driver path before shipping.
