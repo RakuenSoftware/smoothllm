@@ -10,7 +10,7 @@ Propose explicit experimental variant, isolated build/output directory, compiler
 **Fix ([SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35), merged 2026-12-06).** `VARIANT=<name>` produces release `<ver>-<N>-smoothkernel-exp-<name>` and version `<ver>-<N>~exp.<name>`, which sorts below production. It uses its own build and output directories, emits no `linux-libc-dev` and no metapackages, and writes a build manifest (source, patch, fragment, resolved-config and compiler hashes). Knobs: `KERNEL_BORE`, `KERNEL_HZ`, `KERNEL_PREEMPT`, `KERNEL_CC` (gcc/clang via `LLVM=1` in the shared make arguments), `KERNEL_LTO`, `KERNEL_PATCHES=none` and `KERNEL_CONFIG_FRAGMENT`. Every build, production included, now asserts the resolved BORE/HZ/preemption/compiler/LTO settings and every fragment line, so a missing BORE lane fails the build. Without `VARIANT`, all knobs are refused. Configuration-stage runs passed for production, bore-off/HZ 250/lazy, Clang ThinLTO, pristine upstream plus fragment, and 7.4-rc5. Bad fragments and a misnamed lane failed as intended. Release CI then built and packaged the production path in full on amd64 and arm64, including ZFS DKMS and header-ordering checks. A full *variant* package build (CI never sets `VARIANT`) and a boot remain outstanding.
 
 ## Native GPU packaging candidates
-AMD ROCm 7.2.4 vendor Debian instructions use Noble repositories; newer AMD documentation describes a dedicated Debian13 repository. Verify release availability and GPU matrix before choosing; do not mix generations. Avoid wildcard high-priority vendor pinning and external AMDGPU DKMS unless explicitly qualified. NVIDIA CUDA guide lists Debian13; use versioned toolkit/runtime packages separately from matched driver packages. Intel NEO upstream releases provide matched GMM/IGC/Level Zero GPU debs and checksums; Debian package search shows modern intel-compute-runtime in testing/unstable but not Trixie. Prefer a coherent backport to importing unstable binaries or Ubuntu PPAs. Intel oneAPI toolkit repo is separate from GPU driver stack. Keep shared Mesa/firmware ownership intact.
+AMD's current ROCm (10.x, built with TheRock) ships a native Debian 13 repository at `stable.repo.amd.com/rocm/core/packages/debian13/`; the legacy `repo.radeon.com/rocm/apt/` stream ended at 7.2.4 (Ubuntu only). See [GPU-COMPATIBILITY](GPU-COMPATIBILITY.md#tracking-current-mesa-firmware-and-rocm). Do not mix generations. Avoid wildcard high-priority vendor pinning and external AMDGPU DKMS unless explicitly qualified. NVIDIA CUDA guide lists Debian13; use versioned toolkit/runtime packages separately from matched driver packages. Intel NEO upstream releases provide matched GMM/IGC/Level Zero GPU debs and checksums; Debian package search shows modern intel-compute-runtime in testing/unstable but not Trixie. Prefer a coherent backport to importing unstable binaries or Ubuntu PPAs. Intel oneAPI toolkit repo is separate from GPU driver stack. Keep shared Mesa/firmware ownership intact.
 
 ## Dependency closure protocol
 Use clean Trixie amd64 chroots with signed, pinned repository snapshots. Record apt-cache policy and apt-get -s install output for each vendor runtime and combined installation. Reject unexpected base package replacement, removal, foreign distro upgrades or external kernel driver installation. Inspect dpkg-deb metadata, ELF NEEDED/SONAME, symbol versions, loader paths, firmware and licenses. Install in disposable chroot, run loader checks; physical boot and compute tests remain mandatory. Split runtime and development metapackages; preserve ordinary upstream app installation. Test llama.cpp native builds and vLLM upstream wheels/containers separately; Python wheels may bundle libraries, so OS library variants do not necessarily affect them. Radiance upstream identity still needs confirmation. No application orchestration.
@@ -23,7 +23,7 @@ Computed from the Trixie and trixie-backports `Packages`/`Contents` indexes (fir
 - **Its versions are mixed, as Debian builds them:** HIP 5.7.1 (`rocm-hipamd` 5.7.1-6+deb13u1), rocBLAS/hipBLAS/rocSOLVER 5.5.1, RCCL 5.4.3, ROCr 6.1.2, hsakmt 6.2.4, comgr and device-libs 6.0, all on LLVM/Clang 17. That is roughly ROCm 5.5–6.1, two or more major releases behind AMD's current 7.2.x.
 - **gfx1100 has native kernels.** `librocblas0` (rocBLAS 2.47.0) ships Tensile code objects for gfx803, gfx900, gfx906, gfx908, gfx90a, gfx1010, gfx1030 and gfx1100–gfx1102. The RX 7900 XTX is covered without `HSA_OVERRIDE_GFX_VERSION`.
 - **A Debian-native llama.cpp path exists.** trixie-backports carries `libggml0-backend-hip` 0.27.0-1~bpo13+1, linked against Debian's `libamdhip64-5`, `libhipblas0` and `librocblas0`, alongside Vulkan, BLAS and RPC backends. That gives an all-Debian HIP/Vulkan llama.cpp baseline for milestone 0.1 with no vendor repository.
-- **AMD's repository has no Debian 13 dist.** `repo.radeon.com/rocm/apt/<version>/dists/` lists only `jammy` and `noble` for 7.2.4 and `latest`. The Debian 13 vendor repository mentioned above was not found there. Using AMD's current ROCm on Trixie means installing Noble packages, which the protocol above rejects unless qualified.
+- **AMD's legacy repository has no Debian 13 dist, but the current one does.** `repo.radeon.com/rocm/apt/` (legacy stream, last release 7.2.4) lists only `jammy` and `noble`. AMD's current ROCm 10.x stream is published separately at `stable.repo.amd.com/rocm/core/packages/` with `debian12` and `debian13` alongside Ubuntu, RHEL and SLES. It was missed in the first pass of this research.
 
 **apt solver confirmation (2026-12-06).** `apt-get -s install --no-install-recommends` was run against trixie, trixie-updates and trixie-backports using a throwaway apt state and an empty dpkg status, so it simulated a clean system on the reference host without touching its packages. It agreed with the index result: the ROCm roots install 150 packages with no errors or conflicts, and `-t trixie-backports libggml0-backend-hip libggml0-backend-vulkan` installs 33. The versions match the list above. A chroot install and physical compute remain outstanding.
 
@@ -40,10 +40,27 @@ This ran in a disposable unprivileged LXC on the reference host (Proxmox kernel 
 | Matched Debian llama.cpp + HIP | None for Trixie. sid's `llama.cpp` 1.1.1 needs `libggml1 >= 1.2`. The backports `libggml1` has no HIP backend, and only the older `libggml0` 0.27.0 has one |
 | Upstream llama.cpp `527b671` with `GGML_VULKAN` (Mesa RADV 25.0.7, Vulkan 1.4.305) | Builds and runs. Qwen2.5-0.5B-Instruct Q4_K_M (SHA256 `74a4da8c…a9db`): pp512 ≈ 27,000 t/s, tg128 ≈ 596 t/s on one card. Greedy output ("The capital of France is Paris.") identical across 3 runs |
 
-**Conclusion for 0.1.** Debian's ROCm is a working *runtime* on gfx1100: it enumerates, computes and runs BLAS correctly. But it is too old for current llama.cpp's HIP backend (HIP 6.3 or newer required) and has no matched Debian llama.cpp HIP build. Milestone 0.1 therefore has two viable tracks:
+**Debian's own ROCm.** It is a working *runtime* on gfx1100: it enumerates, computes and runs BLAS correctly. But it is too old for current llama.cpp's HIP backend (HIP 6.3 or newer required) and has no matched Debian llama.cpp HIP build. It is a fallback only.
 
-1. **Vulkan (Debian-native):** Mesa RADV with upstream llama.cpp works today on stock Trixie packages. Make this the first qualified accelerator path.
-2. **HIP:** needs ROCm 6.3 or newer. AMD publishes only Noble packages, so the choices are qualifying AMD 7.2.x Noble packages on Trixie (dependency closure per the protocol above), or SmoothLLM rebuilding a coherent ROCm 7.x for Trixie. Both are real packaging projects, and they gate HIP for vLLM as well.
+### AMD ROCm 10.2 and Mesa 26.1 (2026-12-06)
+
+The same host, kernel and conditions in a second disposable LXC, using AMD's native Debian 13 repository (`stable.repo.amd.com/rocm/core/packages/debian13`, suite `stable`, dated 2026-11-12, offering 10.0, 10.1 and 10.2) and llama.cpp `527b671`:
+
+| Check | Result |
+|---|---|
+| `apt install amdrocm10.2-gfx1100` | 30 packages, native Debian 13 builds, installed to `/opt/rocm` (`core-10.2`). Runtime only; headers and `hipcc` come from `amdrocm-core-sdk10.2-gfx1100` |
+| `rocminfo` (ROCr 1.21) | Both 7900 XTX as gfx1100 on the in-tree 7.0.14-pve amdgpu/KFD; no `amdgpu-dkms` |
+| HIP 7.17 vector add / rocBLAS SGEMM 512×512 | 0 mismatches / matches the CPU reference |
+| llama.cpp `GGML_HIP` (AMD clang 24) | Configures and builds with **no workarounds** |
+| llama.cpp HIP, Qwen2.5-0.5B Q4_K_M | Correct, identical greedy output ×3; pp512 ≈ 27,000 t/s (±11,000 on the busy host), tg128 ≈ 442 t/s |
+| llama.cpp Vulkan, Mesa 25.0.7 → 26.1.6 (backports), same container | pp512 27,730 → 27,927 t/s; tg128 599 → 608 t/s (±10). Within noise for this model; output correct on 26.1.6 |
+
+**Conclusion for 0.1.** Both accelerator paths work on stock Trixie plus vendor and backports packages, with no rebuilds:
+
+1. **HIP:** AMD ROCm 10.x from AMD's Debian 13 repository, per-architecture packages (`-gfx1100`), pinned to one exact minor release.
+2. **Vulkan:** Mesa 26.1 from trixie-backports. Newer Mesa is a compatibility and feature requirement; this tiny-model test shows no speed difference.
+
+The tiny model and busy host make these compatibility results only. HIP vs Vulkan throughput must be measured on an idle host with realistic models before any default is chosen.
 
 Container note for GPU CI runners: pass all render nodes plus `/dev/kfd` (and `lxc.prlimit.memlock: unlimited`), or ROCr fails at startup.
 
