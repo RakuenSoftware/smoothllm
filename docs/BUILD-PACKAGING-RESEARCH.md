@@ -80,7 +80,7 @@ Newest available as of this date: **CUDA 13.5** (`cuda-toolkit-13-5` 13.5.0-1) a
 
 **Packaging implications.** The driver (kernel module plus matching userspace) belongs to the host and the kernel. The toolkit and runtime are separable and can run ahead of the driver within a CUDA major version. On SmoothLLM:
 - `nvidia-open` DKMS builds against SmoothKernel headers and is signed through the shared Secure Boot path. This is untested: the host runs the Proxmox kernel, not SmoothKernel.
-- The driver branch is pinned and qualified like ROCm.
+- The driver branch is pinned and qualified like ROCm. NVIDIA's repository also ships `dkms` and `dh-dkms`, newer than Debian's, which would take over all DKMS builds (ZFS included): `smoothllm-cuda-repo` keeps Debian's ([CHANNELS](CHANNELS.md)).
 - `cuda-toolkit-13-N` is installed per application need, never via the unversioned `cuda` metapackage, which also pulls the driver.
 
 ## SmoothKernel boot validation in a VM (2026-12-06)
