@@ -82,3 +82,18 @@ Newest available as of this date: **CUDA 13.5** (`cuda-toolkit-13-5` 13.5.0-1) a
 - `nvidia-open` DKMS builds against SmoothKernel headers and is signed through the shared Secure Boot path. This is untested: the host runs the Proxmox kernel, not SmoothKernel.
 - The driver branch is pinned and qualified like ROCm.
 - `cuda-toolkit-13-N` is installed per application need, never via the unversioned `cuda` metapackage, which also pulls the driver.
+
+## References
+- https://github.com/RakuenSoftware/smoothkernel/blob/main/recipes/build-kernel.sh
+- https://rocm.docs.amd.com/projects/install-on-linux/en/develop/install/install-methods/package-manager/package-manager-debian.html
+- https://rocmdocs.amd.com/en/latest/install/rocm.html
+- https://docs.nvidia.com/cuda/cuda-installation-guide-linux/
+- https://github.com/intel/compute-runtime/releases
+- https://packages.debian.org/search?keywords=intel-compute-runtime&searchon=sourcenames
+- https://packages.debian.org/sid/source/intel-compute-runtime
+- https://packages.debian.org/trixie/librocblas0
+- https://packages.debian.org/trixie-backports/libggml0-backend-hip
+- https://repo.radeon.com/rocm/apt/
+- https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64/
+- https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html
+- https://docs.nvidia.com/deploy/cuda-compatibility/
