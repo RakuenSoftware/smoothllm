@@ -48,10 +48,10 @@ jobs:
             debian:trixie bash -euc '
               apt-get -qq update
               apt-get -qq install -y --no-install-recommends gpg dpkg-dev >/dev/null
-              /p/build.sh'
+              bash /p/build.sh'
 
       - name: Check against the vendor repositories
-        run: docker run --rm -v "$PWD/packaging:/p:ro" debian:trixie /p/check-channels.sh
+        run: docker run --rm -v "$PWD/packaging:/p:ro" debian:trixie bash /p/check-channels.sh
 
       - uses: actions/upload-artifact@v4
         with:

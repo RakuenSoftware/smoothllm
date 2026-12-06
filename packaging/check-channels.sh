@@ -3,7 +3,7 @@
 # (a throwaway container: needs root, changes apt configuration) and check
 # what apt would install from each channel.
 #
-#   docker run --rm -v "$PWD/packaging:/p:ro" debian:trixie /p/check-channels.sh
+#   docker run --rm -v "$PWD/packaging:/p:ro" debian:trixie bash /p/check-channels.sh
 #
 # Network access to Debian, AMD and NVIDIA is required: the checks are about
 # the vendors' real, current repositories.
