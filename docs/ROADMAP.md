@@ -11,7 +11,7 @@ Design-stage milestones, not delivery commitments. Proposed hardware order, rank
 
 ### The reference workstation is a production hypervisor
 
-As of 2026-12-06 the 3970X host runs Proxmox VE 9.2 (kernel 7.0.14-pve) with production containers: aimee, UniFi, Plex, GitHub runners and a llama.cpp service. Load averages around 35 are normal. That rules out three things:
+As of 2026-12-06 the 3970X host runs Proxmox VE 9.2 (kernel 7.0.14-pve) with always-on production containers, including the aimee server, CI runners and a GPU-backed llama.cpp service. Sustained high load is normal. That rules out three things:
 
 - **Kernel A/B boots** (stock Debian, SmoothKernel, variants) require rebooting the hypervisor. They need planned maintenance windows, or better, a dedicated boot disk so SmoothLLM runs bare-metal without replacing PVE.
 - **Benchmarks** must not run while containers are active. The evidence standard needs an idle host: stop or migrate the workloads, and record that in the manifest.
