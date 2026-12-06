@@ -43,7 +43,7 @@ Trixie freezes the GPU userspace at release, and inference needs it current: new
 - AMD publishes ROCm only for Ubuntu (`jammy`, `noble`), with no Debian 13 dist. An apt solver simulation on a clean Trixie state with `repo.radeon.com/rocm/apt/7.2.4 noble` pinned at priority 600 resolved with **no errors or unmet dependencies**: `rocm-hip-runtime` installs 77 packages (11 from AMD), runtime plus rocBLAS/hipBLAS/hipBLASLt plus HIP SDK installs 135 (60), and the full `rocm` metapackage installs 619 (86). Resolution is not proof the stack runs.
 - Plan: a versioned SmoothLLM ROCm channel that mirrors one exact AMD release (`rocm/apt/7.2.4`, never `latest`) after qualification. Use the in-tree SmoothKernel amdgpu/KFD, never AMD's `amdgpu-dkms`. Advance it per release through the qualification gates below. Debian's ROCm 5.7/6.1 stays available as the fallback runtime.
 - Rebuild ROCm for Trixie only if the Noble packages fail at runtime (glibc, libstdc++ or Python ABI mismatches, or KFD incompatibility with the shared kernel). AMD's packages carry `~24.04` versions, so a Rakuen rebuild would supersede them cleanly.
-- Never mix generations: an installed AMD ROCm replaces Debian's `libamdhip64-5`/`librocblas0` users only through explicit alternatives or separate prefixes (`/opt/rocm-7.2.4`), and llama.cpp and vLLM builds pin one stack.
+- Never mix generations: AMD's ROCm lives under its own versioned prefix (`/opt/rocm-7.2.4`), and each llama.cpp or vLLM build links exactly one stack. Debian's ROCm 5.x libraries must never be on the same application's load path.
 
 Both channels need their own smoothapt suite (or pinned mirror), testing-to-stable promotion, and rollback to the previous Mesa/ROCm set. A broken GPU userspace is user-visible immediately.
 
