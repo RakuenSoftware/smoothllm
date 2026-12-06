@@ -21,6 +21,32 @@ OpenVINO CPU/GPU/NPU is an additional inference path. Qualify NPU driver and use
 
 References: [Intel Compute Runtime](https://github.com/intel/compute-runtime), [Level Zero](https://github.com/oneapi-src/level-zero), [llama.cpp SYCL](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/SYCL.md), [OpenVINO](https://docs.openvino.ai/), [PyTorch XPU](https://docs.pytorch.org/docs/stable/notes/get_start_xpu.html).
 
+## Tracking current Mesa, firmware and ROCm
+
+Trixie freezes the GPU userspace at release, and inference needs it current: new RADV and Vulkan features, new GPU support, firmware fixes and ROCm's llama.cpp minimum (HIP 6.3 or newer). SmoothLLM keeps the Debian base and replaces the GPU userspace on a separate, pinned and rollback-able channel. Versions as of 2026-12-06:
+
+| Component | Trixie | trixie-backports | sid | Upstream / vendor |
+|---|---|---|---|---|
+| Mesa (RADV, ANV, NVK) | 25.0.7 | 26.1.6 | 26.2.8 (LLVM 22) | 26.3.1 |
+| `firmware-amd-graphics` | 20250410 | 20260916 | 20261019 | linux-firmware.git |
+| libdrm | 2.4.124 | — | 2.4.134 | — |
+| ROCm | HIP 5.7 / ROCr 6.1 (Debian) | — | — | **7.2.4** (AMD, Noble packages only) |
+
+**Mesa and firmware.** Reuse SmoothKernel's planned graphics pipeline ([GRAPHICS.md](https://github.com/RakuenSoftware/smoothkernel/blob/main/docs/GRAPHICS.md)) rather than building a SmoothLLM-specific one. That pipeline is a Rakuen Mesa rebuilt from upstream tags with kisak-mesa's Debian packaging, plus `linux-firmware-smooth` from linux-firmware.git, both in smoothapt's shared `common` suite behind an APT pin. It is designed for HTPC and Desktop and is not built yet, so SmoothLLM would be its first consumer. Steps:
+
+1. **Now, at no build cost:** trixie-backports Mesa 26.1 and `firmware-amd-graphics` 20260916, both Debian-maintained.
+2. **When backports lags a needed fix:** the Rakuen Mesa rebuild tracking upstream point releases (26.3.x today). The LLVM requirement is less of an obstacle than GRAPHICS.md assumes: Trixie main already ships `libllvm22` (22.1.8~deb13u5), which sid's Mesa 26.2 links against, so a current Mesa can build against Debian's own LLVM 22 without a Rakuen LLVM pipeline. Verify this per Mesa release.
+3. Keep libdrm in step with Mesa's minimum (sid has 2.4.134), and rebuild it alongside Mesa when needed.
+
+**ROCm.** Track AMD's current release (7.2.4 as of this date):
+
+- AMD publishes ROCm only for Ubuntu (`jammy`, `noble`), with no Debian 13 dist. An apt solver simulation on a clean Trixie state with `repo.radeon.com/rocm/apt/7.2.4 noble` pinned at priority 600 resolved with **no errors or unmet dependencies**: `rocm-hip-runtime` installs 77 packages (11 from AMD), runtime plus rocBLAS/hipBLAS/hipBLASLt plus HIP SDK installs 135 (60), and the full `rocm` metapackage installs 619 (86). Resolution is not proof the stack runs.
+- Plan: a versioned SmoothLLM ROCm channel that mirrors one exact AMD release (`rocm/apt/7.2.4`, never `latest`) after qualification. Use the in-tree SmoothKernel amdgpu/KFD, never AMD's `amdgpu-dkms`. Advance it per release through the qualification gates below. Debian's ROCm 5.7/6.1 stays available as the fallback runtime.
+- Rebuild ROCm for Trixie only if the Noble packages fail at runtime (glibc, libstdc++ or Python ABI mismatches, or KFD incompatibility with the shared kernel). AMD's packages carry `~24.04` versions, so a Rakuen rebuild would supersede them cleanly.
+- Never mix generations: an installed AMD ROCm replaces Debian's `libamdhip64-5`/`librocblas0` users only through explicit alternatives or separate prefixes (`/opt/rocm-7.2.4`), and llama.cpp and vLLM builds pin one stack.
+
+Both channels need their own smoothapt suite (or pinned mirror), testing-to-stable promotion, and rollback to the previous Mesa/ROCm set. A broken GPU userspace is user-visible immediately.
+
 ## Native runtime layout
 Prefer standard Debian/vendor package integration and normal upstream application installation. Where dependency conflicts require parallel runtime versions, evaluate /opt/smoothllm/runtimes/{rocm,cuda,sycl,openvino,vulkan,cpu}/<version> as an optional packaging layout, not a mandatory application launcher or engine manager. Immutable versioned manifests record dependencies, ABI, GPU targets, source, hashes, license and tested combinations. Use scoped loader paths/RPATH and per-process environments; Python virtual environments alone do not isolate native ABI dependencies. Avoid global LD_LIBRARY_PATH changes. Host driver libraries remain matched to the installed driver. Support package upgrades, previous-version retention and rollback. Mixed AMD/NVIDIA/Intel hosts must permit normal application-controlled device selection; cross-vendor tensor parallelism is not assumed.
 
