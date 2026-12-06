@@ -22,7 +22,7 @@ Design-stage milestones, not delivery commitments. Proposed hardware order, rank
 
 ## Immediate work
 
-1. **SmoothKernel experimental variants.** Proposed on SmoothKernel branch `experimental-variants`: isolated variant releases, versions, build and output directories; no `linux-libc-dev` or metapackages; BORE/HZ/preemption/compiler/LTO/fragment knobs with resolved-config assertions; pinned RC sources; build manifests. Merge it, then run one full variant build and boot it.
+1. **SmoothKernel experimental variants.** Merged in [SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35): isolated variant releases, versions, build and output directories; no `linux-libc-dev` or metapackages; BORE/HZ/preemption/compiler/LTO/fragment knobs with resolved-config assertions; pinned RC sources; build manifests. Next: one full variant build (`VARIANT=bore-off KERNEL_BORE=0`) and a boot on the reference workstation.
 2. **Baseline measurement on the reference workstation.** Stock Debian 13 kernel against production SmoothKernel, using a fixed llama.cpp build (HIP and Vulkan) and fixed model, following [BENCHMARKS](BENCHMARKS.md). This decides whether a performance story exists beyond the compute environment.
 3. **ROCm for gfx1100 on Trixie.** The index-level closure is done: Debian's ROCm resolves completely, rocBLAS ships gfx1100 kernels, backports has a HIP ggml backend, and AMD publishes no Debian 13 dist ([results](BUILD-PACKAGING-RESEARCH.md#index-level-rocm-closure-for-gfx1100-2026-12-06)). Next: apt simulation in a clean chroot, then physical compute on the 7900 XTX.
 4. **Kernel tracking decision.** Choose between pinning and a qualified channel ([ARCHITECTURE](ARCHITECTURE.md#kernel-tracking)).
