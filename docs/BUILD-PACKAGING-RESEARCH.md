@@ -27,7 +27,25 @@ Computed from the Trixie and trixie-backports `Packages`/`Contents` indexes (fir
 
 **apt solver confirmation (2026-12-06).** `apt-get -s install --no-install-recommends` was run against trixie, trixie-updates and trixie-backports using a throwaway apt state and an empty dpkg status, so it simulated a clean system on the reference host without touching its packages. It agreed with the index result: the ROCm roots install 150 packages with no errors or conflicts, and `-t trixie-backports libggml0-backend-hip libggml0-backend-vulkan` installs 33. The versions match the list above. A chroot install and physical compute remain outstanding.
 
-Proposed 0.1 path: Debian's ROCm plus backports ggml as the first qualified gfx1100 tuple on the in-tree SmoothKernel KFD. AMD 7.2.x via Noble packages or a SmoothLLM rebuild would be a separate, later experiment. Outstanding: apt simulation in a clean chroot, KFD compatibility of ROCr 6.1.2 with the 7.2/7.4 kernel, and physical compute plus correctness on the 7900 XTX.
+## Physical smoke test on the reference workstation (2026-12-06)
+
+This ran in a disposable unprivileged LXC on the reference host (Proxmox kernel 7.0.14-pve, in-tree amdgpu/KFD), using Debian Trixie packages and one RX 7900 XTX. A llama.cpp service already had about 91% of each card's VRAM allocated, so only tiny models fit. These are compatibility results, not benchmarks: the host was not idle.
+
+| Check | Result |
+|---|---|
+| `rocminfo` (ROCr 6.1.2) | Both 7900 XTX enumerate as gfx1100, but only once **every** GPU render node is passed into the container. With one render node, ROCr fails at startup with `HSA_STATUS_ERROR_OUT_OF_RESOURCES`, because the KFD topology still lists both GPUs |
+| HIP 5.7.1 vector add (1M floats) | 0 mismatches |
+| rocBLAS 5.5.1 SGEMM 512×512 | Success; matches a CPU reference |
+| Upstream llama.cpp `527b671` with `GGML_HIP` | **Refused at configure time: "At least ROCM/HIP V6.3 is required".** It also needed two Debian-specific workarounds first: CMake 3.31 does not search the multiarch `hip-lang` path, and clang-17 needs an explicit `--rocm-device-lib-path` |
+| Matched Debian llama.cpp + HIP | None for Trixie. sid's `llama.cpp` 1.1.1 needs `libggml1 >= 1.2`. The backports `libggml1` has no HIP backend, and only the older `libggml0` 0.27.0 has one |
+| Upstream llama.cpp `527b671` with `GGML_VULKAN` (Mesa RADV 25.0.7, Vulkan 1.4.305) | Builds and runs. Qwen2.5-0.5B-Instruct Q4_K_M (SHA256 `74a4da8c…a9db`): pp512 ≈ 27,000 t/s, tg128 ≈ 596 t/s on one card. Greedy output ("The capital of France is Paris.") identical across 3 runs |
+
+**Conclusion for 0.1.** Debian's ROCm is a working *runtime* on gfx1100: it enumerates, computes and runs BLAS correctly. But it is too old for current llama.cpp's HIP backend (HIP 6.3 or newer required) and has no matched Debian llama.cpp HIP build. Milestone 0.1 therefore has two viable tracks:
+
+1. **Vulkan (Debian-native):** Mesa RADV with upstream llama.cpp works today on stock Trixie packages. Make this the first qualified accelerator path.
+2. **HIP:** needs ROCm 6.3 or newer. AMD publishes only Noble packages, so the choices are qualifying AMD 7.2.x Noble packages on Trixie (dependency closure per the protocol above), or SmoothLLM rebuilding a coherent ROCm 7.x for Trixie. Both are real packaging projects, and they gate HIP for vLLM as well.
+
+Container note for GPU CI runners: pass all render nodes plus `/dev/kfd` (and `lxc.prlimit.memlock: unlimited`), or ROCr fails at startup.
 
 ## References
 - https://github.com/RakuenSoftware/smoothkernel/blob/main/recipes/build-kernel.sh
