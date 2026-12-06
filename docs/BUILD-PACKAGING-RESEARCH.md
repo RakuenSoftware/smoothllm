@@ -64,14 +64,21 @@ The tiny model and busy host make these compatibility results only. HIP vs Vulka
 
 Container note for GPU CI runners: pass all render nodes plus `/dev/kfd` (and `lxc.prlimit.memlock: unlimited`), or ROCr fails at startup.
 
-## References
-- https://github.com/RakuenSoftware/smoothkernel/blob/main/recipes/build-kernel.sh
-- https://rocm.docs.amd.com/projects/install-on-linux/en/develop/install/install-methods/package-manager/package-manager-debian.html
-- https://rocmdocs.amd.com/en/latest/install/rocm.html
-- https://docs.nvidia.com/cuda/cuda-installation-guide-linux/
-- https://github.com/intel/compute-runtime/releases
-- https://packages.debian.org/search?keywords=intel-compute-runtime&searchon=sourcenames
-- https://packages.debian.org/sid/source/intel-compute-runtime
-- https://packages.debian.org/trixie/librocblas0
-- https://packages.debian.org/trixie-backports/libggml0-backend-hip
-- https://repo.radeon.com/rocm/apt/
+### NVIDIA CUDA 13.5 on the RTX 5080 (2026-12-06)
+
+The reference host's RTX 5080 (GB203, sm_120) runs NVIDIA's **open kernel module 615.71.09** from NVIDIA's `debian13` CUDA repository (`cuda-keyring`, `firmware-nvidia-gsp`, module built on the host). Another container already shares the card (6.5 of 16 GB in use). The test used a disposable unprivileged LXC with `/dev/nvidia{0,ctl,-uvm,-uvm-tools}`, cgroup device majors 195 and 506, and the host's 615.71.09 userspace driver libraries (`libcuda`, `libnvidia-ml`, `-ptxjitcompiler`, `-nvvm`, `-gpucomp`, `nvidia-smi`) bind-mounted read-only. The toolkit came from the same repository inside the container.
+
+Newest available as of this date: **CUDA 13.5** (`cuda-toolkit-13-5` 13.5.0-1) and driver **620.70.10** (`nvidia-open`). The host driver was not upgraded, because that needs the module reloaded under a running container.
+
+| Check | Result |
+|---|---|
+| `cuda-toolkit-13-5` install | 128 packages, no driver or kernel packages pulled in; nvcc V13.5.37 |
+| Runtime vs driver | Runtime 13.5 on a driver reporting CUDA 13.4 (`13040`): minor-version compatibility works for this workload |
+| CUDA vector add (1M) / cuBLAS SGEMM 512×512 (pedantic math), `sm_120` | 0 mismatches / matches the CPU reference |
+| llama.cpp `527b671`, `GGML_CUDA`, `CMAKE_CUDA_ARCHITECTURES=120` | Configures and builds with no workarounds |
+| llama.cpp CUDA, Qwen2.5-0.5B Q4_K_M | Correct, identical greedy output ×3; pp512 ≈ 59,600 t/s, tg128 ≈ 893 t/s while sharing the card |
+
+**Packaging implications.** The driver (kernel module plus matching userspace) belongs to the host and the kernel. The toolkit and runtime are separable and can run ahead of the driver within a CUDA major version. On SmoothLLM:
+- `nvidia-open` DKMS builds against SmoothKernel headers and is signed through the shared Secure Boot path. This is untested: the host runs the Proxmox kernel, not SmoothKernel.
+- The driver branch is pinned and qualified like ROCm.
+- `cuda-toolkit-13-N` is installed per application need, never via the unversioned `cuda` metapackage, which also pulls the driver.

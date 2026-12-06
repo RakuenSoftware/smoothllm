@@ -6,7 +6,7 @@ Design-stage milestones, not delivery commitments. Proposed hardware order, rank
 
 1. **Reference workstation:** Threadripper 3970X, 256 GB DDR4, 2× RX 7900 XTX (gfx1100), an RTX 5080 (GB203, Blackwell), Optane. It covers AMD HIP, RADV/Vulkan, CPU, multi-GPU peer transfers and NUMA, and also NVIDIA CUDA on Blackwell, which requires the open kernel modules ([UMA-RELEASE-RESEARCH](UMA-RELEASE-RESEARCH.md)). Its Zen 2 CPU has no documented branch-sampling path for AutoFDO/Propeller ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)), so it is a validation target only for kernel PGO.
 2. **Next AMD:** Ryzen AI Max (gfx1151, UMA) and a Zen 4 machine for profile collection.
-3. **NVIDIA:** the reference workstation's RTX 5080 first (open modules, signed DKMS), then RTX 3090/4090 for the proprietary/legacy branch paths.
+3. **NVIDIA:** the reference workstation's RTX 5080 first. CUDA 13.5 on open module 615 is verified in a container ([results](BUILD-PACKAGING-RESEARCH.md#nvidia-cuda-135-on-the-rtx-5080-2026-12-06)); next is `nvidia-open` DKMS signed against SmoothKernel. Then RTX 3090/4090 for the proprietary/legacy branch paths.
 4. **Intel:** Arc A770/B580 and Core Ultra iGPU, then the NPU.
 
 ### The reference workstation is a production hypervisor
@@ -25,7 +25,7 @@ Non-disruptive work (apt simulation, package and index research, kernel builds e
 |---|---|---|
 | 0.1 | Headless Debian/SmoothKernel image via a smoothiso wrapper. AMD ROCm 10.x (native Debian 13 packages, pinned minor release), RADV/Vulkan (trixie-backports Mesa 26.1 plus firmware) and CPU qualified for gfx1100. Pinned, qualified kernel. Diagnostics CLI | Unmodified upstream llama.cpp (Vulkan, CPU) (HIP, Vulkan, CPU) installs and runs on the reference workstation. Recovery and rollback work. Stock Debian 13 vs SmoothLLM baseline published |
 | 0.2 | Reproducible OS benchmark suite, driver/runtime manifests, own APT suite. Admin service API | Controlled Debian/Ubuntu/CachyOS comparisons with raw data. vLLM (ROCm) qualified |
-| 0.3 | Shared kernel experiments (SmoothKernel variants) and TuneD profiles. NVIDIA CUDA if hardware is available | Isolated BORE, HZ/preemption, compiler, memory, NUMA and power results. Defaults only where measured, with rollback |
+| 0.3 | Shared kernel experiments (SmoothKernel variants) and TuneD profiles. NVIDIA CUDA (RTX 5080, open modules, signed DKMS on SmoothKernel) | Isolated BORE, HZ/preemption, compiler, memory, NUMA and power results. Defaults only where measured, with rollback |
 | 0.4 | Optimized userspace variants (glibc-hwcaps), admin UI on SmoothGUI. Intel SYCL/Level Zero if hardware is available | ABI, correctness, security-update cadence and measured benefit for each variant |
 | 0.5 | Broader hardware and application qualification. Optional OpenVINO/NPU. Kernel PGO if a profiling host exists | Native upstream application compatibility and sustained-load tests |
 | 1.0 | Qualified distribution | Published support matrix, reproducible signed releases, regression gates and recovery |
