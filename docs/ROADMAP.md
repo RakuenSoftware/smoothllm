@@ -25,7 +25,7 @@ Non-disruptive work (apt simulation, package and index research, kernel builds e
 |---|---|---|
 | 0.1 | Headless Debian/SmoothKernel image via a smoothiso wrapper. AMD ROCm 10.x (native Debian 13 packages, pinned minor release), RADV/Vulkan (trixie-backports Mesa 26.1 plus firmware) and CPU qualified for gfx1100. Pinned, qualified kernel. Diagnostics CLI | Unmodified upstream llama.cpp (HIP, Vulkan, CPU) installs and runs on the reference workstation. Recovery and rollback work. Stock Debian 13 vs SmoothLLM baseline published |
 | 0.2 | Reproducible OS benchmark suite, driver/runtime manifests, own APT suite. Admin service API | Controlled Debian/Ubuntu/CachyOS comparisons with raw data. vLLM (ROCm) qualified |
-| 0.3 | Shared kernel experiments (SmoothKernel variants) and TuneD profiles. NVIDIA CUDA (RTX 5080, open modules, signed DKMS on SmoothKernel) | Isolated BORE, HZ/preemption, compiler, memory, NUMA and power results. Defaults only where measured, with rollback |
+| 0.3 | Shared kernel experiments (SmoothKernel variants) and TuneD profiles. NVIDIA CUDA (RTX 5080, open modules, signed DKMS on SmoothKernel) | Decide BTF and sched_ext (absent today) for eBPF schedulers and tracing. Isolated BORE, HZ/preemption, compiler, memory, NUMA and power results. Defaults only where measured, with rollback |
 | 0.4 | Optimized userspace variants (glibc-hwcaps), admin UI on SmoothGUI. Intel SYCL/Level Zero if hardware is available | ABI, correctness, security-update cadence and measured benefit for each variant |
 | 0.5 | Broader hardware and application qualification. Optional OpenVINO/NPU. Kernel PGO if a profiling host exists | Native upstream application compatibility and sustained-load tests |
 | 1.0 | Qualified distribution | Published support matrix, reproducible signed releases, regression gates and recovery |
@@ -36,7 +36,6 @@ Non-disruptive work (apt simulation, package and index research, kernel builds e
 2. **Baseline measurement on the reference workstation.** Stock Debian 13 kernel against production SmoothKernel, using a fixed llama.cpp build (HIP and Vulkan) and fixed model, following [BENCHMARKS](BENCHMARKS.md). This decides whether a performance story exists beyond the compute environment.
 3. **ROCm and Mesa for gfx1100 on Trixie.** Debian's own ROCm 5.7/6.1 computes correctly but is too old for current llama.cpp HIP. AMD's ROCm 10.2 from its native Debian 13 repository and Mesa 26.1 from trixie-backports both run current llama.cpp correctly on the 7900 XTX with no rebuilds ([results](BUILD-PACKAGING-RESEARCH.md#amd-rocm-102-and-mesa-261-2026-12-06), [channel plan](GPU-COMPATIBILITY.md#tracking-current-mesa-firmware-and-rocm)). Next: set up the pinned ROCm and Mesa channels, then compare HIP and Vulkan on an idle host with realistic models.
 4. **SmoothKernel gaps found in VM validation.**
-   - Keep BTF (`CONFIG_DEBUG_INFO_BTF`) without shipping DWARF.
    - Make `boot-newest` skip `-exp-` variants explicitly.
    - Provision the Secure Boot release secrets and publish `smooth-secureboot`, so signed boot with enrolled-MOK DKMS can be tested.
 5. **Kernel tracking decision.** Choose between pinning and a qualified channel ([ARCHITECTURE](ARCHITECTURE.md#kernel-tracking)).
