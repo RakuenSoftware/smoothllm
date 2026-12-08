@@ -1,18 +1,20 @@
 # Build SmoothLLM's channel packages (packaging/), SmoothLLM tools/config
 # Debian packages (debian/), and hybrid BIOS+UEFI installer ISO (iso/).
 #
-# - On pushes/PRs touching packaging/ (and weekly schedule): builds and checks
-#   the vendor channel packages against live repositories, publishing them on
-#   main for smoothapt ingestion into the `smoothllm` suite.
-# - On v* release tags (and workflow_dispatch): builds all SmoothLLM .deb
-#   packages plus the hybrid BIOS+UEFI installer ISO and publishes them with
-#   SHA256SUMS and build-provenance attestations.
+# - On every push to main (including merged PRs) and on v* tags: builds and
+#   verifies the GPU channel packages, builds the SmoothLLM Debian Trixie
+#   packages and hybrid BIOS+UEFI installer ISO, and publishes all .deb files,
+#   the .iso, SHA256SUMS, and provenance attestations to a GitHub Release for
+#   smoothapt ingestion into the `smoothllm` suite.
+# - On PRs touching packaging/ or this workflow (and weekly schedule): builds
+#   and checks the vendor channel packages against live repositories.
+# - On workflow_dispatch: runs the full build (channel .debs, SmoothLLM .debs,
+#   ISO, SHA256SUMS) as workflow artifacts without publishing a release.
 name: release
 
 on:
   push:
     branches: [main]
-    paths: ["packaging/**", ".github/workflows/release.yml"]
     tags:
       - "v*"
   pull_request:
@@ -44,9 +46,15 @@ jobs:
 
       - id: meta
         run: |
-          version="0.1.${GITHUB_RUN_NUMBER}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            tag="${GITHUB_REF_NAME}"
+          else
+            version="0.2.${GITHUB_RUN_NUMBER}"
+            tag="v${version}-${GITHUB_SHA::7}"
+          fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${version}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: |
@@ -65,28 +73,10 @@ jobs:
           path: packaging/out/*.deb
           if-no-files-found: error
 
-  release:
-    name: Publish channel packages release
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: channel-packages
-          path: out
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.build.outputs.tag }}
-          name: SmoothLLM channels ${{ needs.build.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          files: out/*.deb
-          fail_on_unmatched_files: true
-
   build-debs:
     name: Build SmoothLLM Debian Trixie packages
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [build]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie
@@ -104,6 +94,19 @@ jobs:
             python3-all \
             python3-setuptools \
             fakeroot
+
+      - name: Stamp Debian changelog version
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          now="$(date -R)"
+          {
+            printf 'smoothllm (%s) trixie; urgency=medium\n\n' "$VERSION"
+            printf '  * Automated SmoothLLM release %s (%s).\n\n' "$VERSION" "${GITHUB_SHA::7}"
+            printf ' -- RakuenSoftware <maintainers@rakuensoftware.com>  %s\n\n' "$now"
+            cat debian/changelog
+          } > debian/changelog.new
+          mv debian/changelog.new debian/changelog
 
       - name: Build binary packages
         run: dpkg-buildpackage -us -uc -b
@@ -123,7 +126,7 @@ jobs:
   build-iso:
     name: Build hybrid BIOS+UEFI Installer ISO
     needs: [build, build-debs]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie
@@ -153,11 +156,9 @@ jobs:
           path: release-debs
 
       - name: Build SmoothLLM installer ISO
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            VERSION="0.1.0-dev-${GITHUB_SHA::7}"
-          fi
           mkdir -p release-iso
           ./iso/build-iso.sh \
             --debs-dir release-debs \
@@ -171,9 +172,9 @@ jobs:
           path: release-iso/*.iso
 
   publish:
-    name: Attest & publish tagged release (.deb + .iso)
+    name: Attest & publish release (.deb + .iso)
     needs: [build, build-debs, build-iso]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - name: Download SmoothLLM .deb artifacts
@@ -207,11 +208,15 @@ jobs:
             release-assets/*.iso
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: SmoothLLM ${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: |
             release-assets/*.deb
             release-assets/*.iso
             release-assets/SHA256SUMS
+          fail_on_unmatched_files: true
