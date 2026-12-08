@@ -89,6 +89,10 @@ class TestAdminAPI(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn("kernel", diag)
 
+                status, manifest = self._request(f"{base}/api/v1/manifest", token="secret-token")
+                self.assertEqual(status, 200)
+                self.assertEqual(len(manifest["manifest_sha256"]), 64)
+
                 status, topo = self._request(f"{base}/api/v1/topology", token="secret-token")
                 self.assertEqual(status, 200)
                 self.assertIn("gpus", topo)
@@ -164,6 +168,7 @@ class TestAdminAPI(unittest.TestCase):
                 for expected_path in (
                     "/api/v1/health",
                     "/api/v1/diagnostics",
+                    "/api/v1/manifest",
                     "/api/v1/topology",
                     "/api/v1/apt",
                     "/api/v1/power",

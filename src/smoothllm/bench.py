@@ -522,3 +522,101 @@ def render_suite_comparison_markdown(
         lines.append("")
 
     return "\n".join(lines)
+
+
+def compare_os_matrix(
+    baseline_name: str,
+    baseline_dir: Path,
+    arms: dict[str, Path],
+    sigma_threshold: float = 2.0,
+) -> dict[str, Any]:
+    """Compare multiple OS arms (e.g. Ubuntu, CachyOS, SmoothLLM) against one baseline OS."""
+    arm_results: dict[str, Any] = {}
+    all_valid = True
+    for arm_name, arm_dir in sorted(arms.items()):
+        diff = compare_suites(baseline_dir, arm_dir, sigma_threshold=sigma_threshold)
+        arm_results[arm_name] = diff
+        if not diff["valid_controlled_comparison"]:
+            all_valid = False
+
+    return {
+        "schema_version": 1,
+        "baseline_name": baseline_name,
+        "sigma_threshold": sigma_threshold,
+        "valid_controlled_comparison": all_valid and len(arm_results) > 0,
+        "arms": arm_results,
+    }
+
+
+def render_os_matrix_markdown(
+    baseline_name: str,
+    baseline_dir: Path,
+    arms: dict[str, Path],
+    sigma_threshold: float = 2.0,
+    title: str = "SmoothLLM Multi-OS Benchmark Comparison",
+) -> str:
+    """Render a side-by-side multi-OS Markdown table across all shared cases and tests."""
+    matrix = compare_os_matrix(
+        baseline_name=baseline_name,
+        baseline_dir=baseline_dir,
+        arms=arms,
+        sigma_threshold=sigma_threshold,
+    )
+    arm_names = sorted(matrix["arms"].keys())
+    lines = [
+        f"# {title}",
+        "",
+        f"- **Baseline:** `{baseline_name}`",
+        f"- **Candidate arms:** {', '.join(f'`{a}`' for a in arm_names)}",
+        f"- **All arms valid controlled comparisons:** {'yes' if matrix['valid_controlled_comparison'] else 'NO'}",
+        f"- **Variance threshold:** {sigma_threshold:.1f}σ",
+        "",
+    ]
+
+    # Collect all case IDs present across arms
+    case_ids: list[str] = []
+    for arm_name in arm_names:
+        for case in matrix["arms"][arm_name]["cases"]:
+            if case["case_id"] not in case_ids:
+                case_ids.append(case["case_id"])
+
+    for case_id in sorted(case_ids):
+        lines.append(f"## Case `{case_id}`")
+        lines.append("")
+        header = f"| Test | {baseline_name} (t/s) | " + " | ".join(f"{a} (t/s, Δ%)" for a in arm_names) + " |"
+        sep = "|---|---:|" + "|".join("---:" for _ in arm_names) + "|"
+        lines.extend([header, sep])
+
+        # Gather test names for this case
+        tests_seen: list[str] = []
+        arm_case_map: dict[str, dict[str, dict[str, Any]]] = {}
+        for arm_name in arm_names:
+            arm_case_map[arm_name] = {}
+            for case in matrix["arms"][arm_name]["cases"]:
+                if case["case_id"] == case_id:
+                    for row in case.get("comparisons", []):
+                        arm_case_map[arm_name][row["test"]] = row
+                        if row["test"] not in tests_seen:
+                            tests_seen.append(row["test"])
+
+        for test_name in sorted(tests_seen):
+            base_cell = "—"
+            for arm_name in arm_names:
+                row = arm_case_map[arm_name].get(test_name)
+                if row:
+                    base_cell = f"{row['baseline_avg_ts']:.2f} ± {row['baseline_sd']:.2f}"
+                    break
+            arm_cells: list[str] = []
+            for arm_name in arm_names:
+                row = arm_case_map[arm_name].get(test_name)
+                if not row:
+                    arm_cells.append("—")
+                else:
+                    arm_cells.append(
+                        f"{row['candidate_avg_ts']:.2f} ± {row['candidate_sd']:.2f} "
+                        f"({row['delta_pct']:+.2f}%, **{row['verdict']}**)"
+                    )
+            lines.append(f"| `{test_name}` | {base_cell} | " + " | ".join(arm_cells) + " |")
+        lines.append("")
+
+    return "\n".join(lines)

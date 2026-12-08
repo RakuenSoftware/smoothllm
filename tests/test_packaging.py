@@ -75,6 +75,10 @@ class TestPackaging(unittest.TestCase):
             check=True,
         )
         subprocess.run(
+            ["bash", "-n", str(REPO_ROOT / "scripts/qualify-vllm-rocm.sh")],
+            check=True,
+        )
+        subprocess.run(
             ["sh", "-n", str(REPO_ROOT / "debian/smoothllm-apt-config.postinst")],
             check=True,
         )

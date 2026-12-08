@@ -44,6 +44,14 @@
         }
       }
     },
+    "/api/v1/manifest": {
+      "get": {
+        "summary": "Immutable, SHA-256 fingerprinted driver and compute-runtime manifest",
+        "responses": {
+          "200": { "description": "Versioned driver/runtime manifest" }
+        }
+      }
+    },
     "/api/v1/topology": {
       "get": {
         "summary": "PCIe link health, NUMA GPU locality, and NVMe storage topology",

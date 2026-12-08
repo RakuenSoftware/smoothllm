@@ -10,11 +10,13 @@ import unittest
 from pathlib import Path
 
 from smoothllm.bench import (
+    compare_os_matrix,
     compare_runs,
     compare_suites,
     load_suite,
     parse_llama_bench_json,
     render_comparison_markdown,
+    render_os_matrix_markdown,
     render_suite_comparison_markdown,
     run_benchmark_suite,
 )
@@ -203,6 +205,55 @@ class TestBench(unittest.TestCase):
             md = render_suite_comparison_markdown(b_dir, c_dir)
             self.assertIn("## Case `gpu_short_ctx`", md)
             self.assertIn("**improved**", md)
+
+    def test_compare_os_matrix_renders_multi_os_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, kernel, tg in (
+                ("debian13", "6.12.118+deb13-amd64", 500.0),
+                ("ubuntu", "6.11.0-generic", 502.0),
+                ("cachyos", "7.3.3-1-cachyos", 518.0),
+                ("smoothllm", "7.2.15-87-smoothkernel", 525.0),
+            ):
+                d = root / name
+                d.mkdir()
+                (d / "gpu_short_ctx.json").write_text(
+                    json.dumps(
+                        {
+                            "host_idle": True,
+                            "model": {"sha256": "m1"},
+                            "binary": {"sha256": "b1"},
+                            "system": {"kernel": {"release": kernel}},
+                            "results": [{"test": "tg128", "avg_ts": tg, "stddev_ts": 2.0}],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            mat = compare_os_matrix(
+                baseline_name="debian13",
+                baseline_dir=root / "debian13",
+                arms={
+                    "ubuntu": root / "ubuntu",
+                    "cachyos": root / "cachyos",
+                    "smoothllm": root / "smoothllm",
+                },
+            )
+            self.assertTrue(mat["valid_controlled_comparison"])
+            self.assertEqual(set(mat["arms"].keys()), {"ubuntu", "cachyos", "smoothllm"})
+
+            md = render_os_matrix_markdown(
+                baseline_name="debian13",
+                baseline_dir=root / "debian13",
+                arms={
+                    "ubuntu": root / "ubuntu",
+                    "cachyos": root / "cachyos",
+                    "smoothllm": root / "smoothllm",
+                },
+            )
+            self.assertIn("cachyos (t/s, Δ%)", md)
+            self.assertIn("smoothllm (t/s, Δ%)", md)
+            self.assertIn("ubuntu (t/s, Δ%)", md)
 
 
 if __name__ == "__main__":
