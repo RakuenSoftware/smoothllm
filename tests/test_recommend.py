@@ -24,6 +24,10 @@ class TestRecommend(unittest.TestCase):
             ["smoothllm-0.1-gfx1100-candidate", "smoothllm-0.3-rtx5080-cuda-candidate"],
         )
         self.assertTrue(rec["requires_proprietary_consent"])
+        self.assertIn("smoothllm-rocm-repo", rec["recommended_channel_packages"])
+        self.assertIn("smoothllm-cuda-repo", rec["recommended_channel_packages"])
+        self.assertIn("amdrocm10.2-gfx1100", rec["recommended_runtime_packages"])
+        self.assertIn("cuda-toolkit-13-5", rec["recommended_runtime_packages"])
         self.assertEqual(len(rec["matched_devices"]), 3)
         self.assertEqual(rec["unmatched_devices"], [])
 

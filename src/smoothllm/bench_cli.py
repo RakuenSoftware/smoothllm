@@ -9,9 +9,11 @@ from pathlib import Path
 
 from smoothllm import __version__
 from smoothllm.bench import (
+    compare_os_matrix,
     compare_runs,
     compare_suites,
     render_comparison_markdown,
+    render_os_matrix_markdown,
     render_suite_comparison_markdown,
     run_benchmark_suite,
     run_correctness_gate,
@@ -218,6 +220,43 @@ def _cmd_load_time(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_named_dir(spec: str) -> tuple[str, Path]:
+    if "=" not in spec:
+        raise ValueError(f"Expected name=dir, got {spec!r}")
+    name, path_s = spec.split("=", 1)
+    return name.strip(), Path(path_s.strip())
+
+
+def _cmd_compare_os(args: argparse.Namespace) -> int:
+    try:
+        base_name, base_dir = _parse_named_dir(args.baseline)
+        arms = dict(_parse_named_dir(item) for item in args.arm)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.markdown:
+        out = render_os_matrix_markdown(
+            baseline_name=base_name,
+            baseline_dir=base_dir,
+            arms=arms,
+            sigma_threshold=args.sigma,
+            title=args.title,
+        )
+    else:
+        diff = compare_os_matrix(
+            baseline_name=base_name,
+            baseline_dir=base_dir,
+            arms=arms,
+            sigma_threshold=args.sigma,
+        )
+        out = json.dumps(diff, indent=2) + "\n"
+    if args.output:
+        Path(args.output).write_text(out, encoding="utf-8")
+    else:
+        print(out, end="")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-bench",
@@ -288,6 +327,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_cs.add_argument("--title", default="SmoothLLM Suite Comparison")
     p_cs.add_argument("--output", "-o", help="Write output to file instead of stdout")
     p_cs.set_defaults(func=_cmd_compare_suite)
+
+    p_cos = sub.add_parser("compare-os", help="Compare multiple OS suite directories against one baseline OS")
+    p_cos.add_argument("--baseline", required=True, help="Baseline OS as name=dir (e.g. debian13=./results/debian13)")
+    p_cos.add_argument("--arm", action="append", required=True, help="Candidate OS as name=dir (repeatable)")
+    p_cos.add_argument("--sigma", type=float, default=2.0, help="Combined-sigma threshold (default: 2.0)")
+    p_cos.add_argument("--markdown", action="store_true", help="Emit Markdown instead of JSON")
+    p_cos.add_argument("--title", default="SmoothLLM Multi-OS Benchmark Comparison")
+    p_cos.add_argument("--output", "-o", help="Write output to file instead of stdout")
+    p_cos.set_defaults(func=_cmd_compare_os)
 
     p_mon = sub.add_parser("monitor", help="Sample thermal and GPU power telemetry (standalone or wrapping a command)")
     p_mon.add_argument("--interval", type=float, default=1.0, help="Sampling interval in seconds (default: 1.0)")

@@ -13,6 +13,7 @@ from smoothllm import __version__
 from smoothllm.abi import audit_binary_abi, audit_process_maps
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.manifest import build_runtime_manifest
 from smoothllm.matrix import render_support_matrix
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS, get_active_profile, list_profiles, select_profile
 from smoothllm.recommend import recommend_tuples
@@ -273,12 +274,18 @@ def _cmd_profile_select(args: argparse.Namespace) -> int:
 def _cmd_recommend(args: argparse.Namespace) -> int:
     report = collect_system_report()
     rec = recommend_tuples(report)
+    if args.packages:
+        for pkg in rec["recommended_channel_packages"] + rec["recommended_runtime_packages"]:
+            print(pkg)
+        return 0
     if args.json:
         print(json.dumps(rec, indent=2))
     else:
         print("SmoothLLM Hardware Tuple Recommendation")
         print(f"  Recommended: {', '.join(rec['recommended_tuples'])}")
         print(f"  Fallback:    {rec['fallback_tuple']}")
+        print(f"  Channels:    {', '.join(rec['recommended_channel_packages'])}")
+        print(f"  Runtimes:    {', '.join(rec['recommended_runtime_packages'])}")
         if rec["requires_proprietary_consent"]:
             print("  Consent:     REQUIRED (proprietary NVIDIA userspace/firmware)")
         for m in rec["matched_devices"]:
@@ -419,6 +426,16 @@ def _cmd_apt_status(args: argparse.Namespace) -> int:
     return 0 if status["healthy"] else 1
 
 
+def _cmd_runtime_manifest(args: argparse.Namespace) -> int:
+    manifest = build_runtime_manifest()
+    text = json.dumps(manifest, indent=2) + "\n"
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
+    return 0
+
+
 def _cmd_manifest(args: argparse.Namespace) -> int:
     report = collect_system_report()
     is_idle, idle_reasons = check_host_idle(report)
@@ -505,7 +522,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof_sel.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     p_prof_sel.set_defaults(func=_cmd_profile_select)
 
-    p_rec = sub.add_parser("recommend", help="Recommend candidate tuples for detected hardware")
+    p_rec = sub.add_parser("recommend", help="Recommend candidate tuples and packages for detected hardware")
+    p_rec.add_argument("--packages", action="store_true", help="Print recommended channel and runtime packages one per line")
     p_rec.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     p_rec.set_defaults(func=_cmd_recommend)
 
@@ -542,6 +560,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_manifest.add_argument("--model", help="Optional model file path to include size and SHA-256")
     p_manifest.add_argument("--output", "-o", help="Write JSON manifest to file instead of stdout")
     p_manifest.set_defaults(func=_cmd_manifest)
+
+    p_rm = sub.add_parser("runtime-manifest", help="Export an immutable, SHA-256 fingerprinted driver/runtime manifest")
+    p_rm.add_argument("--output", "-o", help="Write JSON manifest to file instead of stdout")
+    p_rm.set_defaults(func=_cmd_runtime_manifest)
 
     return parser
 

@@ -3,6 +3,7 @@ tuples/0.1-cpu-vulkan.json usr/share/smoothllm/tuples
 tuples/0.3-rtx5080-cuda.json usr/share/smoothllm/tuples
 tuples/0.4-intel-sycl-vulkan.json usr/share/smoothllm/tuples
 bench/suites/0.1-baseline.json usr/share/smoothllm/suites
+bench/suites/0.2-vllm-serving.json usr/share/smoothllm/suites
 ui/index.html usr/share/smoothllm/ui
 ui/app.js usr/share/smoothllm/ui
 ui/style.css usr/share/smoothllm/ui

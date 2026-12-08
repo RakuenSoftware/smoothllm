@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.manifest import build_runtime_manifest
 from smoothllm.power import (
     DEFAULT_POWER_CONFIG_PATH,
     PowerConfig,
@@ -183,6 +184,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1/diagnostics":
             self._send_json(HTTPStatus.OK, collect_system_report())
+            return
+
+        if path == "/api/v1/manifest":
+            self._send_json(HTTPStatus.OK, build_runtime_manifest())
             return
 
         if path == "/api/v1/topology":
