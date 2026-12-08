@@ -75,6 +75,17 @@ class TestTuples(unittest.TestCase):
         failed_names = {c.name for c in res.checks if c.status == "fail"}
         self.assertIn("kernel.variant", failed_names)
 
+    def test_rc_kernel_fails_policy_for_qualified_tuple(self) -> None:
+        spec = load_tuple(REPO_ROOT / "tuples/0.1-cpu-vulkan.json")
+        spec["tier"] = "qualified"
+        spec["kernel"]["release_pattern"] = "7.4.0-rc5"
+        spec["kernel"]["allow_rc_kernel"] = True  # must still be rejected for qualified tier
+        report = _compliant_report()
+        report["kernel"]["release"] = "7.4.0-rc5-1-smoothkernel"
+        res = verify_system_against_tuple(report, spec)
+        self.assertFalse(res.passed)
+        self.assertIn("kernel.rc_policy", {c.name for c in res.checks if c.status == "fail"})
+
     def test_global_ld_preload_fails_guardrail(self) -> None:
         spec = load_tuple(REPO_ROOT / "tuples/0.1-gfx1100.json")
         report = _compliant_report()

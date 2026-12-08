@@ -140,6 +140,7 @@ def probe_kernel(root: Path = Path("/")) -> dict[str, Any]:
     config = _read_kernel_config(release, root=root)
     is_smoothkernel = "smoothkernel" in release
     is_experimental = "-exp-" in release
+    is_rc = bool(re.search(r"-rc\d+", release))
 
     return {
         "release": release,
@@ -147,6 +148,7 @@ def probe_kernel(root: Path = Path("/")) -> dict[str, Any]:
         "cmdline": cmdline,
         "is_smoothkernel": is_smoothkernel,
         "is_experimental_variant": is_experimental,
+        "is_rc_kernel": is_rc,
         "sched_bore_sysctl": bore_sysctl,
         "config": config,
         "loaded_compute_modules": sorted(
@@ -220,6 +222,15 @@ def probe_cpu(root: Path = Path("/")) -> dict[str, Any]:
     info["energy_performance_preference"] = epp or "unknown"
     info["smt_active"] = smt_active == "1" if smt_active is not None else None
     info["resctrl_available"] = (root / "sys/fs/resctrl/info").is_dir()
+    pmu_branches = (root / "sys/bus/event_source/devices/cpu/caps/branches").is_file()
+    raw_flags = set()
+    for line in cpuinfo.splitlines():
+        if line.startswith("flags") and ":" in line:
+            raw_flags = set(line.split(":", 1)[1].split())
+            break
+    info["branch_sampling_capable"] = bool(
+        pmu_branches or ("amd_lbr_v2" in raw_flags) or ("brs" in raw_flags)
+    )
     return info
 
 

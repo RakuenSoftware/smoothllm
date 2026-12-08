@@ -176,6 +176,19 @@ def verify_system_against_tuple(
     else:
         result.checks.append(CheckResult("kernel.variant", "pass", "non-experimental kernel"))
 
+    is_rc = actual_kernel.get("is_rc_kernel", bool(re.search(r"-rc\d+", release)))
+    allow_rc = expected_kernel.get("allow_rc_kernel", False) and tuple_spec.get("tier") != "qualified"
+    if is_rc and not allow_rc:
+        result.checks.append(
+            CheckResult(
+                "kernel.rc_policy",
+                "fail",
+                f"RC kernel '{release}' is not permitted for this tuple (tier={tuple_spec.get('tier')})",
+            )
+        )
+    else:
+        result.checks.append(CheckResult("kernel.rc_policy", "pass", "non-RC kernel"))
+
     # Required kernel modules
     loaded_mods = set(actual_kernel.get("loaded_compute_modules", []))
     for mod in expected_kernel.get("required_modules", []):
