@@ -6,6 +6,7 @@ dist/
 build/
 dist-deb/
 release-assets/
+packaging/out/
 ui-smoothgui/node_modules/
 ui-smoothgui/dist/
 debian/.debhelper/
