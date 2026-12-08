@@ -55,6 +55,19 @@ make test
 make diag-inspect
 ```
 
+### Model & Inference-Engine Cleanup (`smoothllm-clean`)
+
+Discover models across Hugging Face Hub, Ollama (with shared-blob protection), LM Studio, llama.cpp, and local GGUF/safetensors directories, and clean stale GPU/inference-engine caches (vLLM, Triton, PyTorch/Inductor, ROCm MIOpen/comgr, CUDA ComputeCache, Mesa, pip/uv). All destructive operations default to dry-run (`--apply` required):
+
+```bash
+smoothllm-clean scan
+smoothllm-clean models list
+smoothllm-clean models rm <id-or-name> --apply
+smoothllm-clean models prune --apply
+smoothllm-clean engines list
+smoothllm-clean engines clean --engine vllm --engine rocm --apply
+```
+
 ## Status
 
 Early Milestone 0.1 implementation. Linux 7.4 is the target kernel baseline; `tuples/0.1-gfx1100.json` remains `experimental` until bare-metal SmoothKernel + GPU boot and idle baseline benchmarks complete on the reference workstation. No hardware qualification or measured performance improvement is claimed.

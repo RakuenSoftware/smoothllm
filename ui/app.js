@@ -33,6 +33,8 @@
     const topoOut = document.getElementById("topology-output");
     const powerCtrls = document.getElementById("power-controls");
     const powerOut = document.getElementById("power-output");
+    const storageCtrls = document.getElementById("storage-controls");
+    const storageOut = document.getElementById("storage-output");
     const tupleCtrls = document.getElementById("tuple-controls");
     const tupleOut = document.getElementById("tuple-output");
     const rollbackOut = document.getElementById("rollback-output");
@@ -42,11 +44,12 @@
     const benchOut = document.getElementById("bench-output");
 
     try {
-      const [health, diag, topo, power, tuples, rec, rb, rbPlan, profs, benches] = await Promise.all([
+      const [health, diag, topo, power, storage, tuples, rec, rb, rbPlan, profs, benches] = await Promise.all([
         apiGet("/api/v1/health"),
         apiGet("/api/v1/diagnostics"),
         apiGet("/api/v1/topology"),
         apiGet("/api/v1/power"),
+        apiGet("/api/v1/storage"),
         apiGet("/api/v1/tuples"),
         apiGet("/api/v1/tuples/recommend"),
         apiGet("/api/v1/rollback"),
@@ -74,6 +77,36 @@
         powerCtrls.appendChild(wolBtn);
       }
       powerOut.textContent = JSON.stringify(power, null, 2);
+
+      storageCtrls.innerHTML = "";
+      if (health.mutations_enabled) {
+        const pruneBtn = document.createElement("button");
+        pruneBtn.type = "button";
+        pruneBtn.textContent = "Prune Incomplete/Orphans (Dry-Run)";
+        pruneBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiRequest("/api/v1/storage/clean", "POST", { action: "prune", dry_run: true });
+            storageOut.textContent = JSON.stringify(res, null, 2);
+          } catch (err) {
+            storageOut.textContent = `Error: ${err.message}`;
+          }
+        });
+        storageCtrls.appendChild(pruneBtn);
+
+        const cleanEngBtn = document.createElement("button");
+        cleanEngBtn.type = "button";
+        cleanEngBtn.textContent = "Clean Engine Caches (Dry-Run)";
+        cleanEngBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiRequest("/api/v1/storage/clean", "POST", { action: "clean_engines", engines: ["all"], dry_run: true });
+            storageOut.textContent = JSON.stringify(res, null, 2);
+          } catch (err) {
+            storageOut.textContent = `Error: ${err.message}`;
+          }
+        });
+        storageCtrls.appendChild(cleanEngBtn);
+      }
+      storageOut.textContent = JSON.stringify(storage, null, 2);
 
       tupleCtrls.innerHTML = "";
       (tuples.tuples || []).forEach((t) => {

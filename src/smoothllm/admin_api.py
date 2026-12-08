@@ -22,6 +22,12 @@ from urllib.parse import urlparse
 
 from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
+from smoothllm.cleanup import (
+    clean_engine_artifacts,
+    prune_model_junk,
+    remove_model,
+    scan_storage_summary,
+)
 from smoothllm.gate import evaluate_qualification_gate
 from smoothllm.manifest import build_runtime_manifest
 from smoothllm.power import (
@@ -231,6 +237,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/v1/storage":
+            self._send_json(HTTPStatus.OK, scan_storage_summary())
+            return
+
         if path == "/api/v1/tuples/recommend":
             report = collect_system_report()
             self._send_json(HTTPStatus.OK, recommend_tuples(report))
@@ -319,7 +329,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             return
 
         path = urlparse(self.path).path.rstrip("/")
-        if path not in ("/api/v1/profiles/select", "/api/v1/power/enable-wol"):
+        if path not in ("/api/v1/profiles/select", "/api/v1/power/enable-wol", "/api/v1/storage/clean"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
             return
 
@@ -336,6 +346,38 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON request body"})
+            return
+
+        if path == "/api/v1/storage/clean":
+            action = body.get("action")
+            dry_run = bool(body.get("dry_run", True))
+            apply = not dry_run
+            if action == "prune":
+                result = prune_model_junk(apply=apply)
+                self._send_json(HTTPStatus.OK, result)
+                return
+            if action == "clean_engines":
+                engines = body.get("engines")
+                if engines is not None and (not isinstance(engines, list) or not all(isinstance(e, str) for e in engines)):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'engines' must be a list of strings"})
+                    return
+                force = bool(body.get("force", False))
+                result = clean_engine_artifacts(engines=engines or ["all"], apply=apply, force=force)
+                self._send_json(HTTPStatus.OK, result)
+                return
+            if action == "remove_model":
+                query = body.get("query")
+                if not isinstance(query, str) or not query.strip():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'query' is required for remove_model"})
+                    return
+                result = remove_model(query.strip(), apply=apply)
+                status = HTTPStatus.OK if result["status"] in ("removed", "dry_run") else HTTPStatus.BAD_REQUEST
+                self._send_json(status, result)
+                return
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "field 'action' must be one of: prune, clean_engines, remove_model"},
+            )
             return
 
         if path == "/api/v1/power/enable-wol":

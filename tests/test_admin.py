@@ -107,6 +107,12 @@ class TestAdminAPI(unittest.TestCase):
                 self.assertIn("wol_ready", pwr)
                 self.assertIn("sleep_eligibility", pwr)
 
+                status, storage = self._request(f"{base}/api/v1/storage", token="secret-token")
+                self.assertEqual(status, 200)
+                self.assertIn("models", storage)
+                self.assertIn("engines", storage)
+                self.assertIn("summary", storage)
+
                 status, tuples = self._request(f"{base}/api/v1/tuples", token="secret-token")
                 self.assertEqual(status, 200)
                 tuple_ids = {t["tuple_id"] for t in tuples["tuples"]}
@@ -173,6 +179,8 @@ class TestAdminAPI(unittest.TestCase):
                     "/api/v1/apt",
                     "/api/v1/power",
                     "/api/v1/power/enable-wol",
+                    "/api/v1/storage",
+                    "/api/v1/storage/clean",
                     "/api/v1/tuples",
                     "/api/v1/tuples/recommend",
                     "/api/v1/tuples/{tuple_id}/gate",
