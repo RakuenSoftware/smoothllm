@@ -21,6 +21,8 @@ install -m 0644 "${REPO_ROOT}/packaging/apt/smoothllm-rocm.sources" \
   "${TARGET_ROOT}/etc/apt/sources.list.d/smoothllm-rocm.sources"
 install -m 0644 "${REPO_ROOT}/packaging/apt/smoothllm-backports.sources" \
   "${TARGET_ROOT}/etc/apt/sources.list.d/smoothllm-backports.sources"
+install -m 0644 "${REPO_ROOT}/packaging/apt/smoothllm-smoothkernel.sources" \
+  "${TARGET_ROOT}/etc/apt/sources.list.d/smoothllm-smoothkernel.sources"
 install -m 0644 "${REPO_ROOT}/packaging/apt/90-smoothllm-pins.pref" \
   "${TARGET_ROOT}/etc/apt/preferences.d/90-smoothllm-pins.pref"
 

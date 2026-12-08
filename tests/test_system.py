@@ -20,6 +20,7 @@ from smoothllm.system import (
     parse_meminfo,
     parse_os_release,
     probe_guardrails,
+    probe_memory,
     probe_sensors,
 )
 
@@ -56,6 +57,46 @@ class TestSystemProbes(unittest.TestCase):
         info = parse_meminfo(raw)
         self.assertEqual(info["MemTotal"], 263782400 * 1024)
         self.assertEqual(info["HugePages_Total"], 0)
+
+    def test_probe_memory_reads_thp_ttm_psi_and_numa_distances(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "proc/pressure").mkdir(parents=True)
+            (root / "proc/sys/kernel").mkdir(parents=True)
+            (root / "sys/kernel/mm/transparent_hugepage").mkdir(parents=True)
+            (root / "sys/kernel/mm/lru_gen").mkdir(parents=True)
+            (root / "sys/module/ttm/parameters").mkdir(parents=True)
+            (root / "sys/devices/system/node/node0").mkdir(parents=True)
+
+            (root / "proc/meminfo").write_text(
+                "MemTotal: 1048576 kB\nMemAvailable: 524288 kB\nHugePages_Total: 4\n",
+                encoding="utf-8",
+            )
+            (root / "sys/kernel/mm/transparent_hugepage/enabled").write_text(
+                "always [madvise] never\n", encoding="utf-8"
+            )
+            (root / "proc/sys/kernel/numa_balancing").write_text("1\n", encoding="utf-8")
+            (root / "sys/kernel/mm/lru_gen/enabled").write_text("0x0007\n", encoding="utf-8")
+            (root / "sys/module/ttm/parameters/pages_limit").write_text("1000\n", encoding="utf-8")
+            (root / "sys/devices/system/node/node0/cpulist").write_text("0-15\n", encoding="utf-8")
+            (root / "sys/devices/system/node/node0/distance").write_text("10 20\n", encoding="utf-8")
+            (root / "proc/pressure/memory").write_text(
+                "some avg10=1.25 avg60=0.50 avg300=0.10 total=100\n"
+                "full avg10=0.10 avg60=0.05 avg300=0.00 total=10\n",
+                encoding="utf-8",
+            )
+
+            mem = probe_memory(root=root)
+            self.assertEqual(mem["thp_enabled"], "madvise")
+            self.assertEqual(mem["numa_balancing"], "1")
+            self.assertEqual(mem["mglru_enabled"], "0x0007")
+            self.assertEqual(mem["ttm_pages_limit"], 1000)
+            self.assertEqual(mem["ttm_limit_bytes"], 1000 * mem["page_size_bytes"])
+            self.assertEqual(mem["numa_nodes"][0]["distances"], [10, 20])
+            self.assertAlmostEqual(mem["psi"]["memory"]["some_avg10"], 1.25)
+
+            gr = probe_guardrails(env={}, root=root)
+            self.assertTrue(gr["static_hugepages_reserved"])
 
     def test_check_host_idle_detects_busy_load_and_vram(self) -> None:
         busy_report = {

@@ -63,9 +63,24 @@ class TestPackaging(unittest.TestCase):
             check=True,
         )
         subprocess.run(
+            ["bash", "-n", str(REPO_ROOT / "scripts/setup-rocm-keyring.sh")],
+            check=True,
+        )
+        subprocess.run(
+            ["bash", "-n", str(REPO_ROOT / "scripts/setup-smoothapt-keyring.sh")],
+            check=True,
+        )
+        subprocess.run(
             ["sh", "-n", str(REPO_ROOT / "debian/smoothllm-apt-config.postinst")],
             check=True,
         )
+
+    def test_ui_smoothgui_scaffold_manifests_valid(self) -> None:
+        pkg = json.loads((REPO_ROOT / "ui-smoothgui/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(pkg["name"], "@rakuensoftware/smoothllm-ui")
+        self.assertIn("typecheck", pkg["scripts"])
+        tsconfig = json.loads((REPO_ROOT / "ui-smoothgui/tsconfig.json").read_text(encoding="utf-8"))
+        self.assertTrue(tsconfig["compilerOptions"]["strict"])
 
 
 if __name__ == "__main__":

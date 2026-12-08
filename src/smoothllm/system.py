@@ -244,19 +244,80 @@ def parse_meminfo(content: str) -> dict[str, int]:
     return values
 
 
+def _parse_bracketed_option(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    for tok in raw.split():
+        if tok.startswith("[") and tok.endswith("]"):
+            return tok[1:-1]
+    return raw
+
+
+def _parse_psi_file(raw: str | None) -> dict[str, float] | None:
+    if not raw:
+        return None
+    result: dict[str, float] = {}
+    for line in raw.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        kind = parts[0]
+        for token in parts[1:]:
+            if token.startswith("avg10="):
+                try:
+                    result[f"{kind}_avg10"] = float(token.split("=", 1)[1])
+                except ValueError:
+                    pass
+    return result or None
+
+
 def probe_memory(root: Path = Path("/")) -> dict[str, Any]:
     meminfo = parse_meminfo(_read_text(root / "proc/meminfo") or "")
+    page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
     numa_nodes: list[dict[str, Any]] = []
     node_dir = root / "sys/devices/system/node"
     if node_dir.is_dir():
         for entry in sorted(node_dir.glob("node[0-9]*")):
             cpulist = _read_text(entry / "cpulist") or ""
-            numa_nodes.append({"node": entry.name, "cpulist": cpulist})
+            dist_raw = _read_text(entry / "distance") or ""
+            distances = [int(x) for x in dist_raw.split() if x.isdigit()]
+            numa_nodes.append(
+                {
+                    "node": entry.name,
+                    "cpulist": cpulist,
+                    "distances": distances,
+                }
+            )
+
+    ttm_pages_raw = _read_text(root / "sys/module/ttm/parameters/pages_limit")
+    ttm_pages = int(ttm_pages_raw) if ttm_pages_raw and ttm_pages_raw.isdigit() else None
+    ttm_limit_bytes = ttm_pages * page_size if ttm_pages is not None else None
+
+    psi: dict[str, Any] = {}
+    for res_name in ("cpu", "memory", "io"):
+        parsed = _parse_psi_file(_read_text(root / "proc/pressure" / res_name))
+        if parsed:
+            psi[res_name] = parsed
+
     return {
         "total_bytes": meminfo.get("MemTotal", 0),
         "available_bytes": meminfo.get("MemAvailable", 0),
         "swap_total_bytes": meminfo.get("SwapTotal", 0),
         "hugepages_total": meminfo.get("HugePages_Total", 0),
+        "page_size_bytes": page_size,
+        "thp_enabled": _parse_bracketed_option(
+            _read_text(root / "sys/kernel/mm/transparent_hugepage/enabled")
+        ),
+        "thp_defrag": _parse_bracketed_option(
+            _read_text(root / "sys/kernel/mm/transparent_hugepage/defrag")
+        ),
+        "numa_balancing": _read_text(root / "proc/sys/kernel/numa_balancing"),
+        "mglru_enabled": _read_text(root / "sys/kernel/mm/lru_gen/enabled"),
+        "zswap_enabled": _read_text(root / "sys/module/zswap/parameters/enabled"),
+        "numa_demotion_enabled": _read_text(root / "sys/kernel/mm/numa/demotion_enabled"),
+        "ttm_pages_limit": ttm_pages,
+        "ttm_limit_bytes": ttm_limit_bytes,
+        "psi": psi,
         "numa_node_count": len(numa_nodes),
         "numa_nodes": numa_nodes,
     }
@@ -430,11 +491,14 @@ def probe_guardrails(
         (busy_poll_raw is not None and busy_poll_raw.isdigit() and int(busy_poll_raw) > 0)
         or (busy_read_raw is not None and busy_read_raw.isdigit() and int(busy_read_raw) > 0)
     )
+    meminfo = parse_meminfo(_read_text(root / "proc/meminfo") or "")
+    static_hugepages_reserved = meminfo.get("HugePages_Total", 0) > 0
     return {
         "env_overrides": global_env_vars,
         "etc_ld_so_preload": ld_so_preload if ld_so_preload else None,
         "unsafe_kernel_cmdline": unsafe_cmdline,
         "global_busy_poll_enabled": global_busy_poll,
+        "static_hugepages_reserved": static_hugepages_reserved,
     }
 
 
