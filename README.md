@@ -44,9 +44,9 @@ Initial headless Milestone 0.1 components are available in this repository:
   - `smoothllm-admin` (local-only HTTP API for diagnostics, topology, APT health, power/WoL, tuples/recommend/gate, rollback status/plan, profiles, and benchmark results; OpenAPI 3.1 spec in `docs/ADMIN-API.openapi.json`, static local UI in `ui/`, React/TypeScript SmoothGUI scaffold in `ui-smoothgui/`, nginx proxy template in `packaging/nginx/smoothllm-admin.conf`)
   - `smoothllm-power` (`status`, `enable-wol`, `check-idle`, `sleep-daemon`) and `smoothllm-wake` (`send` MagicPacket + wait, `proxy` transparent TCP wake-on-demand forwarder)
 - `packaging/tuned/profiles/` and `packaging/systemd/` — experimental TuneD profiles (`smoothllm-general`, `smoothllm-performance`, `smoothllm-efficiency`) and hardened `smoothllm-admin.service`.
-- `iso/` — headless `smoothiso` wrapper (`product.env`, `packages.sh`, `embed.sh`, `configure.sh`).
+- `iso/` — headless Debian Trixie installer ISO builder and `smoothiso` hooks (`product.env`, `preseed.cfg`, `post-install.sh`, `build-iso.sh`, `packages.sh`, `embed.sh`, `configure.sh`).
 - `debian/` — native Debian Trixie source packaging building `smoothllm-tools`, `smoothllm-tuned-profiles`, and `smoothllm-apt-config`.
-- `scripts/` and `.github/workflows/` — non-destructive APT closure verification (`verify-apt-closure.sh`), physical compute smoke-test gate (`smoke-test-compute.sh`), CI `.deb` build/smoke-test (`ci.yml`), and attested `smoothapt` release workflow (`release.yml`).
+- `scripts/` and `.github/workflows/` — non-destructive APT closure verification (`verify-apt-closure.sh`), physical compute smoke-test gate (`smoke-test-compute.sh`), CI `.deb` build/smoke-test (`ci.yml`), and attested `.deb` + hybrid BIOS/UEFI `.iso` release workflow (`release.yml`).
 
 Run the test suite or live diagnostics locally:
 

@@ -1,4 +1,4 @@
-name: Release Debian packages
+name: Release Debian packages & Installer ISO
 
 on:
   push:
@@ -35,34 +35,89 @@ jobs:
       - name: Build binary packages
         run: dpkg-buildpackage -us -uc -b
 
-      - name: Collect release artifacts and checksums
+      - name: Collect .deb artifacts
         run: |
-          mkdir -p release-assets
-          cp ../*.deb release-assets/
-          (cd release-assets && sha256sum *.deb > SHA256SUMS)
-          ls -la release-assets/
+          mkdir -p release-debs
+          cp ../*.deb release-debs/
+          ls -la release-debs/
 
-      - name: Upload built artifacts
+      - name: Upload built .deb artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: smoothllm-release-assets
-          path: release-assets/*
+          name: smoothllm-release-debs
+          path: release-debs/*.deb
+
+  build-iso:
+    name: Build hybrid BIOS+UEFI Installer ISO
+    needs: build-debs
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ISO build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            cpio \
+            curl \
+            gzip \
+            xorriso
+
+      - name: Download built .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-release-debs
+          path: release-debs
+
+      - name: Build SmoothLLM installer ISO
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            VERSION="0.1.0-dev-${GITHUB_SHA::7}"
+          fi
+          mkdir -p release-iso
+          ./iso/build-iso.sh \
+            --debs-dir release-debs \
+            --output "release-iso/smoothllm-${VERSION}-amd64.iso"
+          ls -lh release-iso/
+
+      - name: Upload built ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-release-iso
+          path: release-iso/*.iso
 
   publish:
     name: Attest & publish GitHub Release
-    needs: build-debs
+    needs: [build-debs, build-iso]
     runs-on: ubuntu-latest
     steps:
-      - name: Download built artifacts
+      - name: Download .deb artifacts
         uses: actions/download-artifact@v4
         with:
-          name: smoothllm-release-assets
+          name: smoothllm-release-debs
           path: release-assets
+
+      - name: Download ISO artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-release-iso
+          path: release-assets
+
+      - name: Generate SHA256SUMS
+        run: |
+          (cd release-assets && sha256sum *.deb *.iso > SHA256SUMS)
+          cat release-assets/SHA256SUMS
 
       - name: Generate artifact provenance attestations
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: release-assets/*.deb
+          subject-path: |
+            release-assets/*.deb
+            release-assets/*.iso
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -71,4 +126,5 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/*.deb
+            release-assets/*.iso
             release-assets/SHA256SUMS

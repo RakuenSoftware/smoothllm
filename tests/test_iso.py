@@ -56,6 +56,20 @@ class TestIsoWrapper(unittest.TestCase):
             )
             self.assertIn("smoothllm-diag", proc.stdout)
 
+    def test_preseed_and_iso_builder_scripts_valid(self) -> None:
+        preseed = (REPO_ROOT / "iso/preseed.cfg").read_text(encoding="utf-8")
+        self.assertIn("apt-setup/non-free-firmware boolean true", preseed)
+        self.assertIn("preseed/late_command", preseed)
+        self.assertIn("post-install.sh", preseed)
+
+        subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/build-iso.sh")], check=True)
+        subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/post-install.sh")], check=True)
+
+        release_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("build-iso:", release_wf)
+        self.assertIn("./iso/build-iso.sh", release_wf)
+        self.assertIn("*.iso", release_wf)
+
 
 if __name__ == "__main__":
     unittest.main()
