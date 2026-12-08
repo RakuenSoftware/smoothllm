@@ -1,0 +1,19 @@
+# Example systemd unit for running smoothllm-wake proxy on an always-on LAN node
+# (router, SmoothNAS, Raspberry Pi, or client workstation).
+# Configure /etc/default/smoothllm-wake-proxy with LISTEN, TARGET, MAC, and BROADCAST.
+[Unit]
+Description=SmoothLLM Transparent Wake-on-Demand Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/smoothllm-wake-proxy
+ExecStart=/usr/bin/smoothllm-wake proxy --listen ${LISTEN} --target ${TARGET} --mac ${MAC} --broadcast ${BROADCAST}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

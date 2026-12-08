@@ -1,0 +1,14 @@
+#!/usr/bin/make -f
+
+export PYBUILD_NAME=smoothllm
+export PYBUILD_DESTDIR=debian/smoothllm-tools
+
+%:
+	dh $@ --buildsystem=pybuild
+
+override_dh_auto_test:
+	PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+override_dh_installsystemd:
+	dh_installsystemd --name=smoothllm-admin
+	dh_installsystemd --name=smoothllm-sleepd --no-enable --no-start

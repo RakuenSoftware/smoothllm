@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "tuple_id": "smoothllm-0.4-intel-sycl-vulkan-candidate",
+  "milestone": "0.4",
+  "tier": "experimental",
+  "checked_date": "2026-12-08",
+  "notes": "Candidate Milestone 0.4 tuple for Intel Arc A770/B580 and Core Ultra GPUs on Debian Trixie amd64 using in-tree xe/i915 drivers and Mesa ANV Vulkan (trixie-backports). SYCL/Level Zero qualification awaits physical Intel hardware and CI runners.",
+  "os": {
+    "id": "debian",
+    "version_codename": "trixie",
+    "architecture": "amd64"
+  },
+  "hardware": {
+    "vendor": "intel",
+    "gpu_arch": "xe_anv",
+    "reference_devices": [
+      "Intel Arc A770",
+      "Intel Arc B580",
+      "Intel Core Ultra iGPU"
+    ]
+  },
+  "kernel": {
+    "provider": "smoothkernel",
+    "release_pattern": "7.2.15-87-smoothkernel",
+    "image_package": "linux-image-7.2.15-87-smoothkernel",
+    "headers_package": "linux-headers-7.2.15-87-smoothkernel",
+    "allow_unpinned_metapackage": false,
+    "allow_experimental_variant": false,
+    "required_modules": []
+  },
+  "stacks": {
+    "vulkan": {
+      "enabled": true,
+      "source": "trixie-backports",
+      "mesa_min_version": "26.1.0",
+      "firmware_package": "firmware-intel-graphics",
+      "firmware_min_version": "20260916",
+      "packages": [
+        "mesa-vulkan-drivers",
+        "libvulkan1",
+        "vulkan-tools",
+        "firmware-intel-graphics"
+      ]
+    },
+    "cpu": {
+      "enabled": true,
+      "fallback_required": true
+    }
+  },
+  "forbidden_packages": [
+    "linux-image-smoothkernel",
+    "linux-headers-smoothkernel"
+  ],
+  "guardrails": {
+    "forbid_global_env": [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH"
+    ],
+    "require_device_nodes": [],
+    "require_render_nodes": true
+  }
+}

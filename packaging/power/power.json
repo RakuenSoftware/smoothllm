@@ -1,0 +1,11 @@
+{
+  "idle_timeout_s": 900,
+  "poll_interval_s": 30,
+  "max_load_per_core": 0.20,
+  "max_gpu_busy_percent": 5,
+  "max_vram_used_ratio": 0.15,
+  "ignore_vram_residency": true,
+  "watched_tcp_ports": [22, 8000, 8080, 11434],
+  "require_wol_armed": true,
+  "sleep_command": ["systemctl", "suspend"]
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "suite_id": "smoothllm-0.1-baseline",
+  "description": "Milestone 0.1 controlled OS comparison suite (Stock Debian 13 vs SmoothKernel) for unmodified llama.cpp.",
+  "repeats": 5,
+  "cases": [
+    {
+      "id": "gpu_short_ctx",
+      "description": "GPU-resident short context (pp512 / tg128)",
+      "prompt_tokens": 512,
+      "gen_tokens": 128,
+      "extra_args": ["-ngl", "99"]
+    },
+    {
+      "id": "gpu_long_ctx",
+      "description": "GPU-resident longer context (pp2048 / tg256)",
+      "prompt_tokens": 2048,
+      "gen_tokens": 256,
+      "extra_args": ["-ngl", "99"]
+    },
+    {
+      "id": "cpu_fallback",
+      "description": "CPU-only fallback (pp512 / tg128, -ngl 0)",
+      "prompt_tokens": 512,
+      "gen_tokens": 128,
+      "extra_args": ["-ngl", "0"]
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "tuple_id": "smoothllm-0.1-cpu-vulkan-candidate",
+  "milestone": "0.1",
+  "tier": "experimental",
+  "checked_date": "2026-12-08",
+  "notes": "Candidate Milestone 0.1 fallback tuple for CPU and Mesa RADV/Vulkan on Debian Trixie amd64 without ROCm or CUDA vendor repositories.",
+  "os": {
+    "id": "debian",
+    "version_codename": "trixie",
+    "architecture": "amd64"
+  },
+  "hardware": {
+    "vendor": "generic",
+    "gpu_arch": "vulkan",
+    "reference_devices": [
+      "AMD Radeon RX 7900 XTX (RADV)",
+      "CPU fallback (x86_64)"
+    ]
+  },
+  "kernel": {
+    "provider": "smoothkernel",
+    "release_pattern": "7.2.15-87-smoothkernel",
+    "image_package": "linux-image-7.2.15-87-smoothkernel",
+    "headers_package": "linux-headers-7.2.15-87-smoothkernel",
+    "allow_unpinned_metapackage": false,
+    "allow_experimental_variant": false,
+    "required_modules": []
+  },
+  "stacks": {
+    "rocm": {
+      "enabled": false
+    },
+    "vulkan": {
+      "enabled": true,
+      "source": "trixie-backports",
+      "mesa_min_version": "26.1.0",
+      "firmware_min_version": "20260916",
+      "packages": [
+        "mesa-vulkan-drivers",
+        "libvulkan1",
+        "vulkan-tools",
+        "firmware-amd-graphics"
+      ]
+    },
+    "cpu": {
+      "enabled": true,
+      "fallback_required": true
+    }
+  },
+  "forbidden_packages": [
+    "linux-image-smoothkernel",
+    "linux-headers-smoothkernel",
+    "amdgpu-dkms"
+  ],
+  "guardrails": {
+    "forbid_global_env": [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH"
+    ],
+    "require_device_nodes": [],
+    "require_render_nodes": false
+  }
+}

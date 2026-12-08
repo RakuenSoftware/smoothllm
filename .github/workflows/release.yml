@@ -1,17 +1,20 @@
-# Build SmoothLLM's channel packages (packaging/), check them against the
-# vendors' live repositories in a clean Debian 13 container, and on main
-# publish them as a GitHub release, from which smoothapt ingests them into
-# the `smoothllm` suite.
+# Build SmoothLLM's channel packages (packaging/), SmoothLLM tools/config
+# Debian packages (debian/), and hybrid BIOS+UEFI installer ISO (iso/).
 #
-# The release and its packages are uploaded with the workflow's GITHUB_TOKEN,
-# so GitHub records github-actions[bot] as their author: smoothapt's
-# actions-upload check for this private repository requires exactly that.
+# - On pushes/PRs touching packaging/ (and weekly schedule): builds and checks
+#   the vendor channel packages against live repositories, publishing them on
+#   main for smoothapt ingestion into the `smoothllm` suite.
+# - On v* release tags (and workflow_dispatch): builds all SmoothLLM .deb
+#   packages plus the hybrid BIOS+UEFI installer ISO and publishes them with
+#   SHA256SUMS and build-provenance attestations.
 name: release
 
 on:
   push:
     branches: [main]
     paths: ["packaging/**", ".github/workflows/release.yml"]
+    tags:
+      - "v*"
   pull_request:
     branches: [main]
     paths: ["packaging/**", ".github/workflows/release.yml"]
@@ -22,6 +25,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -29,6 +34,7 @@ concurrency:
 
 jobs:
   build:
+    name: Build & verify GPU channel packages
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -60,6 +66,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    name: Publish channel packages release
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -76,3 +83,135 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: out/*.deb
           fail_on_unmatched_files: true
+
+  build-debs:
+    name: Build SmoothLLM Debian Trixie packages
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Debian build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            debhelper \
+            dh-python \
+            pybuild-plugin-pyproject \
+            python3-all \
+            python3-setuptools \
+            fakeroot
+
+      - name: Build binary packages
+        run: dpkg-buildpackage -us -uc -b
+
+      - name: Collect .deb artifacts
+        run: |
+          mkdir -p release-debs
+          cp ../*.deb release-debs/
+          ls -la release-debs/
+
+      - name: Upload built .deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-release-debs
+          path: release-debs/*.deb
+
+  build-iso:
+    name: Build hybrid BIOS+UEFI Installer ISO
+    needs: [build, build-debs]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ISO build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            cpio \
+            curl \
+            gzip \
+            xorriso
+
+      - name: Download built .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-release-debs
+          path: release-debs
+
+      - name: Download channel .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: channel-packages
+          path: release-debs
+
+      - name: Build SmoothLLM installer ISO
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            VERSION="0.1.0-dev-${GITHUB_SHA::7}"
+          fi
+          mkdir -p release-iso
+          ./iso/build-iso.sh \
+            --debs-dir release-debs \
+            --output "release-iso/smoothllm-${VERSION}-amd64.iso"
+          ls -lh release-iso/
+
+      - name: Upload built ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-release-iso
+          path: release-iso/*.iso
+
+  publish:
+    name: Attest & publish tagged release (.deb + .iso)
+    needs: [build, build-debs, build-iso]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download SmoothLLM .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-release-debs
+          path: release-assets
+
+      - name: Download channel .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: channel-packages
+          path: release-assets
+
+      - name: Download ISO artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-release-iso
+          path: release-assets
+
+      - name: Generate SHA256SUMS
+        run: |
+          (cd release-assets && sha256sum *.deb *.iso > SHA256SUMS)
+          cat release-assets/SHA256SUMS
+
+      - name: Generate artifact provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.deb
+            release-assets/*.iso
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.deb
+            release-assets/*.iso
+            release-assets/SHA256SUMS

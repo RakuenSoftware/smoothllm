@@ -1,0 +1,59 @@
+Source: smoothllm
+Section: admin
+Priority: optional
+Maintainer: RakuenSoftware <maintainers@rakuensoftware.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-python3,
+ pybuild-plugin-pyproject,
+ python3-all,
+ python3-setuptools
+Standards-Version: 4.7.0
+Homepage: https://github.com/RakuenSoftware/smoothllm
+Rules-Requires-Root: no
+
+Package: smoothllm-tools
+Architecture: all
+Depends:
+ ${misc:Depends},
+ ${python3:Depends}
+Recommends:
+ ethtool,
+ numactl,
+ pciutils,
+ vulkan-tools
+Description: SmoothLLM diagnostics, tuple verification, and benchmark CLI
+ SmoothLLM is a bare-metal Linux distribution for local LLM inference based on
+ Debian Trixie and SmoothKernel.
+ .
+ This package provides the headless CLI tools and local admin API:
+  - smoothllm-diag: hardware, kernel, driver, tuple, and rollback diagnostics
+  - smoothllm-bench: reproducible llama.cpp qualification and A/B comparator
+  - smoothllm-admin: local-only read-only/profile-switching HTTP API
+  - Qualified/candidate tuple manifests under /usr/share/smoothllm/tuples
+
+Package: smoothllm-tuned-profiles
+Architecture: all
+Depends:
+ ${misc:Depends},
+ tuned
+Description: SmoothLLM candidate TuneD system profiles
+ Provides experimental TuneD system profiles (smoothllm-general,
+ smoothllm-performance, smoothllm-efficiency) installed under
+ /usr/lib/tuned/profiles so administrator overrides in /etc/tuned/profiles
+ are preserved.
+
+Package: smoothllm-apt-config
+Architecture: all
+Depends:
+ ${misc:Depends},
+ adduser
+Recommends:
+ ca-certificates,
+ gnupg
+Description: SmoothLLM APT channel configuration, pinning, and compute udev rules
+ Configures Debian Trixie backports and AMD ROCm 10.x native Debian 13 APT
+ sources with SmoothLLM pinning policies that block unpinned rolling kernel or
+ ROCm metapackages, external amdgpu-dkms, and conflicting Debian ROCm 5.x
+ libraries. Also installs least-privilege udev rules for /dev/kfd and DRM
+ render nodes.

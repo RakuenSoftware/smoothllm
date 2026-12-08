@@ -1,0 +1,134 @@
+"""Read-only PCIe, NUMA, GPU locality, and NVMe storage topology probes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from smoothllm.system import PCI_VENDOR_NAMES
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _parse_pcie_gts(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    parts = raw.split()
+    try:
+        return float(parts[0])
+    except ValueError:
+        return None
+
+
+def _parse_int(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _parse_active_scheduler(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    for token in raw.split():
+        if token.startswith("[") and token.endswith("]"):
+            return token[1:-1]
+    return raw
+
+
+def probe_topology(root: Path = Path("/")) -> dict[str, Any]:
+    """Correlate NUMA nodes, GPU PCIe link health, and NVMe storage queues."""
+    numa_map: dict[int, str] = {}
+    node_dir = root / "sys/devices/system/node"
+    if node_dir.is_dir():
+        for entry in sorted(node_dir.glob("node[0-9]*")):
+            idx = _parse_int(entry.name[len("node") :])
+            if idx is not None:
+                numa_map[idx] = _read_text(entry / "cpulist") or ""
+
+    gpus: list[dict[str, Any]] = []
+    drm_dir = root / "sys/class/drm"
+    if drm_dir.is_dir():
+        for card in sorted(drm_dir.glob("card[0-9]*")):
+            if "-" in card.name:
+                continue
+            dev_dir = card / "device"
+            if not dev_dir.exists():
+                continue
+            resolved = dev_dir.resolve()
+            pci_slot = resolved.name if ":" in resolved.name else None
+            vendor_id = (_read_text(dev_dir / "vendor") or "unknown").lower()
+            device_id = (_read_text(dev_dir / "device") or "unknown").lower()
+            cur_speed = _read_text(dev_dir / "current_link_speed")
+            max_speed = _read_text(dev_dir / "max_link_speed")
+            cur_width = _parse_int(_read_text(dev_dir / "current_link_width"))
+            max_width = _parse_int(_read_text(dev_dir / "max_link_width"))
+            numa_node = _parse_int(_read_text(dev_dir / "numa_node"))
+            local_cpulist = _read_text(dev_dir / "local_cpulist")
+            if not local_cpulist and numa_node is not None and numa_node >= 0:
+                local_cpulist = numa_map.get(numa_node)
+
+            cur_gts = _parse_pcie_gts(cur_speed)
+            max_gts = _parse_pcie_gts(max_speed)
+            width_degraded = bool(
+                cur_width is not None and max_width is not None and cur_width < max_width
+            )
+            speed_degraded = bool(
+                cur_gts is not None and max_gts is not None and cur_gts < max_gts
+            )
+
+            gpus.append(
+                {
+                    "card": card.name,
+                    "pci_slot": pci_slot,
+                    "vendor": PCI_VENDOR_NAMES.get(vendor_id, vendor_id),
+                    "vendor_id": vendor_id,
+                    "device_id": device_id,
+                    "numa_node": numa_node,
+                    "local_cpulist": local_cpulist,
+                    "current_link_speed": cur_speed,
+                    "max_link_speed": max_speed,
+                    "current_link_width": cur_width,
+                    "max_link_width": max_width,
+                    "pcie_width_degraded": width_degraded,
+                    "pcie_speed_degraded": speed_degraded,
+                }
+            )
+
+    nvme_devices: list[dict[str, Any]] = []
+    block_dir = root / "sys/block"
+    if block_dir.is_dir():
+        for dev in sorted(block_dir.glob("nvme*")):
+            model = _read_text(dev / "device/model")
+            scheduler = _parse_active_scheduler(_read_text(dev / "queue/scheduler"))
+            read_ahead_kb = _parse_int(_read_text(dev / "queue/read_ahead_kb"))
+            numa_node = _parse_int(_read_text(dev / "device/numa_node"))
+            nvme_devices.append(
+                {
+                    "device": dev.name,
+                    "model": model,
+                    "scheduler": scheduler,
+                    "read_ahead_kb": read_ahead_kb,
+                    "numa_node": numa_node,
+                }
+            )
+
+    return {
+        "schema_version": 1,
+        "numa_nodes": [{"node": idx, "cpulist": cpulist} for idx, cpulist in sorted(numa_map.items())],
+        "gpus": gpus,
+        "nvme_devices": nvme_devices,
+        "network": {
+            "tcp_congestion_control": _read_text(root / "proc/sys/net/ipv4/tcp_congestion_control"),
+            "default_qdisc": _read_text(root / "proc/sys/net/core/default_qdisc"),
+            "busy_poll": _parse_int(_read_text(root / "proc/sys/net/core/busy_poll")),
+            "busy_read": _parse_int(_read_text(root / "proc/sys/net/core/busy_read")),
+        },
+    }

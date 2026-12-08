@@ -1,0 +1,29 @@
+PYTHON ?= python3
+PYTHONPATH := src
+
+.PHONY: test check-scripts diag-inspect diag-json check-tuple matrix admin-dev clean
+
+test:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m unittest discover -s tests -v
+
+check-scripts:
+	bash -n iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh
+	sh -n debian/smoothllm-apt-config.postinst
+
+diag-inspect:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.diag_cli inspect
+
+diag-json:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.diag_cli inspect --json
+
+check-tuple:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.diag_cli tuple verify tuples/0.1-gfx1100.json
+
+matrix:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.diag_cli matrix --tuples-dir tuples -o docs/SUPPORT-MATRIX.md
+
+admin-dev:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.admin_cli --tuples-dir tuples --profile-dir packaging/tuned/profiles --ui-dir ui
+
+clean:
+	find src tests -type d -name __pycache__ -exec rm -rf {} +

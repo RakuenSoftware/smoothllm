@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  configure)
+    if ! getent group render >/dev/null 2>&1; then
+      addgroup --system render >/dev/null 2>&1 || groupadd --system render
+    fi
+    if command -v udevadm >/dev/null 2>&1 && [ -d /run/udev ]; then
+      udevadm control --reload-rules >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+
+#DEBHELPER#
+exit 0

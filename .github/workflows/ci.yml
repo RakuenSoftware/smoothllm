@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit tests & shell lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Python test suite
+        run: make test
+
+      - name: Check shell script syntax
+        run: |
+          bash -n iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh
+          sh -n debian/smoothllm-apt-config.postinst
+
+      - name: ShellCheck
+        run: |
+          shellcheck -x iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh
+          shellcheck debian/smoothllm-apt-config.postinst
+
+  deb-build:
+    name: Build & smoke-test Debian Trixie packages
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Debian build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            debhelper \
+            dh-python \
+            pybuild-plugin-pyproject \
+            python3-all \
+            python3-setuptools \
+            fakeroot \
+            lintian
+
+      - name: Build binary Debian packages
+        run: dpkg-buildpackage -us -uc -b
+
+      - name: Inspect built packages
+        run: |
+          ls -la ../*.deb
+          dpkg-deb --info ../smoothllm-tools_*.deb
+          dpkg-deb --contents ../smoothllm-tools_*.deb
+          dpkg-deb --info ../smoothllm-apt-config_*.deb
+          dpkg-deb --contents ../smoothllm-apt-config_*.deb
+
+      - name: Install and smoke-test smoothllm-tools and smoothllm-apt-config
+        run: |
+          apt-get install -y --no-install-recommends ../smoothllm-tools_*.deb ../smoothllm-apt-config_*.deb
+          smoothllm-diag --version
+          smoothllm-bench --version
+          smoothllm-admin --version
+          smoothllm-power --version
+          smoothllm-wake --version
+          smoothllm-diag inspect --json > /tmp/diag.json
+          test -s /tmp/diag.json
+          smoothllm-power status --json > /tmp/power.json
+          test -s /tmp/power.json
+          test -f /etc/apt/preferences.d/90-smoothllm-pins.pref
+          test -f /etc/udev/rules.d/70-smoothllm-compute.rules
+          test -f /etc/udev/rules.d/71-smoothllm-wol.rules
+          test -f /etc/smoothllm/power.json
+          test -f /usr/share/smoothllm/tuples/0.1-gfx1100.json
+          test -f /usr/lib/systemd/system/smoothllm-admin.service
+          test -f /usr/lib/systemd/system/smoothllm-sleepd.service
+
+      - name: Collect built .deb artifacts
+        run: |
+          mkdir -p dist-deb
+          cp ../*.deb dist-deb/
+
+      - name: Upload .deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-trixie-debs
+          path: dist-deb/*.deb
+
+  apt-closure:
+    name: Verify APT dependency closure (Trixie + backports + ROCm 10.2)
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install closure check prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            gnupg \
+            debian-archive-keyring
+
+      - name: Run non-destructive APT closure verification
+        run: ./scripts/verify-apt-closure.sh
+
+  ui-typecheck:
+    name: Typecheck Milestone 0.4 React/TS SmoothGUI scaffold
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies and typecheck
+        working-directory: ui-smoothgui
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build

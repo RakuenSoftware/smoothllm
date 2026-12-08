@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmoothLLM Diagnostics &amp; Admin</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>SmoothLLM</h1>
+      <p class="subtitle">Local Bare-Metal Diagnostics &amp; Tuple Administration</p>
+    </div>
+    <div class="controls">
+      <input id="token-input" type="password" placeholder="Bearer token (optional)" aria-label="Bearer token">
+      <button id="refresh-btn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>System &amp; Hardware</h2>
+      <div id="diag-status" class="muted">Loading...</div>
+      <pre id="diag-output"></pre>
+    </section>
+
+    <section class="card">
+      <h2>PCIe, NUMA &amp; NVMe Topology</h2>
+      <pre id="topology-output"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Power &amp; Wake-on-LAN</h2>
+      <div id="power-controls"></div>
+      <pre id="power-output"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Tuples &amp; Recommendation</h2>
+      <div id="tuple-controls"></div>
+      <pre id="tuple-output"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Rollback &amp; Recovery Plan</h2>
+      <pre id="rollback-output"></pre>
+    </section>
+
+    <section class="card">
+      <h2>TuneD Profiles</h2>
+      <div id="profile-controls"></div>
+      <pre id="profiles-output"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Exported Benchmarks</h2>
+      <div id="bench-list" class="muted">Loading...</div>
+      <pre id="bench-output"></pre>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

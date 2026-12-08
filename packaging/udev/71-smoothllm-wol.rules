@@ -1,0 +1,4 @@
+# SmoothLLM persistent Wake-on-LAN MagicPacket udev rule.
+# Arms MagicPacket wake (`wol g`) and PCI wakeup on physical wired Ethernet NICs.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="en*|eth*", ATTR{type}=="1", RUN+="/usr/sbin/ethtool -s $name wol g"
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="en*|eth*", ATTR{type}=="1", ATTR{device/power/wakeup}="enabled"

@@ -1,0 +1,9 @@
+# SmoothLLM pinned AMD ROCm 10.x native Debian 13 repository
+# Signed key: https://stable.repo.amd.com/rocm/gpg/packages.gpg
+# Installed to /usr/share/keyrings/amd-rocm-archive-keyring.gpg
+Types: deb
+URIs: https://stable.repo.amd.com/rocm/core/packages/debian13/
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/amd-rocm-archive-keyring.gpg

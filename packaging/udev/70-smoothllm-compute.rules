@@ -1,0 +1,6 @@
+# SmoothLLM least-privilege compute device permissions
+# Grants access to /dev/kfd and DRM render nodes to members of the 'render' group
+# without exposing devices world-writable or requiring root for inference workloads.
+
+SUBSYSTEM=="kfd", KERNEL=="kfd", GROUP="render", MODE="0660"
+SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="render", MODE="0660"
