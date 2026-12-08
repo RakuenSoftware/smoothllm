@@ -96,13 +96,15 @@ jobs:
             fakeroot
 
       - name: Stamp Debian changelog version
+        shell: bash
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          now="$(date -R)"
+          now="$(LC_ALL=C date -R)"
+          short_sha="$(printf '%.7s' "$GITHUB_SHA")"
           {
             printf 'smoothllm (%s) trixie; urgency=medium\n\n' "$VERSION"
-            printf '  * Automated SmoothLLM release %s (%s).\n\n' "$VERSION" "${GITHUB_SHA::7}"
+            printf '  * Automated SmoothLLM release %s (%s).\n\n' "$VERSION" "$short_sha"
             printf ' -- RakuenSoftware <maintainers@rakuensoftware.com>  %s\n\n' "$now"
             cat debian/changelog
           } > debian/changelog.new
