@@ -78,7 +78,9 @@ if command -v vulkaninfo >/dev/null 2>&1; then
     exit 1
   fi
   echo "  OK: Vulkan devices:"
-  echo "$vk_devices" | sed 's/^/    - /'
+  while IFS= read -r dev; do
+    echo "    - ${dev}"
+  done <<< "$vk_devices"
 else
   echo "  SKIP: vulkaninfo not installed."
 fi
