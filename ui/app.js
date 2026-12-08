@@ -31,6 +31,7 @@
     const diagStatus = document.getElementById("diag-status");
     const diagOut = document.getElementById("diag-output");
     const topoOut = document.getElementById("topology-output");
+    const powerCtrls = document.getElementById("power-controls");
     const powerOut = document.getElementById("power-output");
     const tupleCtrls = document.getElementById("tuple-controls");
     const tupleOut = document.getElementById("tuple-output");
@@ -57,6 +58,21 @@
       diagStatus.textContent = `${diag.os.pretty_name} | Kernel ${diag.kernel.release} | ${diag.cpu.model_name}`;
       diagOut.textContent = JSON.stringify(diag, null, 2);
       topoOut.textContent = JSON.stringify(topo, null, 2);
+      powerCtrls.innerHTML = "";
+      if (health.mutations_enabled) {
+        const wolBtn = document.createElement("button");
+        wolBtn.type = "button";
+        wolBtn.textContent = "Arm Wake-on-LAN";
+        wolBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiRequest("/api/v1/power/enable-wol", "POST", {});
+            powerOut.textContent = JSON.stringify(res, null, 2);
+          } catch (err) {
+            powerOut.textContent = `Error: ${err.message}`;
+          }
+        });
+        powerCtrls.appendChild(wolBtn);
+      }
       powerOut.textContent = JSON.stringify(power, null, 2);
 
       tupleCtrls.innerHTML = "";

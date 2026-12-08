@@ -120,6 +120,17 @@ export function App() {
       </section>
 
       <section style={{ marginBottom: "1.25rem" }}>
+        <h2>Power &amp; Wake-on-LAN</h2>
+        <button
+          type="button"
+          disabled={!health?.mutations_enabled}
+          onClick={() => void client.enableWol().then(() => refresh()).catch((e) => setError(String(e)))}
+        >
+          Arm Wake-on-LAN
+        </button>
+      </section>
+
+      <section style={{ marginBottom: "1.25rem" }}>
         <h2>Diagnostics, Topology, Power/WoL, APT &amp; Rollback</h2>
         <pre>{JSON.stringify({ diagnostics, topology, powerStatus, aptStatus, rollback }, null, 2)}</pre>
       </section>
