@@ -14,6 +14,7 @@ from smoothllm.power import (
     parse_ethtool_wol,
     parse_proc_net_tcp_established,
     probe_gpu_busy_percent,
+    probe_nvidia_suspend_ready,
 )
 
 
@@ -107,6 +108,20 @@ class TestPowerManagement(unittest.TestCase):
         self.assertEqual(tracker.update(False, now=360.0), (False, 0.0))
         self.assertEqual(tracker.update(True, now=400.0), (False, 0.0))
         self.assertEqual(tracker.update(True, now=700.0), (True, 300.0))
+
+    def test_probe_nvidia_suspend_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(probe_nvidia_suspend_ready(root=root))
+            (root / "proc/driver/nvidia").mkdir(parents=True)
+            (root / "proc/driver/nvidia/params").write_text(
+                "PreserveVideoMemoryAllocations: 1\n", encoding="utf-8"
+            )
+            self.assertTrue(probe_nvidia_suspend_ready(root=root))
+            (root / "proc/driver/nvidia/params").write_text(
+                "PreserveVideoMemoryAllocations: 0\n", encoding="utf-8"
+            )
+            self.assertFalse(probe_nvidia_suspend_ready(root=root))
 
 
 if __name__ == "__main__":

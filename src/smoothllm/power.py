@@ -104,8 +104,20 @@ def probe_wol_interfaces(root: Path = Path("/")) -> list[dict[str, Any]]:
     return interfaces
 
 
+def probe_nvidia_suspend_ready(root: Path = Path("/")) -> bool | None:
+    """Check NVreg_PreserveVideoMemoryAllocations in /proc/driver/nvidia/params if present."""
+    raw = _read_text(root / "proc/driver/nvidia/params")
+    if not raw:
+        return None
+    for line in raw.splitlines():
+        if line.startswith("PreserveVideoMemoryAllocations:"):
+            val = line.split(":", 1)[1].strip()
+            return val == "1"
+    return False
+
+
 def probe_sleep_capabilities(root: Path = Path("/")) -> dict[str, Any]:
-    """Inspect kernel suspend states and active systemd sleep inhibitors."""
+    """Inspect kernel suspend states, NVIDIA VRAM preservation, and systemd sleep inhibitors."""
     states_raw = _read_text(root / "sys/power/state") or ""
     states = states_raw.split()
 
@@ -127,6 +139,7 @@ def probe_sleep_capabilities(root: Path = Path("/")) -> dict[str, Any]:
         "supported_states": states,
         "suspend_supported": "mem" in states,
         "mem_sleep_mode": active_mem_sleep,
+        "nvidia_preserve_vram": probe_nvidia_suspend_ready(root=root),
         "sleep_inhibitors": inhibitors,
     }
 
@@ -186,17 +199,27 @@ def count_active_tcp_connections(
 
 
 def probe_gpu_busy_percent(root: Path = Path("/")) -> dict[str, int]:
-    """Read amdgpu `gpu_busy_percent` from sysfs for active compute detection."""
+    """Read AMD (`gpu_busy_percent`) and NVIDIA (`nvidia-smi`) GPU compute utilization."""
     busy: dict[str, int] = {}
     drm_dir = root / "sys/class/drm"
-    if not drm_dir.is_dir():
-        return busy
-    for card in sorted(drm_dir.glob("card[0-9]*")):
-        if "-" in card.name:
-            continue
-        val = _read_text(card / "device/gpu_busy_percent")
-        if val and val.isdigit():
-            busy[card.name] = int(val)
+    if drm_dir.is_dir():
+        for card in sorted(drm_dir.glob("card[0-9]*")):
+            if "-" in card.name:
+                continue
+            val = _read_text(card / "device/gpu_busy_percent")
+            if val and val.isdigit():
+                busy[card.name] = int(val)
+
+    # Also query NVIDIA GPUs when nvidia-smi is installed and running on the live root
+    if root == Path("/"):
+        rc, out, _ = _run_cmd(
+            ["nvidia-smi", "--query-gpu=index,utilization.gpu", "--format=csv,noheader,nounits"]
+        )
+        if rc == 0 and out:
+            for line in out.splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) == 2 and parts[1].isdigit():
+                    busy[f"nvidia{parts[0]}"] = int(parts[1])
     return busy
 
 

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from smoothllm import bench_cli, diag_cli
+from smoothllm import bench_cli, diag_cli, power_cli
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -89,6 +89,17 @@ class TestBenchCLI(unittest.TestCase):
             rc, md = self._run_bench(["report", str(p_base), str(p_cand)])
             self.assertEqual(rc, 0)
             self.assertIn("**improved**", md)
+
+
+class TestPowerCLI(unittest.TestCase):
+    def test_power_status_json(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = power_cli.main(["status", "--json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertIn("wol_ready", parsed)
+        self.assertIn("sleep", parsed)
 
 
 if __name__ == "__main__":

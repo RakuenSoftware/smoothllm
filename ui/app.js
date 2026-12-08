@@ -31,6 +31,7 @@
     const diagStatus = document.getElementById("diag-status");
     const diagOut = document.getElementById("diag-output");
     const topoOut = document.getElementById("topology-output");
+    const powerOut = document.getElementById("power-output");
     const tupleCtrls = document.getElementById("tuple-controls");
     const tupleOut = document.getElementById("tuple-output");
     const rollbackOut = document.getElementById("rollback-output");
@@ -40,10 +41,11 @@
     const benchOut = document.getElementById("bench-output");
 
     try {
-      const [health, diag, topo, tuples, rec, rb, rbPlan, profs, benches] = await Promise.all([
+      const [health, diag, topo, power, tuples, rec, rb, rbPlan, profs, benches] = await Promise.all([
         apiGet("/api/v1/health"),
         apiGet("/api/v1/diagnostics"),
         apiGet("/api/v1/topology"),
+        apiGet("/api/v1/power"),
         apiGet("/api/v1/tuples"),
         apiGet("/api/v1/tuples/recommend"),
         apiGet("/api/v1/rollback"),
@@ -55,6 +57,7 @@
       diagStatus.textContent = `${diag.os.pretty_name} | Kernel ${diag.kernel.release} | ${diag.cpu.model_name}`;
       diagOut.textContent = JSON.stringify(diag, null, 2);
       topoOut.textContent = JSON.stringify(topo, null, 2);
+      powerOut.textContent = JSON.stringify(power, null, 2);
 
       tupleCtrls.innerHTML = "";
       (tuples.tuples || []).forEach((t) => {

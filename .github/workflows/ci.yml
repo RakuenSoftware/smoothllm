@@ -67,12 +67,19 @@ jobs:
           smoothllm-diag --version
           smoothllm-bench --version
           smoothllm-admin --version
+          smoothllm-power --version
+          smoothllm-wake --version
           smoothllm-diag inspect --json > /tmp/diag.json
           test -s /tmp/diag.json
+          smoothllm-power status --json > /tmp/power.json
+          test -s /tmp/power.json
           test -f /etc/apt/preferences.d/90-smoothllm-pins.pref
           test -f /etc/udev/rules.d/70-smoothllm-compute.rules
+          test -f /etc/udev/rules.d/71-smoothllm-wol.rules
+          test -f /etc/smoothllm/power.json
           test -f /usr/share/smoothllm/tuples/0.1-gfx1100.json
           test -f /usr/lib/systemd/system/smoothllm-admin.service
+          test -f /usr/lib/systemd/system/smoothllm-sleepd.service
 
       - name: Collect built .deb artifacts
         run: |

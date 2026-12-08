@@ -14,6 +14,7 @@ export function App() {
   const [diagnostics, setDiagnostics] = useState<Record<string, unknown> | null>(null);
   const [topology, setTopology] = useState<Record<string, unknown> | null>(null);
   const [aptStatus, setAptStatus] = useState<Record<string, unknown> | null>(null);
+  const [powerStatus, setPowerStatus] = useState<Record<string, unknown> | null>(null);
   const [tuples, setTuples] = useState<TupleSummary[]>([]);
   const [tupleResult, setTupleResult] = useState<GateOrVerifyResponse | null>(null);
   const [rollback, setRollback] = useState<Record<string, unknown> | null>(null);
@@ -28,11 +29,12 @@ export function App() {
       if (token.trim()) {
         sessionStorage.setItem("smoothllm_admin_token", token.trim());
       }
-      const [h, d, t, a, tu, rb, rbPlan, prof] = await Promise.all([
+      const [h, d, t, a, pw, tu, rb, rbPlan, prof] = await Promise.all([
         client.health(),
         client.diagnostics(),
         client.topology(),
         client.aptStatus(),
+        client.powerStatus(),
         client.tuples(),
         client.rollback(),
         client.rollbackPlan(),
@@ -42,6 +44,7 @@ export function App() {
       setDiagnostics(d);
       setTopology(t);
       setAptStatus(a);
+      setPowerStatus(pw);
       setTuples(tu.tuples);
       setRollback({ status: rb, plan: rbPlan });
       setProfiles(prof.profiles);
@@ -117,8 +120,8 @@ export function App() {
       </section>
 
       <section style={{ marginBottom: "1.25rem" }}>
-        <h2>Diagnostics, Topology, APT &amp; Rollback</h2>
-        <pre>{JSON.stringify({ diagnostics, topology, aptStatus, rollback }, null, 2)}</pre>
+        <h2>Diagnostics, Topology, Power/WoL, APT &amp; Rollback</h2>
+        <pre>{JSON.stringify({ diagnostics, topology, powerStatus, aptStatus, rollback }, null, 2)}</pre>
       </section>
     </div>
   );

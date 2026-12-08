@@ -73,6 +73,10 @@ export class SmoothLLMApiClient {
     return this.request("/api/v1/apt");
   }
 
+  powerStatus(): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power");
+  }
+
   tuples(): Promise<{ tuples: TupleSummary[] }> {
     return this.request("/api/v1/tuples");
   }
