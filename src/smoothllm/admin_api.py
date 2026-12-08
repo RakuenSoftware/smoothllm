@@ -18,7 +18,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
@@ -238,7 +238,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/storage":
-            self._send_json(HTTPStatus.OK, scan_storage_summary())
+            qs = parse_qs(urlparse(self.path).query)
+            extra_dirs = [Path(d) for d in qs.get("dir", []) if d.strip()]
+            self._send_json(HTTPStatus.OK, scan_storage_summary(extra_dirs=extra_dirs or None))
             return
 
         if path == "/api/v1/tuples/recommend":
@@ -352,8 +354,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             action = body.get("action")
             dry_run = bool(body.get("dry_run", True))
             apply = not dry_run
+            raw_dirs = body.get("extra_dirs")
+            if raw_dirs is not None and (not isinstance(raw_dirs, list) or not all(isinstance(d, str) for d in raw_dirs)):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'extra_dirs' must be a list of strings"})
+                return
+            extra_dirs = [Path(d) for d in (raw_dirs or []) if d.strip()] or None
             if action == "prune":
-                result = prune_model_junk(apply=apply)
+                result = prune_model_junk(extra_dirs=extra_dirs, apply=apply)
                 self._send_json(HTTPStatus.OK, result)
                 return
             if action == "clean_engines":
@@ -361,8 +368,17 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 if engines is not None and (not isinstance(engines, list) or not all(isinstance(e, str) for e in engines)):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'engines' must be a list of strings"})
                     return
+                categories = body.get("categories")
+                if categories is not None and (not isinstance(categories, list) or not all(isinstance(c, str) for c in categories)):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'categories' must be a list of strings"})
+                    return
                 force = bool(body.get("force", False))
-                result = clean_engine_artifacts(engines=engines or ["all"], apply=apply, force=force)
+                result = clean_engine_artifacts(
+                    engines=engines or ["all"],
+                    categories=categories,
+                    apply=apply,
+                    force=force,
+                )
                 self._send_json(HTTPStatus.OK, result)
                 return
             if action == "remove_model":
@@ -370,7 +386,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 if not isinstance(query, str) or not query.strip():
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'query' is required for remove_model"})
                     return
-                result = remove_model(query.strip(), apply=apply)
+                result = remove_model(query.strip(), extra_dirs=extra_dirs, apply=apply)
                 status = HTTPStatus.OK if result["status"] in ("removed", "dry_run") else HTTPStatus.BAD_REQUEST
                 self._send_json(status, result)
                 return

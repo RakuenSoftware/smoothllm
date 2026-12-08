@@ -4,6 +4,7 @@ import {
   HealthResponse,
   ProfileSummary,
   SmoothLLMApiClient,
+  StorageSummaryResponse,
   TupleSummary
 } from "./api";
 
@@ -15,6 +16,9 @@ export function App() {
   const [topology, setTopology] = useState<Record<string, unknown> | null>(null);
   const [aptStatus, setAptStatus] = useState<Record<string, unknown> | null>(null);
   const [powerStatus, setPowerStatus] = useState<Record<string, unknown> | null>(null);
+  const [storage, setStorage] = useState<StorageSummaryResponse | null>(null);
+  const [modelFilter, setModelFilter] = useState<string>("");
+  const [cleanupFeedback, setCleanupFeedback] = useState<string | null>(null);
   const [tuples, setTuples] = useState<TupleSummary[]>([]);
   const [tupleResult, setTupleResult] = useState<GateOrVerifyResponse | null>(null);
   const [rollback, setRollback] = useState<Record<string, unknown> | null>(null);
@@ -29,12 +33,13 @@ export function App() {
       if (token.trim()) {
         sessionStorage.setItem("smoothllm_admin_token", token.trim());
       }
-      const [h, d, t, a, pw, tu, rb, rbPlan, prof] = await Promise.all([
+      const [h, d, t, a, pw, st, tu, rb, rbPlan, prof] = await Promise.all([
         client.health(),
         client.diagnostics(),
         client.topology(),
         client.aptStatus(),
         client.powerStatus(),
+        client.storage(),
         client.tuples(),
         client.rollback(),
         client.rollbackPlan(),
@@ -45,6 +50,7 @@ export function App() {
       setTopology(t);
       setAptStatus(a);
       setPowerStatus(pw);
+      setStorage(st);
       setTuples(tu.tuples);
       setRollback({ status: rb, plan: rbPlan });
       setProfiles(prof.profiles);
@@ -84,6 +90,103 @@ export function App() {
         <div role="alert" style={{ padding: "0.75rem", background: "#3b1d1d", color: "#ffd6d6", marginBottom: "1rem" }}>
           {error}
         </div>
+      )}
+
+      {storage && (
+        <section style={{ marginBottom: "1.5rem" }}>
+          <h2>Models &amp; Inference Engine Cleanup</h2>
+          <p style={{ opacity: 0.8 }}>
+            Models: <strong>{storage.summary.models_human}</strong> ({storage.summary.model_count}) | Junk:{" "}
+            <strong>{storage.summary.prunable_model_junk_human}</strong> | Engine Caches:{" "}
+            <strong>{storage.summary.engine_artifacts_human}</strong> ({storage.summary.engine_artifact_count})
+          </p>
+          {cleanupFeedback && <p style={{ color: "#3fb950" }}>{cleanupFeedback}</p>}
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+            <input
+              type="search"
+              placeholder="Filter models..."
+              value={modelFilter}
+              onChange={(e) => setModelFilter(e.target.value)}
+            />
+            <button
+              type="button"
+              disabled={!health?.mutations_enabled || storage.models.prunable_count === 0}
+              onClick={async () => {
+                try {
+                  const preview = await client.cleanStorage({ action: "prune", dry_run: true });
+                  if (window.confirm(`Prune incomplete/orphaned files and free ${String(preview.freed_human)}?`)) {
+                    const res = await client.cleanStorage({ action: "prune", dry_run: false });
+                    setCleanupFeedback(`Pruned junk — freed ${String(res.freed_human)}.`);
+                    await refresh();
+                  }
+                } catch (e) {
+                  setError(String(e));
+                }
+              }}
+            >
+              Prune Junk ({storage.summary.prunable_model_junk_human})
+            </button>
+            <button
+              type="button"
+              disabled={!health?.mutations_enabled || storage.summary.engine_artifact_count === 0}
+              onClick={async () => {
+                try {
+                  const preview = await client.cleanStorage({ action: "clean_engines", engines: ["all"], dry_run: true });
+                  if (window.confirm(`Clean idle engine caches and free ${String(preview.freed_human)}?`)) {
+                    const res = await client.cleanStorage({ action: "clean_engines", engines: ["all"], dry_run: false });
+                    setCleanupFeedback(`Cleaned engine caches — freed ${String(res.freed_human)}.`);
+                    await refresh();
+                  }
+                } catch (e) {
+                  setError(String(e));
+                }
+              }}
+            >
+              Clean Idle Engine Caches ({storage.summary.engine_artifacts_human})
+            </button>
+          </div>
+          <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: "1rem" }}>
+            <thead>
+              <tr>
+                <th align="left">Model</th>
+                <th align="left">Source</th>
+                <th align="right">Size</th>
+                <th align="right">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {storage.models.models
+                .filter((m) => !modelFilter.trim() || m.name.toLowerCase().includes(modelFilter.toLowerCase()))
+                .map((m) => (
+                  <tr key={m.id}>
+                    <td>{m.name}</td>
+                    <td>{m.source}</td>
+                    <td align="right">{m.size_human}</td>
+                    <td align="right">
+                      <button
+                        type="button"
+                        disabled={!health?.mutations_enabled}
+                        onClick={async () => {
+                          try {
+                            const preview = await client.cleanStorage({ action: "remove_model", query: m.id, dry_run: true });
+                            if (window.confirm(`Delete ${m.name} and free ${String(preview.freed_human)}?`)) {
+                              const res = await client.cleanStorage({ action: "remove_model", query: m.id, dry_run: false });
+                              setCleanupFeedback(`Deleted ${m.name} — freed ${String(res.freed_human)}.`);
+                              await refresh();
+                            }
+                          } catch (e) {
+                            setError(String(e));
+                          }
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </section>
       )}
 
       <section style={{ marginBottom: "1.25rem" }}>

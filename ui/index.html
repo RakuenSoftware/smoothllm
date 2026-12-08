@@ -19,6 +19,80 @@
   </header>
 
   <main>
+    <section class="card card-wide" id="storage-card">
+      <div class="section-header">
+        <div>
+          <h2>Models &amp; Inference Engine Cleanup</h2>
+          <p class="subtitle">Discover, inspect, and safely delete models and engine caches without hunting across directories.</p>
+        </div>
+        <div id="storage-quick-actions" class="toolbar-actions"></div>
+      </div>
+
+      <div id="storage-readonly-banner" class="banner banner-warn" hidden>
+        Read-only mode: start <code>smoothllm-admin --allow-mutations</code> to enable one-click model &amp; cache cleanup.
+      </div>
+      <div id="storage-feedback" class="banner banner-ok" hidden></div>
+
+      <div id="storage-kpis" class="kpi-grid"></div>
+
+      <div class="toolbar">
+        <input id="model-search" type="search" placeholder="Search models by name or path..." aria-label="Search models">
+        <select id="model-source-filter" aria-label="Filter model source">
+          <option value="">All sources</option>
+          <option value="huggingface">Hugging Face</option>
+          <option value="ollama">Ollama</option>
+          <option value="lmstudio">LM Studio</option>
+          <option value="llamacpp">llama.cpp</option>
+          <option value="local">Local</option>
+        </select>
+        <input id="extra-dir-input" type="text" placeholder="Add model folder (e.g. /mnt/nvme/models)" aria-label="Custom model directory">
+        <button id="add-dir-btn" type="button">Add &amp; Scan</button>
+      </div>
+      <div id="extra-dirs-chips" class="chip-row"></div>
+
+      <div class="storage-tabs" role="tablist">
+        <button id="tab-models" class="tab-btn active" type="button" role="tab" aria-selected="true">Models (<span id="tab-models-count">0</span>)</button>
+        <button id="tab-engines" class="tab-btn" type="button" role="tab" aria-selected="false">Engine Caches &amp; Leftovers (<span id="tab-engines-count">0</span>)</button>
+      </div>
+
+      <div id="panel-models" class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Source</th>
+              <th>Format</th>
+              <th class="num">Size</th>
+              <th>Path</th>
+              <th class="actions-col">Action</th>
+            </tr>
+          </thead>
+          <tbody id="models-tbody">
+            <tr><td colspan="6" class="muted">Loading models...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="panel-engines" class="table-wrap" hidden>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Engine</th>
+              <th>Category</th>
+              <th>Description</th>
+              <th class="num">Size</th>
+              <th>Status</th>
+              <th>Path</th>
+              <th class="actions-col">Action</th>
+            </tr>
+          </thead>
+          <tbody id="engines-tbody">
+            <tr><td colspan="7" class="muted">Loading engine artifacts...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="card">
       <h2>System &amp; Hardware</h2>
       <div id="diag-status" class="muted">Loading...</div>
@@ -34,12 +108,6 @@
       <h2>Power &amp; Wake-on-LAN</h2>
       <div id="power-controls"></div>
       <pre id="power-output"></pre>
-    </section>
-
-    <section class="card">
-      <h2>Models &amp; Engine Cleanup</h2>
-      <div id="storage-controls"></div>
-      <pre id="storage-output"></pre>
     </section>
 
     <section class="card">
@@ -65,6 +133,17 @@
       <pre id="bench-output"></pre>
     </section>
   </main>
+
+  <dialog id="cleanup-modal" class="modal">
+    <h3 id="modal-title">Confirm Cleanup</h3>
+    <p id="modal-summary" class="muted"></p>
+    <div id="modal-notes" class="banner banner-warn" hidden></div>
+    <pre id="modal-paths" class="modal-paths"></pre>
+    <div class="modal-actions">
+      <button id="modal-cancel" type="button">Cancel</button>
+      <button id="modal-confirm" type="button" class="btn-danger">Confirm &amp; Delete</button>
+    </div>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

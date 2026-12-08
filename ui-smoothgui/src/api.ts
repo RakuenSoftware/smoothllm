@@ -35,6 +35,53 @@ export interface ProfileSummary {
   source_dir: string;
 }
 
+export interface ModelEntry {
+  id: string;
+  name: string;
+  source: string;
+  format: string;
+  size_bytes: number;
+  size_human: string;
+  path: string;
+  paths: string[];
+  incomplete: boolean;
+}
+
+export interface EngineArtifact {
+  id: string;
+  engine: string;
+  category: string;
+  path: string;
+  size_bytes: number;
+  size_human: string;
+  description: string;
+  safe_to_clean: boolean;
+}
+
+export interface StorageSummaryResponse {
+  models: {
+    model_count: number;
+    total_human: string;
+    prunable_count: number;
+    prunable_human: string;
+    models: ModelEntry[];
+  };
+  engines: {
+    artifact_count: number;
+    total_human: string;
+    running_engines: string[];
+    artifacts: EngineArtifact[];
+  };
+  summary: {
+    model_count: number;
+    models_human: string;
+    prunable_model_junk_human: string;
+    engine_artifact_count: number;
+    engine_artifacts_human: string;
+    quick_reclaimable_human: string;
+  };
+}
+
 export class SmoothLLMApiClient {
   constructor(private readonly getToken: () => string) {}
 
@@ -82,6 +129,23 @@ export class SmoothLLMApiClient {
       ...(interfaceName ? { interface: interfaceName } : {}),
       dry_run: dryRun
     });
+  }
+
+  storage(extraDirs: string[] = []): Promise<StorageSummaryResponse> {
+    const qs = extraDirs.length ? `?${extraDirs.map((d) => `dir=${encodeURIComponent(d)}`).join("&")}` : "";
+    return this.request(`/api/v1/storage${qs}`);
+  }
+
+  cleanStorage(payload: {
+    action: "prune" | "clean_engines" | "remove_model";
+    query?: string;
+    engines?: string[];
+    categories?: string[];
+    extra_dirs?: string[];
+    force?: boolean;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/storage/clean", "POST", payload);
   }
 
   tuples(): Promise<{ tuples: TupleSummary[] }> {

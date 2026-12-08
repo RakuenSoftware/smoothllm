@@ -247,6 +247,35 @@ class TestAdminAPI(unittest.TestCase):
             self.assertIn(status_wol, (200, 400))
             if status_wol == 200:
                 self.assertTrue(all(a["dry_run"] for a in res_wol["actions"]))
+
+            # End-to-end GUI storage scan (?dir=...) + dry-run + remove_model
+            with tempfile.TemporaryDirectory() as mtmp:
+                model_file = Path(mtmp) / "gui-test-model.gguf"
+                model_file.write_bytes(b"g" * 2048)
+
+                st_code, st_data = self._request(f"{base}/api/v1/storage?dir={urllib.parse.quote(mtmp)}")
+                self.assertEqual(st_code, 200)
+                matched = [m for m in st_data["models"]["models"] if m["name"] == "gui-test-model.gguf"]
+                self.assertEqual(len(matched), 1)
+                model_id = matched[0]["id"]
+
+                dry_code, dry_res = self._request(
+                    f"{base}/api/v1/storage/clean",
+                    method="POST",
+                    body={"action": "remove_model", "query": model_id, "extra_dirs": [mtmp], "dry_run": True},
+                )
+                self.assertEqual(dry_code, 200)
+                self.assertEqual(dry_res["status"], "dry_run")
+                self.assertTrue(model_file.exists())
+
+                del_code, del_res = self._request(
+                    f"{base}/api/v1/storage/clean",
+                    method="POST",
+                    body={"action": "remove_model", "query": model_id, "extra_dirs": [mtmp], "dry_run": False},
+                )
+                self.assertEqual(del_code, 200)
+                self.assertEqual(del_res["status"], "removed")
+                self.assertFalse(model_file.exists())
         finally:
             server.shutdown()
             server.server_close()
