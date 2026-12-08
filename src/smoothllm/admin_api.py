@@ -23,7 +23,13 @@ from urllib.parse import urlparse
 from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
-from smoothllm.power import DEFAULT_POWER_CONFIG_PATH, PowerConfig, evaluate_sleep_eligibility, probe_power_status
+from smoothllm.power import (
+    DEFAULT_POWER_CONFIG_PATH,
+    PowerConfig,
+    enable_wol,
+    evaluate_sleep_eligibility,
+    probe_power_status,
+)
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS, get_active_profile, list_profiles, select_profile
 from smoothllm.recommend import recommend_tuples
 from smoothllm.rollback import (
@@ -308,14 +314,14 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             return
 
         path = urlparse(self.path).path.rstrip("/")
-        if path != "/api/v1/profiles/select":
+        if path not in ("/api/v1/profiles/select", "/api/v1/power/enable-wol"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
             return
 
         if not self.server.config.allow_mutations:
             self._send_json(
                 HTTPStatus.FORBIDDEN,
-                {"error": "profile mutation disabled (start smoothllm-admin with --allow-mutations)"},
+                {"error": "mutation disabled (start smoothllm-admin with --allow-mutations)"},
             )
             return
 
@@ -325,6 +331,23 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON request body"})
+            return
+
+        if path == "/api/v1/power/enable-wol":
+            interface = body.get("interface")
+            dry_run = bool(body.get("dry_run", False))
+            if interface is not None and not isinstance(interface, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'interface' must be a string"})
+                return
+            try:
+                result = enable_wol(interface=interface, dry_run=dry_run)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
             return
 
         profile_name = body.get("profile")

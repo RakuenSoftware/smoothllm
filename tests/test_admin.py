@@ -167,6 +167,7 @@ class TestAdminAPI(unittest.TestCase):
                     "/api/v1/topology",
                     "/api/v1/apt",
                     "/api/v1/power",
+                    "/api/v1/power/enable-wol",
                     "/api/v1/tuples",
                     "/api/v1/tuples/recommend",
                     "/api/v1/tuples/{tuple_id}/gate",
@@ -184,6 +185,15 @@ class TestAdminAPI(unittest.TestCase):
                     method="POST",
                     token="secret-token",
                     body={"profile": "smoothllm-general", "dry_run": True},
+                )
+                self.assertEqual(status, 403)
+                self.assertIn("mutation disabled", err["error"])
+
+                status, err = self._request(
+                    f"{base}/api/v1/power/enable-wol",
+                    method="POST",
+                    token="secret-token",
+                    body={"dry_run": True},
                 )
                 self.assertEqual(status, 403)
                 self.assertIn("mutation disabled", err["error"])
@@ -214,6 +224,16 @@ class TestAdminAPI(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(res["dry_run"])
             self.assertEqual(res["target_profile"], "smoothllm-performance")
+
+            status_wol, res_wol = self._request(
+                f"{base}/api/v1/power/enable-wol",
+                method="POST",
+                body={"dry_run": True},
+            )
+            # 200 if host has physical Ethernet NICs, 400 if none (e.g. minimal container)
+            self.assertIn(status_wol, (200, 400))
+            if status_wol == 200:
+                self.assertTrue(all(a["dry_run"] for a in res_wol["actions"]))
         finally:
             server.shutdown()
             server.server_close()

@@ -68,6 +68,30 @@
         }
       }
     },
+    "/api/v1/power/enable-wol": {
+      "post": {
+        "summary": "Arm Wake-on-LAN MagicPacket on physical Ethernet NICs (requires --allow-mutations)",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "interface": { "type": "string" },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "WoL enablement result or dry-run commands" },
+          "400": { "description": "Invalid interface or request payload" },
+          "403": { "description": "Mutations disabled or invalid token" }
+        }
+      }
+    },
     "/api/v1/tuples": {
       "get": {
         "summary": "List installed candidate and qualified tuple manifests",

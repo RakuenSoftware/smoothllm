@@ -77,6 +77,13 @@ export class SmoothLLMApiClient {
     return this.request("/api/v1/power");
   }
 
+  enableWol(interfaceName?: string, dryRun = false): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power/enable-wol", "POST", {
+      ...(interfaceName ? { interface: interfaceName } : {}),
+      dry_run: dryRun
+    });
+  }
+
   tuples(): Promise<{ tuples: TupleSummary[] }> {
     return this.request("/api/v1/tuples");
   }

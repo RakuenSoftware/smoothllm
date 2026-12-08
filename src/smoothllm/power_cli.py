@@ -36,6 +36,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
             f"(states={', '.join(slp['supported_states']) or 'none'}, "
             f"mem_sleep={slp['mem_sleep_mode'] or '?'})"
         )
+        if slp.get("nvidia_preserve_vram") is not None:
+            print(
+                f"  NVIDIA VRAM:   preserve across suspend="
+                f"{'enabled' if slp['nvidia_preserve_vram'] else 'DISABLED'}"
+            )
         print(f"  Inhibitors:    {len(slp['sleep_inhibitors'])}")
         for iface in status["interfaces"]:
             print(
