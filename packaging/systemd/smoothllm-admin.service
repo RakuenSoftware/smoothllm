@@ -1,0 +1,24 @@
+[Unit]
+Description=SmoothLLM Local Administration & Diagnostics API
+Documentation=https://github.com/RakuenSoftware/smoothllm
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/smoothllm-admin --host 127.0.0.1 --port 8420
+Restart=on-failure
+RestartSec=3
+EnvironmentFile=-/etc/default/smoothllm-admin
+
+# Hardening (deliberately avoids RestrictFileSystems= because SmoothKernel
+# currently builds without BTF/BPF LSM support; see docs/BUILD-PACKAGING-RESEARCH.md).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/
+StateDirectory=smoothllm
+StateDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

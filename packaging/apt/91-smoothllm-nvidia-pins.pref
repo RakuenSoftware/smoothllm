@@ -1,0 +1,15 @@
+# SmoothLLM optional NVIDIA CUDA pinning policy (Milestone 0.3)
+# Blocks unversioned 'cuda' / 'cuda-drivers' metapackages and closed proprietary
+# kernel modules (Blackwell sm_120 requires open kernel modules).
+
+Package: cuda cuda-drivers nvidia-kernel-dkms
+Pin: release *
+Pin-Priority: -1
+
+Package: *
+Pin: origin developer.download.nvidia.com
+Pin-Priority: 100
+
+Package: nvidia-kernel-open-dkms cuda-toolkit-13-5
+Pin: origin developer.download.nvidia.com
+Pin-Priority: 900

@@ -1,0 +1,72 @@
+"""Validation tests for Debian packaging, APT pin alignment, and closure script."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestPackaging(unittest.TestCase):
+    def test_debian_install_files_reference_existing_paths(self) -> None:
+        for install_file in (
+            REPO_ROOT / "debian/smoothllm-tools.install",
+            REPO_ROOT / "debian/smoothllm-apt-config.install",
+            REPO_ROOT / "debian/smoothllm-tuned-profiles.install",
+        ):
+            self.assertTrue(install_file.is_file(), f"missing {install_file}")
+            for raw_line in install_file.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                src_rel = line.split()[0]
+                self.assertTrue(
+                    (REPO_ROOT / src_rel).exists(),
+                    f"{install_file.name} references missing path: {src_rel}",
+                )
+
+    def test_debian_control_declares_expected_packages(self) -> None:
+        control = (REPO_ROOT / "debian/control").read_text(encoding="utf-8")
+        self.assertIn("Source: smoothllm", control)
+        self.assertIn("Package: smoothllm-tools", control)
+        self.assertIn("Package: smoothllm-tuned-profiles", control)
+        self.assertIn("Package: smoothllm-apt-config", control)
+
+    def test_apt_pins_block_every_forbidden_package_in_tuple(self) -> None:
+        tuple_spec = json.loads((REPO_ROOT / "tuples/0.1-gfx1100.json").read_text(encoding="utf-8"))
+        pins_text = (REPO_ROOT / "packaging/apt/90-smoothllm-pins.pref").read_text(encoding="utf-8")
+
+        pinned_out: set[str] = set()
+        for stanza in pins_text.strip().split("\n\n"):
+            if "Pin-Priority: -1" in stanza:
+                for line in stanza.splitlines():
+                    if line.startswith("Package:"):
+                        pinned_out.update(line.split(":", 1)[1].split())
+
+        for forbidden in tuple_spec["forbidden_packages"]:
+            self.assertIn(
+                forbidden,
+                pinned_out,
+                f"Forbidden package '{forbidden}' in 0.1-gfx1100.json is not pinned to -1",
+            )
+
+    def test_scripts_pass_shell_syntax_check(self) -> None:
+        subprocess.run(
+            ["bash", "-n", str(REPO_ROOT / "scripts/verify-apt-closure.sh")],
+            check=True,
+        )
+        subprocess.run(
+            ["bash", "-n", str(REPO_ROOT / "scripts/smoke-test-compute.sh")],
+            check=True,
+        )
+        subprocess.run(
+            ["sh", "-n", str(REPO_ROOT / "debian/smoothllm-apt-config.postinst")],
+            check=True,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

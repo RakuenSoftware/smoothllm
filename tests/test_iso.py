@@ -1,0 +1,61 @@
+"""Integration tests for smoothiso wrapper scripts and APT pinning."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestIsoWrapper(unittest.TestCase):
+    def test_packages_sh_emits_pinned_packages_and_no_forbidden_ones(self) -> None:
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "iso/packages.sh")],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        pkgs = set(proc.stdout.splitlines())
+        self.assertIn("linux-image-7.2.15-87-smoothkernel", pkgs)
+        self.assertIn("amdrocm10.2-gfx1100", pkgs)
+        self.assertIn("mesa-vulkan-drivers", pkgs)
+        for forbidden in ("linux-image-smoothkernel", "amdgpu-dkms", "amdrocm", "amdrocm-core-sdk"):
+            self.assertNotIn(forbidden, pkgs)
+
+    def test_embed_sh_stages_rootfs_and_working_clis(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(
+                ["bash", str(REPO_ROOT / "iso/embed.sh"), str(root)],
+                check=True,
+            )
+            self.assertTrue((root / "etc/apt/preferences.d/90-smoothllm-pins.pref").is_file())
+            self.assertTrue((root / "etc/udev/rules.d/70-smoothllm-compute.rules").is_file())
+            self.assertTrue((root / "usr/share/smoothllm/tuples/0.1-gfx1100.json").is_file())
+
+            diag_bin = root / "usr/local/bin/smoothllm-diag"
+            bench_bin = root / "usr/local/bin/smoothllm-bench"
+            self.assertTrue(diag_bin.is_file())
+            self.assertTrue(bench_bin.is_file())
+
+            # Test invoking the staged wrapper script with PYTHONPATH pointed at staged lib
+            proc = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "smoothllm.diag_cli",
+                    "--version",
+                ],
+                env={"PYTHONPATH": str(root / "usr/lib/smoothllm")},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("smoothllm-diag", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

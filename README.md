@@ -14,6 +14,8 @@ SmoothLLM shares the Smooth* infrastructure: SmoothKernel (kernel), [smoothiso](
 | [Architecture](docs/ARCHITECTURE.md) | Distribution boundaries, shared infrastructure and system administration |
 | [Roadmap](docs/ROADMAP.md) | Milestones, hardware ordering and immediate work |
 | [GPU compatibility](docs/GPU-COMPATIBILITY.md) | Native accelerator stacks and qualification |
+| [Support matrix](docs/SUPPORT-MATRIX.md) | Generated hardware/runtime candidate matrix from `tuples/*.json` |
+| [Operator guide](docs/OPERATOR-GUIDE.md) | Runbook for inspection, qualification gates, rollback, and A/B benchmarks |
 | [Performance](docs/PERFORMANCE.md) | Kernel, userspace and system tuning hypotheses |
 | [Benchmarks](docs/BENCHMARKS.md) | Controlled OS comparisons and release gates |
 | [Investigation](docs/INVESTIGATION.md) | Feasibility findings and research workstreams |
@@ -29,9 +31,31 @@ SmoothLLM shares the Smooth* infrastructure: SmoothKernel (kernel), [smoothiso](
 | [Kernel profile training](docs/KERNEL-PROFILE-TRAINING.md) | AutoFDO, Propeller, training and holdout validation |
 | [Userspace ABI research](docs/USERSPACE-ABI-RESEARCH.md) | Library dispatch, dependency reachability and ABI qualification |
 
+## Implementation (Milestone 0.1 scaffolding)
+
+Initial headless Milestone 0.1 components are available in this repository:
+
+- `tuples/` — candidate (experimental-tier) tuple manifests: `0.1-gfx1100.json` (AMD RX 7900 XTX ROCm 10.2 + Mesa 26.1), `0.1-cpu-vulkan.json` (CPU/Vulkan fallback), `0.3-rtx5080-cuda.json` (NVIDIA RTX 5080 open modules + CUDA 13.5), and `0.4-intel-sycl-vulkan.json` (Intel Arc A770/B580 Xe/ANV).
+- `packaging/apt/` and `packaging/udev/` — deb822 APT sources, pinning rules (blocking unpinned metapackages, external `amdgpu-dkms`, and Debian ROCm 5.x mixing), optional NVIDIA CUDA pins, and least-privilege `/dev/kfd` + render node udev rules.
+- `src/smoothllm/` — stdlib-only Python CLIs and local admin service:
+  - `smoothllm-diag` (`inspect`, `topology`, `abi [--pid]`, `recommend`, `gate`, `matrix`, `apt status`, `tuple verify|render-pins`, `rollback status|record|plan`, `profile list|select`, `manifest`)
+  - `smoothllm-bench` (`run` with idle check & greedy correctness gate, `suite` for multi-case runs via `bench/suites/0.1-baseline.json`, `serve` / `compare-serve` for streaming TTFT & p50/p95/p99 inter-token latency, `load-time` for sequential/mmap model loading & page-fault accounting, `compare` / `compare-suite` with run-to-run variance gating, `report` for Markdown publication, `monitor` for sustained thermal/power sampling)
+  - `smoothllm-admin` (local-only HTTP API for diagnostics, topology, APT health, tuples/recommend/gate, rollback status/plan, profiles, and benchmark results; OpenAPI 3.1 spec in `docs/ADMIN-API.openapi.json`, static local UI in `ui/`, React/TypeScript SmoothGUI scaffold in `ui-smoothgui/`, nginx proxy template in `packaging/nginx/smoothllm-admin.conf`)
+- `packaging/tuned/profiles/` and `packaging/systemd/` — experimental TuneD profiles (`smoothllm-general`, `smoothllm-performance`, `smoothllm-efficiency`) and hardened `smoothllm-admin.service`.
+- `iso/` — headless `smoothiso` wrapper (`product.env`, `packages.sh`, `embed.sh`, `configure.sh`).
+- `debian/` — native Debian Trixie source packaging building `smoothllm-tools`, `smoothllm-tuned-profiles`, and `smoothllm-apt-config`.
+- `scripts/` and `.github/workflows/` — non-destructive APT closure verification (`verify-apt-closure.sh`), physical compute smoke-test gate (`smoke-test-compute.sh`), CI `.deb` build/smoke-test (`ci.yml`), and attested `smoothapt` release workflow (`release.yml`).
+
+Run the test suite or live diagnostics locally:
+
+```bash
+make test
+make diag-inspect
+```
+
 ## Status
 
-Design stage. Linux 7.4 is the target kernel baseline. Milestone 0.1 targets AMD (RX 7900 XTX, gfx1100), Vulkan and CPU on the reference workstation. No hardware qualification or measured performance improvement is claimed.
+Early Milestone 0.1 implementation. Linux 7.4 is the target kernel baseline; `tuples/0.1-gfx1100.json` remains `experimental` until bare-metal SmoothKernel + GPU boot and idle baseline benchmarks complete on the reference workstation. No hardware qualification or measured performance improvement is claimed.
 
 ## License
 

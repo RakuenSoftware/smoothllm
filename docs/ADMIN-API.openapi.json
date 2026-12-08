@@ -1,0 +1,189 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SmoothLLM Local Administration API",
+    "version": "0.1.0-dev0",
+    "description": "Local-only HTTP API for SmoothLLM hardware/driver diagnostics, qualified tuple verification, rollback planning, TuneD profile selection, and benchmark manifest retrieval. Never manages or enters the inference data path."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8420",
+      "description": "Local loopback listener (default)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Service health and mutation mode",
+        "security": [],
+        "responses": {
+          "200": { "description": "Service is healthy" }
+        }
+      }
+    },
+    "/api/v1/diagnostics": {
+      "get": {
+        "summary": "Read-only hardware, kernel, driver, runtime, and guardrail report",
+        "responses": {
+          "200": { "description": "System diagnostics report" },
+          "401": { "description": "Missing bearer token" },
+          "403": { "description": "Invalid bearer token" }
+        }
+      }
+    },
+    "/api/v1/topology": {
+      "get": {
+        "summary": "PCIe link health, NUMA GPU locality, and NVMe storage topology",
+        "responses": {
+          "200": { "description": "Hardware topology report" }
+        }
+      }
+    },
+    "/api/v1/apt": {
+      "get": {
+        "summary": "SmoothLLM APT sources, pinning files, and GPG keyring health status",
+        "responses": {
+          "200": { "description": "APT configuration status" }
+        }
+      }
+    },
+    "/api/v1/tuples": {
+      "get": {
+        "summary": "List installed candidate and qualified tuple manifests",
+        "responses": {
+          "200": { "description": "Tuple catalog" }
+        }
+      }
+    },
+    "/api/v1/tuples/recommend": {
+      "get": {
+        "summary": "Recommend candidate tuples for detected host hardware",
+        "responses": {
+          "200": { "description": "Hardware-based tuple recommendations" }
+        }
+      }
+    },
+    "/api/v1/tuples/{tuple_id}/verify": {
+      "get": {
+        "summary": "Verify live system state against a tuple manifest",
+        "parameters": [
+          {
+            "name": "tuple_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Tuple verification checks and pass/fail summary" },
+          "404": { "description": "Unknown tuple ID" }
+        }
+      }
+    },
+    "/api/v1/tuples/{tuple_id}/gate": {
+      "get": {
+        "summary": "Run unified qualification gate (tuple + PCIe topology + rollback readiness)",
+        "parameters": [
+          {
+            "name": "tuple_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Qualification gate checks and pass/fail summary" },
+          "404": { "description": "Unknown tuple ID" }
+        }
+      }
+    },
+    "/api/v1/rollback": {
+      "get": {
+        "summary": "Installed kernels, GRUB entries, and last-known-good snapshot metadata",
+        "responses": {
+          "200": { "description": "Rollback readiness status" }
+        }
+      }
+    },
+    "/api/v1/rollback/plan": {
+      "get": {
+        "summary": "Generate non-destructive kernel and package rollback plan",
+        "responses": {
+          "200": { "description": "Rollback plan with commands and package diff" }
+        }
+      }
+    },
+    "/api/v1/profiles": {
+      "get": {
+        "summary": "List packaged SmoothLLM TuneD profiles and active profile",
+        "responses": {
+          "200": { "description": "TuneD profile catalog" }
+        }
+      }
+    },
+    "/api/v1/profiles/select": {
+      "post": {
+        "summary": "Switch active TuneD profile (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["profile"],
+                "properties": {
+                  "profile": { "type": "string" },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Profile switch result or dry-run command" },
+          "400": { "description": "Invalid profile or request payload" },
+          "403": { "description": "Mutations disabled or invalid token" }
+        }
+      }
+    },
+    "/api/v1/benchmarks": {
+      "get": {
+        "summary": "List exported benchmark result files",
+        "responses": {
+          "200": { "description": "Benchmark index" }
+        }
+      }
+    },
+    "/api/v1/benchmarks/{filename}": {
+      "get": {
+        "summary": "Retrieve raw JSON payload of an exported benchmark file",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Full benchmark JSON payload" },
+          "400": { "description": "Invalid filename" },
+          "404": { "description": "Benchmark file not found" }
+        }
+      }
+    }
+  }
+}

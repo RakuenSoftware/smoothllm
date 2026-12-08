@@ -1,0 +1,26 @@
+# SmoothLLM Milestone 0.1 APT pinning policy
+# Enforces qualified-tuple stability:
+#   1. Block unpinned rolling metapackages and external amdgpu-dkms.
+#   2. Prevent Debian ROCm 5.x from mixing with AMD ROCm 10.2.
+#   3. Pull Mesa and AMD GPU firmware from trixie-backports only for named packages.
+#   4. Keep AMD ROCm repo low-priority by default; allow only pinned 10.2 packages.
+
+Package: linux-image-smoothkernel linux-headers-smoothkernel
+Pin: release *
+Pin-Priority: -1
+
+Package: amdgpu-dkms amdrocm amdrocm-core-sdk libamdhip64-5
+Pin: release *
+Pin-Priority: -1
+
+Package: *
+Pin: origin stable.repo.amd.com
+Pin-Priority: 100
+
+Package: amdrocm10.2-* amdrocm-core-sdk10.2-*
+Pin: origin stable.repo.amd.com
+Pin-Priority: 900
+
+Package: mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri libgbm1 libegl-mesa0 firmware-amd-graphics
+Pin: release n=trixie-backports
+Pin-Priority: 600

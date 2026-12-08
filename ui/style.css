@@ -1,0 +1,88 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f1216;
+  --card: #171c22;
+  --border: #28313c;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #58a6ff;
+  --pass: #3fb950;
+  --fail: #f85149;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+
+header h1 { margin: 0; font-size: 1.25rem; }
+.subtitle { margin: 0.15rem 0 0; font-size: 0.85rem; color: var(--muted); }
+
+.controls { display: flex; gap: 0.5rem; align-items: center; }
+
+input, button {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.45rem 0.75rem;
+  font-size: 0.9rem;
+}
+
+button {
+  cursor: pointer;
+  border-color: var(--accent);
+}
+button:hover { background: #1c2430; }
+
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 1rem;
+  padding: 1.5rem;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem;
+  overflow: hidden;
+}
+
+.card h2 { margin: 0 0 0.75rem; font-size: 1rem; color: var(--accent); }
+.muted { color: var(--muted); font-size: 0.85rem; margin-bottom: 0.5rem; }
+
+pre {
+  margin: 0;
+  padding: 0.75rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: auto;
+  max-height: 320px;
+  font-size: 0.8rem;
+}
+
+#tuple-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}

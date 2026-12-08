@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smoothllm"
+version = "0.1.0.dev0"
+description = "Diagnostics, tuple verification, and reproducible benchmark tooling for SmoothLLM"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.scripts]
+smoothllm-diag = "smoothllm.diag_cli:main"
+smoothllm-bench = "smoothllm.bench_cli:main"
+smoothllm-admin = "smoothllm.admin_cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

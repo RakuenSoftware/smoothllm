@@ -1,0 +1,10 @@
+tuples/0.1-gfx1100.json usr/share/smoothllm/tuples
+tuples/0.1-cpu-vulkan.json usr/share/smoothllm/tuples
+tuples/0.3-rtx5080-cuda.json usr/share/smoothllm/tuples
+tuples/0.4-intel-sycl-vulkan.json usr/share/smoothllm/tuples
+bench/suites/0.1-baseline.json usr/share/smoothllm/suites
+ui/index.html usr/share/smoothllm/ui
+ui/app.js usr/share/smoothllm/ui
+ui/style.css usr/share/smoothllm/ui
+packaging/nginx/smoothllm-admin.conf usr/share/doc/smoothllm-tools/examples
+packaging/systemd/smoothllm-admin.service usr/lib/systemd/system

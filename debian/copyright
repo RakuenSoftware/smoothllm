@@ -1,0 +1,12 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: smoothllm
+Source: https://github.com/RakuenSoftware/smoothllm
+
+Files: *
+Copyright: 2026 RakuenSoftware
+License: AGPL-3.0
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU Affero General Public License as published by
+ the Free Software Foundation, version 3 of the License.
+ .
+ See the LICENSE file in the source distribution for the full license text.

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "tuple_id": "smoothllm-0.3-rtx5080-cuda-candidate",
+  "milestone": "0.3",
+  "tier": "experimental",
+  "checked_date": "2026-12-08",
+  "notes": "Candidate Milestone 0.3 tuple for NVIDIA RTX 5080 (GB203, Blackwell, sm_120) on Debian Trixie amd64 with SmoothKernel, nvidia-kernel-open-dkms, and CUDA 13.5 toolkit. CUDA 13.5 compute was verified in an LXC on driver 615.71.09, and nvidia-kernel-open-dkms 620.70.10 built against SmoothKernel 7.2.15-87 in a VM; bare-metal GPU boot and signed Secure Boot DKMS remain required before promotion.",
+  "os": {
+    "id": "debian",
+    "version_codename": "trixie",
+    "architecture": "amd64"
+  },
+  "hardware": {
+    "vendor": "nvidia",
+    "gpu_arch": "sm_120",
+    "reference_devices": [
+      "NVIDIA GeForce RTX 5080 (GB203, Blackwell)"
+    ]
+  },
+  "kernel": {
+    "provider": "smoothkernel",
+    "release_pattern": "7.2.15-87-smoothkernel",
+    "image_package": "linux-image-7.2.15-87-smoothkernel",
+    "headers_package": "linux-headers-7.2.15-87-smoothkernel",
+    "allow_unpinned_metapackage": false,
+    "allow_experimental_variant": false,
+    "required_modules": [
+      "nvidia",
+      "nvidia_uvm"
+    ]
+  },
+  "stacks": {
+    "cuda": {
+      "enabled": true,
+      "repo_uri": "https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64/",
+      "driver_min_version": "615.71.09",
+      "driver_packages": [
+        "nvidia-kernel-open-dkms"
+      ],
+      "toolkit_packages": [
+        "cuda-toolkit-13-5"
+      ]
+    },
+    "cpu": {
+      "enabled": true,
+      "fallback_required": true
+    }
+  },
+  "forbidden_packages": [
+    "linux-image-smoothkernel",
+    "linux-headers-smoothkernel",
+    "cuda",
+    "cuda-drivers",
+    "nvidia-kernel-dkms"
+  ],
+  "guardrails": {
+    "forbid_global_env": [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH"
+    ],
+    "require_device_nodes": [
+      "/dev/nvidiactl"
+    ],
+    "require_render_nodes": false
+  }
+}

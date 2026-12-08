@@ -1,0 +1,8 @@
+smoothllm (0.1.0~dev0) trixie; urgency=medium
+
+  * Initial Milestone 0.1 scaffolding:
+    - Add smoothllm-diag and smoothllm-bench CLIs (smoothllm-tools).
+    - Add candidate 0.1-gfx1100 tuple manifest.
+    - Add APT sources, pinning policy, and compute udev rules (smoothllm-apt-config).
+
+ -- RakuenSoftware <maintainers@rakuensoftware.com>  Tue, 08 Dec 2026 12:15:00 +0100

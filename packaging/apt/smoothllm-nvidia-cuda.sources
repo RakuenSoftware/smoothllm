@@ -1,0 +1,8 @@
+# Optional SmoothLLM NVIDIA CUDA Debian 13 repository (Milestone 0.3, opt-in)
+# Requires explicit user consent for proprietary userspace and firmware.
+# Keyring installed by NVIDIA's cuda-keyring package to /usr/share/keyrings/cuda-archive-keyring.gpg
+Types: deb
+URIs: https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64/
+Suites: /
+Architectures: amd64
+Signed-By: /usr/share/keyrings/cuda-archive-keyring.gpg
