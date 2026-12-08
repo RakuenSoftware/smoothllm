@@ -32,14 +32,18 @@ Non-disruptive work (apt simulation, package and index research, kernel builds e
 
 ## Immediate work
 
-1. **SmoothKernel experimental variants.** Merged in [SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35): isolated variant releases, versions, build and output directories; no `linux-libc-dev` or metapackages; BORE/HZ/preemption/compiler/LTO/fragment knobs with resolved-config assertions; pinned RC sources; build manifests. A full variant build (`VARIANT=bore-off KERNEL_BORE=0`, 7.2.15-89) succeeded on 2026-12-06, with packaged config, manifest and Debian version ordering verified. Production SmoothKernel and the bore-off variant boot, roll back and rebuild ZFS and NVIDIA 620 DKMS in a VM ([results](BUILD-PACKAGING-RESEARCH.md#smoothkernel-boot-validation-in-a-vm-2026-12-06)). Next: bare-metal boot with GPUs, which needs a maintenance window or dedicated disk.
-2. **Baseline measurement on the reference workstation.** Stock Debian 13 kernel against production SmoothKernel, using a fixed llama.cpp build (HIP and Vulkan) and fixed model, following [BENCHMARKS](BENCHMARKS.md). This decides whether a performance story exists beyond the compute environment.
-3. **ROCm and Mesa for gfx1100 on Trixie.** Debian's own ROCm 5.7/6.1 computes correctly but is too old for current llama.cpp HIP. AMD's ROCm 10.2 from its native Debian 13 repository and Mesa 26.1 from trixie-backports both run current llama.cpp correctly on the 7900 XTX with no rebuilds ([results](BUILD-PACKAGING-RESEARCH.md#amd-rocm-102-and-mesa-261-2026-12-06), [channel plan](GPU-COMPATIBILITY.md#tracking-current-mesa-firmware-and-rocm)). Next: set up the pinned ROCm and Mesa channels, then compare HIP and Vulkan on an idle host with realistic models.
-4. **SmoothKernel gaps found in VM validation.**
-   - Make `boot-newest` skip `-exp-` variants explicitly.
-   - Provision the Secure Boot release secrets and publish `smooth-secureboot`, so signed boot with enrolled-MOK DKMS can be tested.
-5. **Kernel tracking decision.** Choose between pinning and a qualified channel ([ARCHITECTURE](ARCHITECTURE.md#kernel-tracking)).
-6. **Identify Radiance upstream** or drop it from the target list ([SCOPE](SCOPE.md#application-targets)).
+1. **SmoothKernel experimental variants.** Merged in [SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35): isolated variant releases, versions, build and output directories; no `linux-libc-dev` or metapackages; BORE/HZ/preemption/compiler/LTO/fragment knobs with resolved-config assertions; pinned RC sources; build manifests. A full variant build (`VARIANT=bore-off KERNEL_BORE=0`, 7.2.15-89) succeeded on 2026-12-06, with packaged config, manifest and Debian version ordering verified. Production SmoothKernel and the bore-off variant boot, roll back and rebuild ZFS and NVIDIA 620 DKMS in a VM ([results](BUILD-PACKAGING-RESEARCH.md#smoothkernel-boot-validation-in-a-vm-2026-12-06)).
+2. **ROCm, Mesa and CUDA channels.** Debian's own ROCm 5.7/6.1 computes correctly but is too old for current llama.cpp HIP. AMD's ROCm 10.2 (native Debian 13 repository), Mesa 26.1 (trixie-backports) and NVIDIA CUDA 13.5 (NVIDIA's `debian13` repository) all run current llama.cpp correctly with no rebuilds ([ROCm/Mesa](BUILD-PACKAGING-RESEARCH.md#amd-rocm-102-and-mesa-261-2026-12-06), [CUDA](BUILD-PACKAGING-RESEARCH.md#nvidia-cuda-135-on-the-rtx-5080-2026-12-06), [channel plan](GPU-COMPATIBILITY.md#tracking-current-mesa-firmware-and-rocm)). Channel packages are built and checked against the live vendor repositories ([CHANNELS](CHANNELS.md)); next, smoothapt publishes them in a `smoothllm` suite.
+3. **Kernel tracking decision.** Choose between pinning and a qualified channel ([ARCHITECTURE](ARCHITECTURE.md#kernel-tracking)).
+
+## Deferred
+
+Known and accepted, not current priorities (2026-12-06):
+
+- **Bare-metal boot and benchmarks on the reference workstation.** These cover the GPU boot of SmoothKernel and its variants, the stock-Debian vs SmoothKernel baseline, and HIP vs Vulkan with realistic models. They need a maintenance window or dedicated disk.
+- **Secure Boot.** Release signing secrets and `smooth-secureboot` are not in place ([findings](BUILD-PACKAGING-RESEARCH.md#smoothkernel-boot-validation-in-a-vm-2026-12-06)).
+- **BTF and sched_ext.** Not needed for inference; revisit with the 0.3 scheduler experiments.
+- **Radiance.** Kept as an unidentified target ([SCOPE](SCOPE.md#application-targets)).
 
 ## Open decisions
 

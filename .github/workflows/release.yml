@@ -1,0 +1,78 @@
+# Build SmoothLLM's channel packages (packaging/), check them against the
+# vendors' live repositories in a clean Debian 13 container, and on main
+# publish them as a GitHub release, from which smoothapt ingests them into
+# the `smoothllm` suite.
+#
+# The release and its packages are uploaded with the workflow's GITHUB_TOKEN,
+# so GitHub records github-actions[bot] as their author: smoothapt's
+# actions-upload check for this private repository requires exactly that.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: ["packaging/**", ".github/workflows/release.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["packaging/**", ".github/workflows/release.yml"]
+  # Re-run the checks against the vendors' current repositories.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: meta
+        run: |
+          version="0.1.${GITHUB_RUN_NUMBER}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD/packaging:/p" -e VERSION="${{ steps.meta.outputs.version }}" \
+            debian:trixie bash -euc '
+              apt-get -qq update
+              apt-get -qq install -y --no-install-recommends gpg dpkg-dev >/dev/null
+              bash /p/build.sh'
+
+      - name: Check against the vendor repositories
+        run: docker run --rm -v "$PWD/packaging:/p:ro" debian:trixie bash /p/check-channels.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: channel-packages
+          path: packaging/out/*.deb
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: channel-packages
+          path: out
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: SmoothLLM channels ${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: out/*.deb
+          fail_on_unmatched_files: true
