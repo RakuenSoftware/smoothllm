@@ -15,6 +15,7 @@ SmoothLLM shares the Smooth* infrastructure: SmoothKernel (kernel), [smoothiso](
 | [Roadmap](docs/ROADMAP.md) | Milestones, hardware ordering and immediate work |
 | [GPU compatibility](docs/GPU-COMPATIBILITY.md) | Native accelerator stacks and qualification |
 | [Support matrix](docs/SUPPORT-MATRIX.md) | Generated hardware/runtime candidate matrix from `tuples/*.json` |
+| [Power management](docs/POWER-MANAGEMENT.md) | Wake-on-LAN, idle auto-sleep (`smoothllm-sleepd`), and wake-on-demand proxy |
 | [Operator guide](docs/OPERATOR-GUIDE.md) | Runbook for inspection, qualification gates, rollback, and A/B benchmarks |
 | [Performance](docs/PERFORMANCE.md) | Kernel, userspace and system tuning hypotheses |
 | [Benchmarks](docs/BENCHMARKS.md) | Controlled OS comparisons and release gates |
@@ -40,7 +41,8 @@ Initial headless Milestone 0.1 components are available in this repository:
 - `src/smoothllm/` — stdlib-only Python CLIs and local admin service:
   - `smoothllm-diag` (`inspect`, `topology`, `abi [--pid]`, `recommend`, `gate`, `matrix`, `apt status`, `tuple verify|render-pins`, `rollback status|record|plan`, `profile list|select`, `manifest`)
   - `smoothllm-bench` (`run` with idle check & greedy correctness gate, `suite` for multi-case runs via `bench/suites/0.1-baseline.json`, `serve` / `compare-serve` for streaming TTFT & p50/p95/p99 inter-token latency, `load-time` for sequential/mmap model loading & page-fault accounting, `compare` / `compare-suite` with run-to-run variance gating, `report` for Markdown publication, `monitor` for sustained thermal/power sampling)
-  - `smoothllm-admin` (local-only HTTP API for diagnostics, topology, APT health, tuples/recommend/gate, rollback status/plan, profiles, and benchmark results; OpenAPI 3.1 spec in `docs/ADMIN-API.openapi.json`, static local UI in `ui/`, React/TypeScript SmoothGUI scaffold in `ui-smoothgui/`, nginx proxy template in `packaging/nginx/smoothllm-admin.conf`)
+  - `smoothllm-admin` (local-only HTTP API for diagnostics, topology, APT health, power/WoL, tuples/recommend/gate, rollback status/plan, profiles, and benchmark results; OpenAPI 3.1 spec in `docs/ADMIN-API.openapi.json`, static local UI in `ui/`, React/TypeScript SmoothGUI scaffold in `ui-smoothgui/`, nginx proxy template in `packaging/nginx/smoothllm-admin.conf`)
+  - `smoothllm-power` (`status`, `enable-wol`, `check-idle`, `sleep-daemon`) and `smoothllm-wake` (`send` MagicPacket + wait, `proxy` transparent TCP wake-on-demand forwarder)
 - `packaging/tuned/profiles/` and `packaging/systemd/` — experimental TuneD profiles (`smoothllm-general`, `smoothllm-performance`, `smoothllm-efficiency`) and hardened `smoothllm-admin.service`.
 - `iso/` — headless `smoothiso` wrapper (`product.env`, `packages.sh`, `embed.sh`, `configure.sh`).
 - `debian/` — native Debian Trixie source packaging building `smoothllm-tools`, `smoothllm-tuned-profiles`, and `smoothllm-apt-config`.

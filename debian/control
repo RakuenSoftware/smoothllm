@@ -18,6 +18,7 @@ Depends:
  ${misc:Depends},
  ${python3:Depends}
 Recommends:
+ ethtool,
  numactl,
  pciutils,
  vulkan-tools

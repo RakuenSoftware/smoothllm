@@ -15,6 +15,8 @@ dependencies = []
 smoothllm-diag = "smoothllm.diag_cli:main"
 smoothllm-bench = "smoothllm.bench_cli:main"
 smoothllm-admin = "smoothllm.admin_cli:main"
+smoothllm-power = "smoothllm.power_cli:main"
+smoothllm-wake = "smoothllm.wake_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

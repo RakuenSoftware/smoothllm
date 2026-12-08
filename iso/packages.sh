@@ -15,6 +15,7 @@ PACKAGES=(
 
   # Base headless administration & diagnostics
   "python3"
+  "ethtool"
   "pciutils"
   "usbutils"
   "numactl"

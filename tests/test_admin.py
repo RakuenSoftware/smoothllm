@@ -98,6 +98,11 @@ class TestAdminAPI(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn("healthy", apt)
 
+                status, pwr = self._request(f"{base}/api/v1/power", token="secret-token")
+                self.assertEqual(status, 200)
+                self.assertIn("wol_ready", pwr)
+                self.assertIn("sleep_eligibility", pwr)
+
                 status, tuples = self._request(f"{base}/api/v1/tuples", token="secret-token")
                 self.assertEqual(status, 200)
                 tuple_ids = {t["tuple_id"] for t in tuples["tuples"]}
@@ -161,6 +166,7 @@ class TestAdminAPI(unittest.TestCase):
                     "/api/v1/diagnostics",
                     "/api/v1/topology",
                     "/api/v1/apt",
+                    "/api/v1/power",
                     "/api/v1/tuples",
                     "/api/v1/tuples/recommend",
                     "/api/v1/tuples/{tuple_id}/gate",

@@ -1,0 +1,13 @@
+[Unit]
+Description=SmoothLLM Idle Auto-Sleep Daemon (WoL-guarded)
+Documentation=https://github.com/RakuenSoftware/smoothllm
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/smoothllm-power sleep-daemon --config /etc/smoothllm/power.json
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

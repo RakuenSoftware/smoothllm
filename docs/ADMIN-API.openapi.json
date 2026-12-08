@@ -60,6 +60,14 @@
         }
       }
     },
+    "/api/v1/power": {
+      "get": {
+        "summary": "Wake-on-LAN NIC state, suspend capabilities, and current idle-sleep eligibility",
+        "responses": {
+          "200": { "description": "Power management and WoL status" }
+        }
+      }
+    },
     "/api/v1/tuples": {
       "get": {
         "summary": "List installed candidate and qualified tuple manifests",

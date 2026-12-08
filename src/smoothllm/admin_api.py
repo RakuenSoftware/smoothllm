@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.power import DEFAULT_POWER_CONFIG_PATH, PowerConfig, evaluate_sleep_eligibility, probe_power_status
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS, get_active_profile, list_profiles, select_profile
 from smoothllm.recommend import recommend_tuples
 from smoothllm.rollback import (
@@ -184,6 +185,14 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1/apt":
             self._send_json(HTTPStatus.OK, inspect_apt_config())
+            return
+
+        if path == "/api/v1/power":
+            pstatus = probe_power_status()
+            report = collect_system_report()
+            cfg = PowerConfig.from_file(DEFAULT_POWER_CONFIG_PATH)
+            elig = evaluate_sleep_eligibility(cfg, report, pstatus)
+            self._send_json(HTTPStatus.OK, {**pstatus, "sleep_eligibility": elig})
             return
 
         if path == "/api/v1/rollback":

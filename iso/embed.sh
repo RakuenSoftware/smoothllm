@@ -9,6 +9,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 install -d -m 0755 \
   "${TARGET_ROOT}/etc/apt/sources.list.d" \
   "${TARGET_ROOT}/etc/apt/preferences.d" \
+  "${TARGET_ROOT}/etc/smoothllm" \
   "${TARGET_ROOT}/etc/udev/rules.d" \
   "${TARGET_ROOT}/usr/lib/systemd/system" \
   "${TARGET_ROOT}/usr/lib/tuned/profiles" \
@@ -28,6 +29,10 @@ install -m 0644 "${REPO_ROOT}/packaging/apt/90-smoothllm-pins.pref" \
 
 install -m 0644 "${REPO_ROOT}/packaging/udev/70-smoothllm-compute.rules" \
   "${TARGET_ROOT}/etc/udev/rules.d/70-smoothllm-compute.rules"
+install -m 0644 "${REPO_ROOT}/packaging/udev/71-smoothllm-wol.rules" \
+  "${TARGET_ROOT}/etc/udev/rules.d/71-smoothllm-wol.rules"
+install -m 0644 "${REPO_ROOT}/packaging/power/power.json" \
+  "${TARGET_ROOT}/etc/smoothllm/power.json"
 
 install -m 0644 "${REPO_ROOT}"/tuples/*.json \
   "${TARGET_ROOT}/usr/share/smoothllm/tuples/"
@@ -40,6 +45,8 @@ install -m 0644 "${REPO_ROOT}"/ui/* \
 
 install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-admin.service" \
   "${TARGET_ROOT}/usr/lib/systemd/system/smoothllm-admin.service"
+install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-sleepd.service" \
+  "${TARGET_ROOT}/usr/lib/systemd/system/smoothllm-sleepd.service"
 
 cp -a "${REPO_ROOT}/packaging/tuned/profiles/." "${TARGET_ROOT}/usr/lib/tuned/profiles/"
 
@@ -69,3 +76,19 @@ export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 -m smoothllm.admin_cli "$@"
 EOF
 chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-admin"
+
+cat > "${TARGET_ROOT}/usr/local/bin/smoothllm-power" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m smoothllm.power_cli "$@"
+EOF
+chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-power"
+
+cat > "${TARGET_ROOT}/usr/local/bin/smoothllm-wake" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m smoothllm.wake_cli "$@"
+EOF
+chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-wake"

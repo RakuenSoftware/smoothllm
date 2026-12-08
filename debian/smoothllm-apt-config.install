@@ -3,5 +3,6 @@ packaging/apt/smoothllm-backports.sources etc/apt/sources.list.d
 packaging/apt/smoothllm-smoothkernel.sources etc/apt/sources.list.d
 packaging/apt/90-smoothllm-pins.pref etc/apt/preferences.d
 packaging/udev/70-smoothllm-compute.rules etc/udev/rules.d
+packaging/udev/71-smoothllm-wol.rules etc/udev/rules.d
 scripts/setup-rocm-keyring.sh usr/share/smoothllm/scripts
 scripts/setup-smoothapt-keyring.sh usr/share/smoothllm/scripts
