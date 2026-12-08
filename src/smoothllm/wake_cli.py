@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import signal
+import subprocess
 import sys
 
 from smoothllm import __version__
@@ -76,6 +78,16 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    wake_fn = None
+    if args.wake_cmd:
+        wake_cmd = shlex.split(args.wake_cmd)
+
+        def _custom_wake() -> None:
+            send_magic_packet(mac=args.mac, broadcast=args.broadcast, port=args.wol_port)
+            subprocess.run(wake_cmd, check=False)
+
+        wake_fn = _custom_wake
+
     cfg = WakeProxyConfig(
         listen_host=listen_host,
         listen_port=listen_port,
@@ -85,6 +97,7 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
         broadcast=args.broadcast,
         wol_port=args.wol_port,
         wake_timeout_s=args.wake_timeout,
+        wake_fn=wake_fn,
     )
     server = create_wake_proxy(cfg)
 
@@ -136,6 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument("--broadcast", default="255.255.255.255", help="Broadcast address")
     p_proxy.add_argument("--wol-port", type=int, default=9, help="WoL UDP port (default: 9)")
     p_proxy.add_argument("--wake-timeout", type=float, default=90.0, help="Seconds to wait for wake (default: 90)")
+    p_proxy.add_argument("--wake-cmd", help="Optional extra wake command (e.g. IPMI or qm wakeup) run alongside WoL")
     p_proxy.set_defaults(func=_cmd_proxy)
 
     return parser
