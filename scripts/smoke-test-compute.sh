@@ -61,7 +61,8 @@ fi
 
 if [[ -n "$ROCMINFO" ]]; then
   echo "  Checking rocminfo (${ROCMINFO})..."
-  if ! "$ROCMINFO" | grep -q "Device Type:.*GPU"; then
+  rocminfo_out="$("$ROCMINFO")"
+  if ! grep -q "Device Type:.*GPU" <<< "$rocminfo_out"; then
     echo "ERROR: rocminfo did not enumerate any GPU agent" >&2
     exit 1
   fi

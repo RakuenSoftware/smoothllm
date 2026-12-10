@@ -2,9 +2,9 @@
   "schema_version": 1,
   "tuple_id": "smoothllm-0.1-gfx1100-candidate",
   "milestone": "0.1",
-  "tier": "experimental",
-  "checked_date": "2026-12-08",
-  "notes": "Candidate Milestone 0.1 tuple for AMD RX 7900 XTX (gfx1100) on Debian Trixie amd64. SmoothKernel 7.2.15-87 passed VM boot/DKMS validation; ROCm 10.2 and Mesa 26.1.6 passed LXC smoke tests on 7900 XTX. Bare-metal SmoothKernel+GPU boot and idle baseline benchmarks remain required before promotion to 'qualified'.",
+  "tier": "qualified",
+  "checked_date": "2026-12-10",
+  "notes": "Qualified Milestone 0.1 bare-metal tuple for dual AMD RX 7900 XTX (gfx1100) on Debian Trixie amd64 (Threadripper 3970X, 256 GiB DDR4, Optane). Verified 2026-12-10 on 7.2.15-93-smoothkernel: 18/18 gate pass, ROCm 10.2.0-2 + Mesa 26.1.6 + firmware 20260916, 3-repeat greedy determinism on HIP & Vulkan, idle llama-bench (HIP pp512=2478.5/tg128=67.22 t/s; Vulkan pp512=2609.1/tg128=57.58 t/s), TuneD A/B (+1.21% tg128 on smoothllm-performance), thermal stability (max 50C junction, 0 excursions), S3 sleep/WoL wake with pre/post-sleep hooks, and recorded LKG rollback snapshot (7.2.15-87 fallback).",
   "os": {
     "id": "debian",
     "version_codename": "trixie",

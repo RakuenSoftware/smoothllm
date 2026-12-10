@@ -52,7 +52,7 @@ class TestTuples(unittest.TestCase):
 
     def test_candidate_tuple_passes_compliant_system(self) -> None:
         spec = load_tuple(REPO_ROOT / "tuples/0.1-gfx1100.json")
-        self.assertEqual(spec["tier"], "experimental")
+        self.assertEqual(spec["tier"], "qualified")
         res = verify_system_against_tuple(_compliant_report(), spec)
         self.assertTrue(res.passed, msg=f"Unexpected failures: {res.to_dict()}")
 
