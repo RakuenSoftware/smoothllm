@@ -6,6 +6,7 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import re
 import shutil
 import statistics
 import subprocess
@@ -26,6 +27,21 @@ def sha256_file(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+
+_LLAMA_PERF_LINE_RE = re.compile(r"^\[\s*Prompt:\s*[\d.]+\s*t/s\s*\|\s*Generation:\s*[\d.]+\s*t/s\s*\]$")
+
+
+def _normalize_llama_cli_output(stdout: str) -> str:
+    """Strip non-deterministic spinner and tok/s timing lines from llama-cli stdout."""
+    lines: list[str] = []
+    for raw_line in stdout.splitlines():
+        if raw_line.startswith("Loading model...") or "\x08" in raw_line:
+            continue
+        if _LLAMA_PERF_LINE_RE.match(raw_line.strip()):
+            continue
+        lines.append(raw_line)
+    return "\n".join(lines).strip()
 
 
 def run_correctness_gate(
@@ -61,6 +77,7 @@ def run_correctness_gate(
     for _ in range(repeats):
         proc = subprocess.run(
             cmd_base,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -73,7 +90,7 @@ def run_correctness_gate(
                 "command": cmd_base,
                 "repeats": repeats,
             }
-        text = proc.stdout.strip()
+        text = _normalize_llama_cli_output(proc.stdout)
         outputs.append(text)
         digests.append(hashlib.sha256(text.encode("utf-8")).hexdigest())
 
