@@ -8,8 +8,9 @@ Type=simple
 Environment=SMOOTHLLM_ADMIN_HOST=127.0.0.1
 Environment=SMOOTHLLM_ADMIN_PORT=8420
 Environment=SMOOTHLLM_ADMIN_UI_DIR=/usr/share/smoothllm/ui
+Environment=SMOOTHLLM_ADMIN_EXTRA_ARGS=
 EnvironmentFile=-/etc/default/smoothllm-admin
-ExecStart=/usr/bin/smoothllm-admin --host ${SMOOTHLLM_ADMIN_HOST} --port ${SMOOTHLLM_ADMIN_PORT} --ui-dir ${SMOOTHLLM_ADMIN_UI_DIR}
+ExecStart=/usr/bin/smoothllm-admin --host ${SMOOTHLLM_ADMIN_HOST} --port ${SMOOTHLLM_ADMIN_PORT} --ui-dir ${SMOOTHLLM_ADMIN_UI_DIR} ${SMOOTHLLM_ADMIN_EXTRA_ARGS}
 Restart=on-failure
 RestartSec=3
 
@@ -20,6 +21,7 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/
+ReadWritePaths=/etc/smoothllm /etc/systemd/network
 StateDirectory=smoothllm
 StateDirectoryMode=0750
 

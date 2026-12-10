@@ -24,14 +24,25 @@ from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
 from smoothllm.manifest import build_runtime_manifest
+from smoothllm.network import DEFAULT_NETWORKD_DIR, configure_interface, inspect_network
 from smoothllm.power import (
     DEFAULT_POWER_CONFIG_PATH,
     PowerConfig,
     enable_wol,
     evaluate_sleep_eligibility,
+    inspect_sleep_daemon,
     probe_power_status,
+    save_power_config,
+    set_sleep_daemon,
 )
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS, get_active_profile, list_profiles, select_profile
+from smoothllm.radiance import (
+    DEFAULT_RADIANCE_BINARY,
+    DEFAULT_RADIANCE_CONFIG_PATH,
+    configure_radiance,
+    control_radiance_service,
+    inspect_radiance,
+)
 from smoothllm.recommend import recommend_tuples
 from smoothllm.rollback import (
     DEFAULT_SNAPSHOT_DIR,
@@ -55,6 +66,11 @@ class AdminConfig:
     ui_dir: Path | None = None
     auth_token: str | None = None
     allow_mutations: bool = False
+    power_config_path: Path = DEFAULT_POWER_CONFIG_PATH
+    networkd_dir: Path = DEFAULT_NETWORKD_DIR
+    radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH
+    radiance_binary_path: Path = DEFAULT_RADIANCE_BINARY
+    system_root: Path = Path("/")
 
 
 def _load_all_tuples(tuples_dir: Path) -> dict[str, dict[str, Any]]:
@@ -198,12 +214,42 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, inspect_apt_config())
             return
 
+        if path == "/api/v1/network":
+            self._send_json(
+                HTTPStatus.OK,
+                inspect_network(
+                    root=self.server.config.system_root,
+                    networkd_dir=self.server.config.networkd_dir,
+                ),
+            )
+            return
+
+        if path == "/api/v1/radiance":
+            self._send_json(
+                HTTPStatus.OK,
+                inspect_radiance(
+                    config_path=self.server.config.radiance_config_path,
+                    binary_path=self.server.config.radiance_binary_path,
+                ),
+            )
+            return
+
         if path == "/api/v1/power":
-            pstatus = probe_power_status()
+            pstatus = probe_power_status(root=self.server.config.system_root)
             report = collect_system_report()
-            cfg = PowerConfig.from_file(DEFAULT_POWER_CONFIG_PATH)
-            elig = evaluate_sleep_eligibility(cfg, report, pstatus)
-            self._send_json(HTTPStatus.OK, {**pstatus, "sleep_eligibility": elig})
+            cfg = PowerConfig.from_file(self.server.config.power_config_path)
+            elig = evaluate_sleep_eligibility(
+                cfg, report, pstatus, root=self.server.config.system_root
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    **pstatus,
+                    "config": cfg.to_dict(),
+                    "sleep_daemon": inspect_sleep_daemon(),
+                    "sleep_eligibility": elig,
+                },
+            )
             return
 
         if path == "/api/v1/rollback":
@@ -319,7 +365,16 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             return
 
         path = urlparse(self.path).path.rstrip("/")
-        if path not in ("/api/v1/profiles/select", "/api/v1/power/enable-wol"):
+        post_endpoints = {
+            "/api/v1/profiles/select",
+            "/api/v1/power/enable-wol",
+            "/api/v1/power/config",
+            "/api/v1/power/sleep-daemon",
+            "/api/v1/network/configure",
+            "/api/v1/radiance/configure",
+            "/api/v1/radiance/service",
+        }
+        if path not in post_endpoints:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
             return
 
@@ -338,6 +393,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON request body"})
             return
 
+        if not isinstance(body, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON request body must be an object"})
+            return
+
         if path == "/api/v1/power/enable-wol":
             interface = body.get("interface")
             dry_run = bool(body.get("dry_run", False))
@@ -345,7 +404,121 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'interface' must be a string"})
                 return
             try:
-                result = enable_wol(interface=interface, dry_run=dry_run)
+                result = enable_wol(
+                    interface=interface,
+                    dry_run=dry_run,
+                    root=self.server.config.system_root,
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/power/config":
+            dry_run = bool(body.get("dry_run", False))
+            try:
+                existing = PowerConfig.from_file(self.server.config.power_config_path)
+                updated = PowerConfig.from_dict(body, base=existing)
+                result = save_power_config(
+                    updated,
+                    path=self.server.config.power_config_path,
+                    dry_run=dry_run,
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/power/sleep-daemon":
+            enabled = body.get("enabled")
+            dry_run = bool(body.get("dry_run", False))
+            if not isinstance(enabled, bool):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'enabled' must be a boolean"})
+                return
+            try:
+                result = set_sleep_daemon(enabled=enabled, dry_run=dry_run)
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/network/configure":
+            interface = body.get("interface")
+            mode = body.get("mode")
+            dry_run = bool(body.get("dry_run", False))
+            if not isinstance(interface, str) or not interface:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'interface' is required"})
+                return
+            if not isinstance(mode, str) or not mode:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'mode' is required"})
+                return
+            try:
+                result = configure_interface(
+                    interface=interface,
+                    mode=mode,
+                    address=body.get("address"),
+                    gateway=body.get("gateway"),
+                    dns=body.get("dns"),
+                    metric=body.get("metric"),
+                    dry_run=dry_run,
+                    root=self.server.config.system_root,
+                    networkd_dir=self.server.config.networkd_dir,
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except (RuntimeError, OSError) as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/radiance/configure":
+            dry_run = bool(body.get("dry_run", False))
+            restart = bool(body.get("restart", True))
+            kv_cache_dtype = body.get("kv_cache_dtype", body.get("kv-cache-dtype"))
+            max_num_seqs = body.get("max_num_seqs", body.get("max-num-seqs"))
+            max_model_len = body.get("max_model_len", body.get("max-model-len"))
+            tp = body.get("tp")
+            raw_yaml = body.get("raw_yaml")
+            try:
+                result = configure_radiance(
+                    kv_cache_dtype=kv_cache_dtype,
+                    max_num_seqs=max_num_seqs,
+                    max_model_len=max_model_len,
+                    tp=tp,
+                    raw_yaml=raw_yaml,
+                    restart=restart,
+                    dry_run=dry_run,
+                    config_path=self.server.config.radiance_config_path,
+                    binary_path=self.server.config.radiance_binary_path,
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except (RuntimeError, OSError) as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/radiance/service":
+            action = body.get("action")
+            dry_run = bool(body.get("dry_run", False))
+            if not isinstance(action, str) or not action:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'action' is required"})
+                return
+            try:
+                result = control_radiance_service(action=action, dry_run=dry_run)
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return

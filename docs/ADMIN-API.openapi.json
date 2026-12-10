@@ -68,11 +68,173 @@
         }
       }
     },
+    "/api/v1/network": {
+      "get": {
+        "summary": "Physical Ethernet NIC inventory, live IP/gateway state, and static systemd-networkd configuration",
+        "responses": {
+          "200": { "description": "Network interface inventory and configuration" }
+        }
+      }
+    },
+    "/api/v1/network/configure": {
+      "post": {
+        "summary": "Configure a physical Ethernet NIC as static or DHCP via systemd-networkd (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["interface", "mode"],
+                "properties": {
+                  "interface": { "type": "string" },
+                  "mode": { "type": "string", "enum": ["static", "dhcp"] },
+                  "address": { "type": "string", "description": "CIDR address for static mode" },
+                  "gateway": { "type": "string" },
+                  "dns": {
+                    "oneOf": [
+                      { "type": "string" },
+                      { "type": "array", "items": { "type": "string" } }
+                    ]
+                  },
+                  "metric": { "type": "integer", "minimum": 0 },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Network configuration applied or dry-run preview" },
+          "400": { "description": "Invalid interface, address, or request payload" },
+          "403": { "description": "Mutations disabled or invalid token" }
+        }
+      }
+    },
+    "/api/v1/radiance": {
+      "get": {
+        "summary": "Radiance inference server binary, YAML configuration, and systemd service status",
+        "responses": {
+          "200": { "description": "Radiance configuration and service status" }
+        }
+      }
+    },
+    "/api/v1/radiance/configure": {
+      "post": {
+        "summary": "Validate and update Radiance YAML configuration and optionally restart radiance.service (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kv_cache_dtype": { "type": "string", "enum": ["f16", "bf16", "i8", "fp8", "q8_0", "f32"] },
+                  "max_num_seqs": { "type": "integer", "minimum": 1 },
+                  "max_model_len": { "type": "integer", "minimum": 1 },
+                  "tp": { "type": "integer", "minimum": 1 },
+                  "raw_yaml": { "type": "string" },
+                  "restart": { "type": "boolean", "default": true },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Radiance configuration updated or dry-run preview" },
+          "400": { "description": "Validation error or invalid payload" },
+          "403": { "description": "Mutations disabled or invalid token" }
+        }
+      }
+    },
+    "/api/v1/radiance/service": {
+      "post": {
+        "summary": "Control radiance.service via systemctl (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                  "action": { "type": "string", "enum": ["start", "stop", "restart", "enable", "disable"] },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Service control result" },
+          "400": { "description": "Invalid action" },
+          "403": { "description": "Mutations disabled or invalid token" }
+        }
+      }
+    },
     "/api/v1/power": {
       "get": {
-        "summary": "Wake-on-LAN NIC state, suspend capabilities, and current idle-sleep eligibility",
+        "summary": "Wake-on-LAN NIC state, suspend capabilities, power.json policy, sleep daemon status, and current idle-sleep eligibility",
         "responses": {
           "200": { "description": "Power management and WoL status" }
+        }
+      }
+    },
+    "/api/v1/power/config": {
+      "post": {
+        "summary": "Update /etc/smoothllm/power.json idle auto-sleep policy (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "idle_timeout_s": { "type": "integer", "minimum": 1 },
+                  "poll_interval_s": { "type": "integer", "minimum": 1 },
+                  "max_load_per_core": { "type": "number", "minimum": 0 },
+                  "max_gpu_busy_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+                  "max_vram_used_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+                  "ignore_vram_residency": { "type": "boolean" },
+                  "watched_tcp_ports": { "type": "array", "items": { "type": "integer" } },
+                  "require_wol_armed": { "type": "boolean" },
+                  "stop_services_before_sleep": { "type": "array", "items": { "type": "string" } },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Power policy saved or dry-run preview" },
+          "400": { "description": "Invalid policy values" },
+          "403": { "description": "Mutations disabled or invalid token" }
+        }
+      }
+    },
+    "/api/v1/power/sleep-daemon": {
+      "post": {
+        "summary": "Enable or disable smoothllm-sleepd.service (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "dry_run": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Sleep daemon state updated" },
+          "400": { "description": "Invalid request payload" },
+          "403": { "description": "Mutations disabled or invalid token" }
         }
       }
     },

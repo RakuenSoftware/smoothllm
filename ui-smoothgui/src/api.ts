@@ -35,6 +35,63 @@ export interface ProfileSummary {
   source_dir: string;
 }
 
+export interface NetworkInterfaceInfo {
+  interface: string;
+  mac: string;
+  operstate: string;
+  carrier: boolean | null;
+  speed_mbps: number | null;
+  duplex: string | null;
+  driver: string | null;
+  mode: "static" | "dhcp";
+  addresses: Array<{ family: string; address: string; local: string; prefixlen: number }>;
+  gateway: string | null;
+  metric: number | null;
+  static_config: {
+    file: string;
+    address: string | null;
+    gateway: string | null;
+    dns: string[];
+    metric: number | null;
+  } | null;
+}
+
+export interface NetworkStatusResponse {
+  schema_version: number;
+  interfaces: NetworkInterfaceInfo[];
+  default_routes: Array<Record<string, unknown>>;
+}
+
+export interface RadianceStatusResponse {
+  schema_version: number;
+  installed: boolean;
+  binary_path: string;
+  config_path: string;
+  config_exists: boolean;
+  config: Record<string, unknown>;
+  raw_yaml: string;
+  service: {
+    unit: string;
+    enabled: boolean;
+    active: boolean;
+    enabled_state: string;
+    active_state: string;
+  };
+}
+
+export interface PowerConfigPayload {
+  idle_timeout_s?: number;
+  poll_interval_s?: number;
+  max_load_per_core?: number;
+  max_gpu_busy_percent?: number;
+  max_vram_used_ratio?: number;
+  ignore_vram_residency?: boolean;
+  watched_tcp_ports?: number[];
+  require_wol_armed?: boolean;
+  stop_services_before_sleep?: string[];
+  dry_run?: boolean;
+}
+
 export class SmoothLLMApiClient {
   constructor(private readonly getToken: () => string) {}
 
@@ -82,6 +139,53 @@ export class SmoothLLMApiClient {
       ...(interfaceName ? { interface: interfaceName } : {}),
       dry_run: dryRun
     });
+  }
+
+  updatePowerConfig(payload: PowerConfigPayload): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power/config", "POST", payload);
+  }
+
+  setSleepDaemon(enabled: boolean, dryRun = false): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power/sleep-daemon", "POST", { enabled, dry_run: dryRun });
+  }
+
+  network(): Promise<NetworkStatusResponse> {
+    return this.request("/api/v1/network");
+  }
+
+  configureNetwork(payload: {
+    interface: string;
+    mode: "static" | "dhcp";
+    address?: string;
+    gateway?: string;
+    dns?: string | string[];
+    metric?: number;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/network/configure", "POST", payload);
+  }
+
+  radiance(): Promise<RadianceStatusResponse> {
+    return this.request("/api/v1/radiance");
+  }
+
+  configureRadiance(payload: {
+    kv_cache_dtype?: string;
+    max_num_seqs?: number;
+    max_model_len?: number;
+    tp?: number;
+    raw_yaml?: string;
+    restart?: boolean;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/radiance/configure", "POST", payload);
+  }
+
+  controlRadianceService(
+    action: "start" | "stop" | "restart" | "enable" | "disable",
+    dryRun = false
+  ): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/radiance/service", "POST", { action, dry_run: dryRun });
   }
 
   tuples(): Promise<{ tuples: TupleSummary[] }> {

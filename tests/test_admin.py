@@ -105,7 +105,18 @@ class TestAdminAPI(unittest.TestCase):
                 status, pwr = self._request(f"{base}/api/v1/power", token="secret-token")
                 self.assertEqual(status, 200)
                 self.assertIn("wol_ready", pwr)
+                self.assertIn("config", pwr)
+                self.assertIn("sleep_daemon", pwr)
                 self.assertIn("sleep_eligibility", pwr)
+
+                status, net = self._request(f"{base}/api/v1/network", token="secret-token")
+                self.assertEqual(status, 200)
+                self.assertIn("interfaces", net)
+
+                status, rad = self._request(f"{base}/api/v1/radiance", token="secret-token")
+                self.assertEqual(status, 200)
+                self.assertIn("service", rad)
+                self.assertIn("config", rad)
 
                 status, tuples = self._request(f"{base}/api/v1/tuples", token="secret-token")
                 self.assertEqual(status, 200)
@@ -171,7 +182,14 @@ class TestAdminAPI(unittest.TestCase):
                     "/api/v1/manifest",
                     "/api/v1/topology",
                     "/api/v1/apt",
+                    "/api/v1/network",
+                    "/api/v1/network/configure",
+                    "/api/v1/radiance",
+                    "/api/v1/radiance/configure",
+                    "/api/v1/radiance/service",
                     "/api/v1/power",
+                    "/api/v1/power/config",
+                    "/api/v1/power/sleep-daemon",
                     "/api/v1/power/enable-wol",
                     "/api/v1/tuples",
                     "/api/v1/tuples/recommend",
@@ -185,23 +203,23 @@ class TestAdminAPI(unittest.TestCase):
                     self.assertIn(expected_path, openapi["paths"])
 
                 # Mutations blocked when allow_mutations=False
-                status, err = self._request(
-                    f"{base}/api/v1/profiles/select",
-                    method="POST",
-                    token="secret-token",
-                    body={"profile": "smoothllm-general", "dry_run": True},
-                )
-                self.assertEqual(status, 403)
-                self.assertIn("mutation disabled", err["error"])
-
-                status, err = self._request(
-                    f"{base}/api/v1/power/enable-wol",
-                    method="POST",
-                    token="secret-token",
-                    body={"dry_run": True},
-                )
-                self.assertEqual(status, 403)
-                self.assertIn("mutation disabled", err["error"])
+                for mut_path, mut_body in (
+                    ("/api/v1/profiles/select", {"profile": "smoothllm-general", "dry_run": True}),
+                    ("/api/v1/power/enable-wol", {"dry_run": True}),
+                    ("/api/v1/power/config", {"idle_timeout_s": 600, "dry_run": True}),
+                    ("/api/v1/power/sleep-daemon", {"enabled": True, "dry_run": True}),
+                    ("/api/v1/network/configure", {"interface": "net1", "mode": "dhcp", "dry_run": True}),
+                    ("/api/v1/radiance/configure", {"kv_cache_dtype": "i8", "dry_run": True}),
+                    ("/api/v1/radiance/service", {"action": "restart", "dry_run": True}),
+                ):
+                    status, err = self._request(
+                        f"{base}{mut_path}",
+                        method="POST",
+                        token="secret-token",
+                        body=mut_body,
+                    )
+                    self.assertEqual(status, 403, msg=f"expected 403 for {mut_path}")
+                    self.assertIn("mutation disabled", err["error"])
             finally:
                 server.shutdown()
                 server.server_close()
@@ -243,6 +261,93 @@ class TestAdminAPI(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_network_radiance_and_power_mutations_when_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            netd = Path(tmp) / "networkd"
+            netd.mkdir(parents=True)
+            iface = root / "sys/class/net/net1"
+            (iface / "device").mkdir(parents=True)
+            (iface / "address").write_text("a8:a1:59:3f:08:41\n", encoding="utf-8")
+            (iface / "operstate").write_text("up\n", encoding="utf-8")
+
+            power_cfg_path = Path(tmp) / "power.json"
+            rad_cfg_path = Path(tmp) / "radiance.yaml"
+            rad_cfg_path.write_text("tp: 2\nkv-cache-dtype: i8\nmax-num-seqs: 8\n", encoding="utf-8")
+
+            cfg = AdminConfig(
+                host="127.0.0.1",
+                port=0,
+                tuples_dir=REPO_ROOT / "tuples",
+                profile_dirs=(REPO_ROOT / "packaging/tuned/profiles",),
+                allow_mutations=True,
+                power_config_path=power_cfg_path,
+                networkd_dir=netd,
+                radiance_config_path=rad_cfg_path,
+                radiance_binary_path=Path(tmp) / "no-radiance",
+                system_root=root,
+            )
+            server = create_server(cfg)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                status, res = self._request(
+                    f"{base}/api/v1/network/configure",
+                    method="POST",
+                    body={
+                        "interface": "net1",
+                        "mode": "static",
+                        "address": "192.168.1.252/23",
+                        "gateway": "192.168.1.1",
+                        "dns": ["192.168.1.1"],
+                        "metric": 100,
+                        "dry_run": True,
+                    },
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(res["dry_run"])
+                self.assertIn("Address=192.168.1.252/23", res["config_content"])
+
+                status, res = self._request(
+                    f"{base}/api/v1/radiance/configure",
+                    method="POST",
+                    body={"kv_cache_dtype": "bf16", "max_num_seqs": 4, "restart": False},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(res["config"]["kv-cache-dtype"], "bf16")
+                self.assertEqual(res["config"]["max-num-seqs"], 4)
+
+                status, res = self._request(
+                    f"{base}/api/v1/radiance/service",
+                    method="POST",
+                    body={"action": "restart", "dry_run": True},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(res["command"], ["systemctl", "restart", "radiance.service"])
+
+                status, res = self._request(
+                    f"{base}/api/v1/power/config",
+                    method="POST",
+                    body={"idle_timeout_s": 600, "stop_services_before_sleep": ["radiance.service"]},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(res["config"]["idle_timeout_s"], 600)
+                self.assertTrue(power_cfg_path.is_file())
+
+                status, res = self._request(
+                    f"{base}/api/v1/power/sleep-daemon",
+                    method="POST",
+                    body={"enabled": True, "dry_run": True},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(res["command"], ["systemctl", "enable", "--now", "smoothllm-sleepd.service"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
 
     def test_static_ui_serving_and_traversal_protection(self) -> None:
         cfg = AdminConfig(

@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from smoothllm.power import (
     IdleSleepTracker,
     PowerConfig,
     count_active_tcp_connections,
     evaluate_sleep_eligibility,
+    execute_suspend_with_hooks,
+    inspect_sleep_daemon,
     parse_ethtool_wol,
     parse_proc_net_tcp_established,
     probe_gpu_busy_percent,
     probe_nvidia_suspend_ready,
+    save_power_config,
+    set_sleep_daemon,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestPowerManagement(unittest.TestCase):
@@ -122,6 +130,81 @@ class TestPowerManagement(unittest.TestCase):
                 "PreserveVideoMemoryAllocations: 0\n", encoding="utf-8"
             )
             self.assertFalse(probe_nvidia_suspend_ready(root=root))
+
+    def test_power_config_roundtrip_and_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "power.json"
+            cfg = PowerConfig(
+                idle_timeout_s=600,
+                poll_interval_s=15,
+                stop_services_before_sleep=["radiance.service"],
+            )
+            dry = save_power_config(cfg, path=cfg_path, dry_run=True)
+            self.assertTrue(dry["dry_run"])
+            self.assertFalse(cfg_path.exists())
+
+            saved = save_power_config(cfg, path=cfg_path, dry_run=False)
+            self.assertFalse(saved["dry_run"])
+            self.assertTrue(cfg_path.is_file())
+
+            loaded = PowerConfig.from_file(cfg_path)
+            self.assertEqual(loaded.idle_timeout_s, 600)
+            self.assertEqual(loaded.stop_services_before_sleep, ["radiance.service"])
+            self.assertEqual(loaded.to_dict()["stop_services_before_sleep"], ["radiance.service"])
+
+            with self.assertRaises(ValueError):
+                PowerConfig.from_dict({"stop_services_before_sleep": ["bad;service"]})
+
+    def test_execute_suspend_with_hooks_stops_active_and_always_restarts(self) -> None:
+        cfg = PowerConfig(
+            sleep_command=["systemctl", "suspend"],
+            stop_services_before_sleep=["radiance.service", "inactive.service"],
+        )
+        calls: list[list[str]] = []
+
+        def fake_run_cmd(args: list[str], timeout: float = 5.0) -> tuple[int, str, str]:
+            calls.append(args)
+            if args[:2] == ["systemctl", "is-active"]:
+                return (0, "active", "") if args[2] == "radiance.service" else (3, "inactive", "")
+            return (0, "", "")
+
+        with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
+            "smoothllm.power.subprocess.run", return_value=mock.Mock(returncode=0)
+        ) as suspend_mock:
+            res = execute_suspend_with_hooks(cfg, dry_run=False)
+
+        self.assertEqual(res["stopped_services"], ["radiance.service"])
+        self.assertEqual(res["restarted_services"], ["radiance.service"])
+        self.assertEqual(res["sleep_returncode"], 0)
+        suspend_mock.assert_called_once_with(["systemctl", "suspend"], check=False)
+        self.assertIn(["systemctl", "stop", "radiance.service"], calls)
+        self.assertIn(["systemctl", "start", "radiance.service"], calls)
+
+        # Even if suspend raises, finally block must restart stopped services
+        calls.clear()
+        with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
+            "smoothllm.power.subprocess.run", side_effect=OSError("suspend error")
+        ):
+            with self.assertRaises(OSError):
+                execute_suspend_with_hooks(cfg, dry_run=False)
+        self.assertIn(["systemctl", "start", "radiance.service"], calls)
+
+    def test_sleep_daemon_inspect_and_toggle_dry_run(self) -> None:
+        with mock.patch("smoothllm.power._run_cmd", return_value=(0, "enabled", "")):
+            st = inspect_sleep_daemon()
+        self.assertTrue(st["enabled"])
+        self.assertEqual(st["unit"], "smoothllm-sleepd.service")
+
+        dry_on = set_sleep_daemon(True, dry_run=True)
+        self.assertEqual(dry_on["command"], ["systemctl", "enable", "--now", "smoothllm-sleepd.service"])
+        dry_off = set_sleep_daemon(False, dry_run=True)
+        self.assertEqual(dry_off["command"], ["systemctl", "disable", "--now", "smoothllm-sleepd.service"])
+
+    def test_packaged_power_json_and_wol_udev_rule(self) -> None:
+        power_json = json.loads((REPO_ROOT / "packaging/power/power.json").read_text(encoding="utf-8"))
+        self.assertIn("radiance.service", power_json["stop_services_before_sleep"])
+        udev = (REPO_ROOT / "packaging/udev/71-smoothllm-wol.rules").read_text(encoding="utf-8")
+        self.assertIn('KERNEL=="en*|eth*|net*"', udev)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +16,8 @@ from typing import Any
 from smoothllm.system import collect_system_report
 
 DEFAULT_POWER_CONFIG_PATH = Path("/etc/smoothllm/power.json")
+SLEEP_DAEMON_UNIT = "smoothllm-sleepd.service"
+_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9@._-]+$")
 
 
 def _read_text(path: Path) -> str | None:
@@ -234,23 +238,213 @@ class PowerConfig:
     watched_tcp_ports: list[int] = field(default_factory=lambda: [22, 8000, 8080, 11434])
     require_wol_armed: bool = True
     sleep_command: list[str] = field(default_factory=lambda: ["systemctl", "suspend"])
+    stop_services_before_sleep: list[str] = field(default_factory=lambda: ["radiance.service"])
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "idle_timeout_s": self.idle_timeout_s,
+            "poll_interval_s": self.poll_interval_s,
+            "max_load_per_core": self.max_load_per_core,
+            "max_gpu_busy_percent": self.max_gpu_busy_percent,
+            "max_vram_used_ratio": self.max_vram_used_ratio,
+            "ignore_vram_residency": self.ignore_vram_residency,
+            "watched_tcp_ports": list(self.watched_tcp_ports),
+            "require_wol_armed": self.require_wol_armed,
+            "sleep_command": list(self.sleep_command),
+            "stop_services_before_sleep": list(self.stop_services_before_sleep),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], base: "PowerConfig | None" = None) -> "PowerConfig":
+        ref = base or cls()
+        raw_services = data.get("stop_services_before_sleep", ref.stop_services_before_sleep)
+        if not isinstance(raw_services, list) or not all(isinstance(s, str) for s in raw_services):
+            raise ValueError("stop_services_before_sleep must be a list of service names")
+        raw_ports = data.get("watched_tcp_ports", ref.watched_tcp_ports)
+        if not isinstance(raw_ports, list):
+            raise ValueError("watched_tcp_ports must be a list of integers")
+        raw_sleep_cmd = data.get("sleep_command", ref.sleep_command)
+        if not isinstance(raw_sleep_cmd, list) or not raw_sleep_cmd or not all(
+            isinstance(c, str) and c for c in raw_sleep_cmd
+        ):
+            raise ValueError("sleep_command must be a non-empty list of strings")
+
+        cfg = cls(
+            idle_timeout_s=int(data.get("idle_timeout_s", ref.idle_timeout_s)),
+            poll_interval_s=int(data.get("poll_interval_s", ref.poll_interval_s)),
+            max_load_per_core=float(data.get("max_load_per_core", ref.max_load_per_core)),
+            max_gpu_busy_percent=int(data.get("max_gpu_busy_percent", ref.max_gpu_busy_percent)),
+            max_vram_used_ratio=float(data.get("max_vram_used_ratio", ref.max_vram_used_ratio)),
+            ignore_vram_residency=bool(data.get("ignore_vram_residency", ref.ignore_vram_residency)),
+            watched_tcp_ports=[int(p) for p in raw_ports],
+            require_wol_armed=bool(data.get("require_wol_armed", ref.require_wol_armed)),
+            sleep_command=list(raw_sleep_cmd),
+            stop_services_before_sleep=[s.strip() for s in raw_services if s.strip()],
+        )
+        validate_power_config(cfg)
+        return cfg
 
     @classmethod
     def from_file(cls, path: Path) -> "PowerConfig":
         if not path.is_file():
             return cls()
         data = json.loads(path.read_text(encoding="utf-8"))
-        return cls(
-            idle_timeout_s=int(data.get("idle_timeout_s", cls.idle_timeout_s)),
-            poll_interval_s=int(data.get("poll_interval_s", cls.poll_interval_s)),
-            max_load_per_core=float(data.get("max_load_per_core", cls.max_load_per_core)),
-            max_gpu_busy_percent=int(data.get("max_gpu_busy_percent", cls.max_gpu_busy_percent)),
-            max_vram_used_ratio=float(data.get("max_vram_used_ratio", cls.max_vram_used_ratio)),
-            ignore_vram_residency=bool(data.get("ignore_vram_residency", cls.ignore_vram_residency)),
-            watched_tcp_ports=[int(p) for p in data.get("watched_tcp_ports", [22, 8000, 8080, 11434])],
-            require_wol_armed=bool(data.get("require_wol_armed", cls.require_wol_armed)),
-            sleep_command=list(data.get("sleep_command", ["systemctl", "suspend"])),
-        )
+        return cls.from_dict(data)
+
+
+def validate_power_config(config: PowerConfig) -> None:
+    """Validate PowerConfig bounds and service names."""
+    if config.idle_timeout_s < 1:
+        raise ValueError("idle_timeout_s must be >= 1")
+    if config.poll_interval_s < 1:
+        raise ValueError("poll_interval_s must be >= 1")
+    if config.max_load_per_core < 0.0:
+        raise ValueError("max_load_per_core must be >= 0.0")
+    if not (0 <= config.max_gpu_busy_percent <= 100):
+        raise ValueError("max_gpu_busy_percent must be between 0 and 100")
+    if not (0.0 <= config.max_vram_used_ratio <= 1.0):
+        raise ValueError("max_vram_used_ratio must be between 0.0 and 1.0")
+    for port in config.watched_tcp_ports:
+        if not (1 <= port <= 65535):
+            raise ValueError(f"invalid TCP port: {port}")
+    for svc in config.stop_services_before_sleep:
+        if not _SERVICE_NAME_RE.match(svc):
+            raise ValueError(f"invalid systemd service name: {svc!r}")
+    if not config.sleep_command or not all(isinstance(c, str) and c for c in config.sleep_command):
+        raise ValueError("sleep_command must be a non-empty list of strings")
+
+
+def save_power_config(
+    config: PowerConfig,
+    path: Path = DEFAULT_POWER_CONFIG_PATH,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate and atomically persist PowerConfig to disk."""
+    validate_power_config(config)
+    payload = config.to_dict()
+    if dry_run:
+        return {
+            "dry_run": True,
+            "path": str(path),
+            "config": payload,
+        }
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rendered = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".power-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    return {
+        "dry_run": False,
+        "path": str(path),
+        "config": payload,
+    }
+
+
+def inspect_sleep_daemon(unit: str = SLEEP_DAEMON_UNIT) -> dict[str, Any]:
+    """Inspect enabled and active state of smoothllm-sleepd.service."""
+    rc_en, out_en, err_en = _run_cmd(["systemctl", "is-enabled", unit])
+    rc_ac, out_ac, err_ac = _run_cmd(["systemctl", "is-active", unit])
+    enabled_state = out_en or err_en or ("unknown" if rc_en != 0 else "enabled")
+    active_state = out_ac or err_ac or ("unknown" if rc_ac != 0 else "active")
+    return {
+        "unit": unit,
+        "enabled": rc_en == 0 and enabled_state == "enabled",
+        "active": rc_ac == 0 and active_state == "active",
+        "enabled_state": enabled_state,
+        "active_state": active_state,
+    }
+
+
+def set_sleep_daemon(
+    enabled: bool,
+    dry_run: bool = False,
+    unit: str = SLEEP_DAEMON_UNIT,
+) -> dict[str, Any]:
+    """Enable or disable smoothllm-sleepd.service via systemctl."""
+    cmd = ["systemctl", "enable", "--now", unit] if enabled else ["systemctl", "disable", "--now", unit]
+    if dry_run:
+        return {
+            "unit": unit,
+            "enabled": enabled,
+            "dry_run": True,
+            "command": cmd,
+        }
+
+    rc, out, err = _run_cmd(cmd, timeout=30.0)
+    if rc != 0:
+        raise RuntimeError(f"Failed to {'enable' if enabled else 'disable'} {unit}: {err or out}")
+    return {
+        "unit": unit,
+        "enabled": enabled,
+        "dry_run": False,
+        "command": cmd,
+        "status": inspect_sleep_daemon(unit=unit),
+    }
+
+
+def execute_suspend_with_hooks(
+    config: PowerConfig,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Stop active GPU/inference services before suspend and restart them on wake."""
+    active_services: list[str] = []
+    for svc in config.stop_services_before_sleep:
+        rc, out, _ = _run_cmd(["systemctl", "is-active", svc], timeout=10.0)
+        if rc == 0 and out.strip() == "active":
+            active_services.append(svc)
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "active_services_to_stop": active_services,
+            "sleep_command": list(config.sleep_command),
+            "stopped_services": [],
+            "restarted_services": [],
+            "restart_errors": {},
+        }
+
+    stopped_services: list[str] = []
+    restarted_services: list[str] = []
+    restart_errors: dict[str, str] = {}
+    sleep_rc: int | None = None
+
+    try:
+        for svc in active_services:
+            rc, out, err = _run_cmd(["systemctl", "stop", svc], timeout=60.0)
+            if rc != 0:
+                raise RuntimeError(f"Failed to stop {svc} before suspend: {err or out}")
+            stopped_services.append(svc)
+
+        proc = subprocess.run(config.sleep_command, check=False)
+        sleep_rc = proc.returncode
+    finally:
+        for svc in reversed(stopped_services):
+            rc, out, err = _run_cmd(["systemctl", "start", svc], timeout=60.0)
+            if rc == 0:
+                restarted_services.append(svc)
+            else:
+                restart_errors[svc] = err or out or f"exit code {rc}"
+
+    return {
+        "dry_run": False,
+        "stopped_services": stopped_services,
+        "sleep_returncode": sleep_rc,
+        "restarted_services": restarted_services,
+        "restart_errors": restart_errors,
+    }
 
 
 def evaluate_sleep_eligibility(
