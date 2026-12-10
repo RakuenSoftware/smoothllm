@@ -17,6 +17,7 @@ RADIANCE_SERVICE_UNIT = "radiance.service"
 VALID_KV_CACHE_DTYPES = ("f16", "bf16", "i8", "fp8", "q8_0", "f32")
 VALID_SERVICE_ACTIONS = ("start", "stop", "restart", "enable", "disable")
 _TOP_LEVEL_KV_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
+_INDENTED_KV_RE = re.compile(r"^(\s*)([A-Za-z0-9_-]+)\s*:\s*(.*)$")
 
 
 def _run_cmd(args: list[str], timeout: float = 30.0) -> tuple[int, str, str]:
@@ -84,30 +85,118 @@ def _format_yaml_scalar(value: Any) -> str:
 
 
 def parse_radiance_yaml(content: str) -> dict[str, Any]:
-    """Parse top-level key/value pairs from a Radiance YAML configuration file."""
+    """Parse key/value pairs from flat or nested (`server:` / `models:`) Radiance YAML."""
     parsed: dict[str, Any] = {}
+    section: str | None = None
+    active_model: str | None = None
+    model_indent: int | None = None
+
     for raw_line in content.splitlines():
-        if not raw_line or raw_line[0].isspace():
-            continue
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        match = _TOP_LEVEL_KV_RE.match(raw_line)
+        match = _INDENTED_KV_RE.match(raw_line)
         if not match:
             continue
-        key, raw_val = match.group(1), match.group(2)
-        parsed[key] = _parse_yaml_scalar(raw_val)
+        indent_str, key, raw_val = match.group(1), match.group(2), match.group(3)
+        indent = len(indent_str)
+        val_clean = _strip_inline_comment(raw_val)
+
+        if indent == 0:
+            active_model = None
+            model_indent = None
+            if not val_clean:
+                section = key
+            else:
+                section = None
+                parsed[key] = _parse_yaml_scalar(raw_val)
+            continue
+
+        if section == "server" and val_clean:
+            parsed.setdefault(key, _parse_yaml_scalar(raw_val))
+        elif section == "models":
+            if active_model is None and not val_clean:
+                active_model = key
+                model_indent = indent
+                parsed["model_name"] = key
+            elif active_model is not None and model_indent is not None:
+                if indent <= model_indent:
+                    # Reached a sibling model entry; keep parsing the first model only
+                    active_model = None
+                    model_indent = None
+                    continue
+                if val_clean:
+                    parsed[key] = _parse_yaml_scalar(raw_val)
+
     return parsed
 
 
 def update_radiance_yaml(content: str, updates: dict[str, Any]) -> str:
-    """Update top-level YAML keys in place while preserving comments and formatting."""
+    """Update Radiance YAML keys in place (supports flat YAML and nested `models.<name>`)."""
     if not updates:
         return content
 
+    lines = content.splitlines()
+    # Locate the first nested model block under `models:` if present
+    in_models = False
+    model_header_idx: int | None = None
+    model_header_indent: int | None = None
+    model_block_end: int | None = None
+    child_indent_str = "    "
+
+    for idx, raw_line in enumerate(lines):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _INDENTED_KV_RE.match(raw_line)
+        if not match:
+            continue
+        indent_str, key, raw_val = match.group(1), match.group(2), match.group(3)
+        indent = len(indent_str)
+        val_clean = _strip_inline_comment(raw_val)
+
+        if indent == 0:
+            if model_header_idx is not None:
+                model_block_end = idx
+                break
+            in_models = (key == "models" and not val_clean)
+            continue
+
+        if in_models:
+            if model_header_idx is None and not val_clean:
+                model_header_idx = idx
+                model_header_indent = indent
+                child_indent_str = indent_str + "  "
+            elif model_header_idx is not None and model_header_indent is not None:
+                if indent <= model_header_indent:
+                    model_block_end = idx
+                    break
+                child_indent_str = indent_str
+
     remaining = dict(updates)
     out_lines: list[str] = []
-    for raw_line in content.splitlines():
+
+    if model_header_idx is not None:
+        end_idx = model_block_end if model_block_end is not None else len(lines)
+        for idx, raw_line in enumerate(lines):
+            if idx == end_idx and remaining:
+                for key, val in remaining.items():
+                    out_lines.append(f"{child_indent_str}{key}: {_format_yaml_scalar(val)}")
+                remaining.clear()
+            if model_header_idx < idx < end_idx:
+                match = _INDENTED_KV_RE.match(raw_line)
+                if match and match.group(2) in remaining and len(match.group(1)) > (model_header_indent or 0):
+                    key = match.group(2)
+                    val = remaining.pop(key)
+                    out_lines.append(f"{match.group(1)}{key}: {_format_yaml_scalar(val)}")
+                    continue
+            out_lines.append(raw_line)
+        if remaining:
+            for key, val in remaining.items():
+                out_lines.append(f"{child_indent_str}{key}: {_format_yaml_scalar(val)}")
+        return "\n".join(out_lines) + "\n"
+
+    for raw_line in lines:
         if raw_line and not raw_line[0].isspace():
             match = _TOP_LEVEL_KV_RE.match(raw_line)
             if match and match.group(1) in remaining:

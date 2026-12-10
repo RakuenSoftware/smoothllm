@@ -121,6 +121,42 @@ class TestRadiance(unittest.TestCase):
             self.assertEqual(parse_radiance_yaml(cfg_path.read_text(encoding="utf-8"))["max-model-len"], 65536)
             self.assertGreaterEqual(run_mock.call_count, 1)
 
+    def test_parse_and_update_nested_models_radiance_yaml(self) -> None:
+        nested = (
+            "server:\n"
+            "  host: 127.0.0.1\n"
+            "  port: 8000\n"
+            "\n"
+            "models:\n"
+            "  qwen4-iq6r:\n"
+            "    model: /opt/bench/models/radiance/qwen4.rad\n"
+            "    tp: 2\n"
+            "    kv-cache-dtype: i8\n"
+            "    max-model-len: 131072\n"
+            "    max-num-seqs: 8\n"
+        )
+        parsed = parse_radiance_yaml(nested)
+        self.assertEqual(parsed["host"], "127.0.0.1")
+        self.assertEqual(parsed["port"], 8000)
+        self.assertEqual(parsed["model_name"], "qwen4-iq6r")
+        self.assertEqual(parsed["tp"], 2)
+        self.assertEqual(parsed["kv-cache-dtype"], "i8")
+        self.assertEqual(parsed["max-model-len"], 131072)
+        self.assertEqual(parsed["max-num-seqs"], 8)
+
+        updated = update_radiance_yaml(
+            nested,
+            {"kv-cache-dtype": "bf16", "max-num-seqs": 4, "prefix-cache-mib": 4096},
+        )
+        self.assertIn("    kv-cache-dtype: bf16", updated)
+        self.assertIn("    max-num-seqs: 4", updated)
+        self.assertIn("    prefix-cache-mib: 4096", updated)
+        reparsed = parse_radiance_yaml(updated)
+        self.assertEqual(reparsed["kv-cache-dtype"], "bf16")
+        self.assertEqual(reparsed["max-num-seqs"], 4)
+        self.assertEqual(reparsed["prefix-cache-mib"], 4096)
+        self.assertEqual(reparsed["tp"], 2)
+
     def test_control_radiance_service(self) -> None:
         with self.assertRaises(ValueError):
             control_radiance_service("reboot")
