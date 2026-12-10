@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Reversible AMD GPU DPM performance hook for the smoothllm-performance TuneD profile.
-# Measured on 2x AMD RX 7900 XTX (gfx1100, SmoothKernel 7.2.15-87): DPM=auto
-# throttled MEM_0 to 456 MHz / FCLK_0 to 601 MHz during LLM decode; DPM=high +
-# COMPUTE profile raised layer-split Qwen4-35B-A3B Q8_0 tg128 by +53%
-# (46.87 -> 71.83 tok/s). No overclocking; cleanly restores 'auto' on stop.
+# Selects the COMPUTE power profile (5) while keeping power_dpm_force_performance_level
+# at 'auto' so dynamic SCLK boost is preserved for persistent TP=2 serving (Radiance
+# qwen4-iq6r 8x128k: +8.4% throughput / 680.4 tok/s at c=8 vs. DPM=high which caps
+# SCLK boost). Cleanly restores default profile and 'auto' on stop.
 set -euo pipefail
 
 apply_amd_dpm() {
@@ -15,12 +15,12 @@ apply_amd_dpm() {
         dpm_file="$card/device/power_dpm_force_performance_level"
         profile_file="$card/device/pp_power_profile_mode"
         [ -w "$dpm_file" ] || continue
-        if [ "$mode" = "high" ]; then
+        if [ "$mode" = "compute" ]; then
             if [ -w "$profile_file" ] && grep -qE '^[[:space:]]*5[[:space:]]+COMPUTE' "$profile_file" 2>/dev/null; then
                 echo manual > "$dpm_file" 2>/dev/null || true
                 echo 5 > "$profile_file" 2>/dev/null || true
             fi
-            echo high > "$dpm_file" 2>/dev/null || true
+            echo auto > "$dpm_file" 2>/dev/null || true
         else
             echo auto > "$dpm_file" 2>/dev/null || true
         fi
@@ -29,7 +29,7 @@ apply_amd_dpm() {
 
 case "${1:-}" in
     start)
-        apply_amd_dpm high
+        apply_amd_dpm compute
         ;;
     stop)
         apply_amd_dpm auto

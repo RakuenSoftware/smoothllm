@@ -143,6 +143,18 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
 9. **SmoothKernel `7.2.15` `VARIANT=native-thinlto` (Clang 19 + ThinLTO + `CONFIG_X86_NATIVE_CPU=y`, with `iommu=pt`):**
    - **Radiance `i8@8` `c=8`:** `317.23` → **`323.96 chunks/s` (`+2.1%` over `7.2.15-93`, `+9.1%` over pre-`iommu=pt` baseline)**, `5.816` → **`5.976 req/s` (`+2.8%`)**, TTFT `p50` `73.74` → **`70.77 ms` (`-4.0%`)**, ITL `p99` `43.76` → **`43.43 ms`**.
    - **Radiance `c=1`/`c=4` & `llama-bench` HIP:** `c=1` `78.75 chunks/s`, `c=4` `218.12 chunks/s`, `llama-bench` HIP `tg128` **`75.22 ± 0.70 t/s`** (`+0.27%`, within noise), P2P `14.22 GB/s` / H2D `14.01 GB/s`.
+10. **Combined Optimal Stack & True `tokens/sec` (`qwen4-iq6r`, `8 × 128k` slots, `tp=2`, `i8` KV, `native-thinlto` + `iommu=pt` + `DPM=auto`/`COMPUTE`):**
+    - **`amdgpu` `gfx1100` `DPM=high` vs. `DPM=auto` + `COMPUTE` Finding:** While `DPM=high` helps layer-split `llama.cpp` (`+10.57%`) by preventing MCLK drops on an idle peer GPU, on lockstep `tp=2` Radiance both GPUs stay continuously active (MCLK naturally pinned at `1249 MHz`) and `DPM=high` **caps dynamic SCLK boost by `-8.4%`** (`296.2` vs. **`323.4 chunks/s`** at `c=8`). Updated `packaging/tuned/profiles/smoothllm-performance/script.sh` to select `5 COMPUTE` and leave DPM at `auto`.
+    - **Controlled `smoothllm-bench compare-serve` (Old Baseline `7.2.15-93` + `iommu=Translated` + `DPM=high` → New Optimal `native-thinlto` + `iommu=pt` + `DPM=auto`/`COMPUTE`, `max_tokens=128`):**
+      - `c=1`: `72.62` → **`78.92 chunks/s` (`+8.66%`)**, TTFT `p50` `29.60` → **`27.27 ms` (`-7.89%`)**, ITL `p50` `13.11` → **`12.05 ms` (`-8.09%`)**.
+      - `c=4`: `200.24` → **`220.88 chunks/s` (`+10.31%`)**, TTFT `p99` `82.72` → **`69.87 ms` (`-15.54%`)**, ITL `p99` `37.21` → **`33.88 ms` (`-8.95%`)**.
+      - `c=8`: `297.06` → **`323.40 chunks/s` (`+8.87%`, `+10.05%` req/s)**, TTFT `p50` `76.92` → **`67.56 ms` (`-12.17%`)**, ITL `p99` `47.13` → **`42.81 ms` (`-9.15%`)**.
+      - `c=8` long-context (~2k prompt, `8/8`): **`288.41 chunks/s`** (`5.962 req/s`), TTFT `p50=197.85 ms`, ITL `p50=23.23 ms` (`p99=28.15 ms`).
+    - **True Steady-State `completion_tokens/sec` (`usage.completion_tokens / s`, `max_tokens=512`, unique prompts, MTP `num-speculative-tokens: 6`):**
+      - `c=1`: **`190.9 tok/s`** aggregate (**`193.2 tok/s`** per slot, `31.2 ms` TTFT, `2.34 tok/chunk`).
+      - `c=2`: **`309.6 tok/s`** aggregate (**`163.2 tok/s`** per slot, `48.8 ms` TTFT, `2.50 tok/chunk`).
+      - `c=4`: **`483.5 tok/s`** aggregate (**`131.5 tok/s`** per slot, `79.4 ms` TTFT, `2.34 tok/chunk`).
+      - `c=8` (all 8×128k slots): **`680.4 tok/s`** aggregate (**`94.9 tok/s`** per slot, `4,096` tokens in `6.02 s`, `95.8 ms` TTFT, `2.44 tok/chunk`).
 
 ---
 
