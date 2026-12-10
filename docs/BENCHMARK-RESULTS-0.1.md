@@ -189,3 +189,15 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
 |---|---|---:|---:|---|
 | Generic `x86-64-v1` | static baseline | `44.91 ± 1.45 t/s` | `27.90 ± 5.01 t/s` | baseline |
 | Portable `GGML_BACKEND_DL` | `libggml-cpu-alderlake.so` (auto) | **`243.52 ± 4.22 t/s`** | **`63.20 ± 0.36 t/s`** | **`+442.2%` (`5.42×`) `pp512` / `+126.5%` (`2.27×`) `tg128`** |
+
+---
+
+## 11. Experimental Linux `7.4-rc6` Bare-Metal Qualification (2026-12-10)
+
+> **Experimental only:** Built via SmoothKernel `VARIANT=` isolation (`linux-image-7.4.0-rc6-94-smoothkernel-exp-*`, no metapackages, production `7.2.15` untouched so SmoothRouter/SmoothNAS never ingest `7.4-rc6`). Full patch audit and migration table in [LINUX-7.4-INTEGRATION.md](LINUX-7.4-INTEGRATION.md#72--74-patch-audit--experimental-isolation-2026-12-10).
+
+- **Build A (`VARIANT=rc6-upstream`, GCC, `KERNEL_BORE=0`, unpatched, `iommu=pt`, `DPM=auto`):**
+  - Radiance `8×128k` (`qwen4-iq6r`, `max_tokens=512`): `c=1` `193.6 tok/s`, `c=4` **`495.6 tok/s`**, `c=8` `664.6 tok/s` (`95.6 tok/s`/slot); P2P `14.22 GB/s` / H2D `14.01 GB/s`; `llama-bench` HIP `75.08 t/s` (`tg128`), Vulkan `56.29 t/s` (`tg128`).
+- **Full 7.2→7.4 Stack (`VARIANT=rc6-bore-thinlto`, Clang 19 + ThinLTO + `X86_NATIVE_CPU` + BORE `sched_bore=1` + all 9 SmoothKernel patches, `iommu=pt`, `DPM=auto`):**
+  - **Radiance `8×128k` (`max_tokens=512`, new all-time records):** `c=1` **`194.1 tok/s`** (ITL `p50=11.98 ms`, `p99=13.30 ms`), `c=2` **`312.6 tok/s`**, `c=4` `486.6 tok/s` (TTFT `50.11 ms`), **`c=8` `686.7 tok/s` aggregate / `98.5 tok/s` per slot** (4,096 tokens in `5.96 s`, TTFT **`66.09 ms`**).
+  - **`llama-bench` (`Q6_K`, `DPM=auto`):** HIP `pp512` **`2568.15 ± 57.40 t/s`**, `tg128` `68.87 ± 0.18 t/s` (`+2.45%` over `7.2.15` `DPM=auto` `67.22`); Vulkan/RADV `pp512` **`2648.97 ± 23.43 t/s`** (`+1.7%` vs BORE=0), `tg128` `56.59 ± 0.06 t/s`.

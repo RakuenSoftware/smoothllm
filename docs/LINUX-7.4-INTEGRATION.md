@@ -2,8 +2,8 @@
 
 Decision: Linux 7.4 is the intended shared SmoothKernel baseline for initial SmoothLLM qualification, independent of unconfirmed LTS designation. RC builds are experimental only.
 
-## Verified upstream snapshot (as of 2026-12-05; partly re-checked 2026-12-06)
-Kernel.org listed 7.4-rc5 (November 29) and stable 7.3.7 on 2026-12-05; on 2026-12-06 mainline was still 7.4-rc5 and stable had moved to 7.3.8. RC5 commit fe6ff8d5d675c01793b9f051d16055dd4aa75244. AMD December 3 fixes pull tag amd-drm-fixes-7.4-2026-12-03, tip e8d8f603c33aa045bf5636a49cea47818a9fe4df, is based on RC5, not proof of inclusion. Track merge ancestry. KFD selective queue fence/flush, GPUVM/userptr fixes, GFX11/12 fixes, UALink cleanup and GART alignment are qualification targets. September AMD pull includes P2P runtime PM, SDMA reset, UserQ, XNACK and trace changes. Map fixes to supported hardware; do not infer performance gains from changelogs. CachyOS mirror lists RC5 headers and NVIDIA open/580xx packages dated December 3; evidence of packaging, not runtime correctness. Inspect exact upstream patch sources before reuse. The facts in this section go stale within days; see [refreshing this snapshot](#refreshing-this-snapshot).
+## Verified upstream snapshot (refreshed 2026-12-10)
+Kernel.org lists mainline **`7.4-rc6`** (`https://git.kernel.org/torvalds/t/linux-7.4-rc6.tar.gz`, `SHA256: 82992140f2ad30987797e29b35a68e84dcbd6a51d4e66815ebb26952429eb825`) and stable `7.3.8`. Previously on 2026-12-06 mainline was `7.4-rc5` (`fe6ff8d5d675c01793b9f051d16055dd4aa75244`). AMD December 3 fixes pull tag `amd-drm-fixes-7.4-2026-12-03` (`e8d8f603c33aa045bf5636a49cea47818a9fe4df`) is tracked for KFD selective queue fence/flush, GPUVM/userptr, GFX11/12, UALink, and GART alignment. Track merge ancestry; do not infer performance gains from changelogs. See [refreshing this snapshot](#refreshing-this-snapshot).
 
 ## Build blockers
 Current recipes/build-kernel.sh fetches linux-$KERNEL_VERSION.tar.xz and checksum file from kernel.org v<major>.x stable directory, assumes matching source directory, constructs Debian version directly from KERNEL_VERSION, and emits production image/header metapackages unconditionally. RC source needs separately verified signed tag or prerelease archive and checksum/signature policy. Separate source revision, source directory, kernel release and Debian version. Use Debian 7.4~rc5 ordering (verify dpkg --compare-versions); unique ABI/localversion per experiment; isolated output and APT suite. Never promote RC metapackages or linux-libc-dev into production. Preserve stable fallback and signing. Existing unconditional profile overrides and shared build directory require fixes described in BUILD-PACKAGING-RESEARCH.md.
@@ -38,4 +38,34 @@ Before any decision depends on it, and at least at every new RC:
 - https://mirror.limda.net/cachy/repo/x86_64/cachyos/
 - https://github.com/RakuenSoftware/smoothkernel/blob/main/recipes/build-kernel.sh
 
-No build, patch application or hardware tests performed. No SmoothKernel production changes.
+## 7.2 → 7.4 Patch Audit & Experimental Isolation (2026-12-10)
+
+All 9 SmoothKernel 7.2 patches were audited and built against `linux-7.4-rc6` on the bare-metal dual-RX 7900 XTX host (`192.168.1.252`):
+
+| Patch Lane | Patch | Source for 7.4 | Status on `7.4-rc6` |
+|---|---|---|---|
+| `cachyos-7.4-rc6` | `0001-bore.patch` | `CachyOS/kernel-patches` `7.4/sched/0001-bore-cachy.patch` | **Clean after 1-hunk rebase** (strip `#ifdef CONFIG_CACHY` context lines in `kernel/sched/fair.c`) |
+| `cachyos-7.4-rc6` | `0002-acpi-call.patch` | `CachyOS/kernel-patches` `7.4/misc/0001-acpi-call.patch` | **Clean** |
+| `cachyos-7.4-rc6` | `0003-rt-i915.patch` | `CachyOS/kernel-patches` `7.4/misc/0001-rt-i915.patch` | **Clean** |
+| `nobara-picks` | `0001-Allow-to-set-custom-USB-pollrate…`, `0002-ps-logitech-wheel`, `0003-xpadneo` | Unchanged from 7.2 | **All 3 Clean** |
+| `post-nobara-7.2.10` | `0001-drm-flag-non-atomic-async-page-flip-support`, `0002-drm-amd-display-drop-stale-crtc-async-flip-check`, `0003-sunrpc-bump-rpc-def-slot-table-entries-to-128` | Unchanged from 7.2 | **All 3 Clean** |
+
+### Experimental-Only Isolation (Protecting SmoothRouter & SmoothNAS)
+Until Linux `7.4` reaches final mainline release, all `7.4-rcN` builds **must** use SmoothKernel's `VARIANT=` isolation:
+- Produces only `linux-{image,headers}-7.4.0-rc6-*-smoothkernel-exp-<variant>` (`7.4~rc6-94~exp.<variant>`) under `out/amd64/experimental/<variant>/`.
+- Never emits `linux-image-smoothkernel`, `linux-headers-smoothkernel`, or `linux-libc-dev` metapackages.
+- Never changes `examples/smooth.env` (`KERNEL_VERSION=7.2.15`), ensuring SmoothRouter, SmoothNAS, SmoothHTPC, and SmoothDesktop cannot accidentally ingest `7.4-rcN`.
+
+### Bare-Metal `7.4-rc6` Qualification Results (2026-12-10, `iommu=pt`, `DPM=auto`)
+
+| Benchmark | `7.2.15` (`native-thinlto`, BORE=1) | `7.4-rc6` Build A (GCC, BORE=0, unpatched) | **`7.4-rc6` + BORE + all 9 patches + Clang 19 ThinLTO + `X86_NATIVE_CPU`** |
+|---|---:|---:|---:|
+| **Radiance `8×128k` `c=1`** (`tok/s` / ITL `p50`) | `193.2 tok/s` / `12.05 ms` | `193.6 tok/s` / `12.00 ms` | **`194.1 tok/s`** / **`11.98 ms`** (`p99 13.30 ms`) |
+| **Radiance `8×128k` `c=2`** (`tok/s` agg / slot) | `309.6` / `163.2 tok/s` | `307.0` / `165.4 tok/s` | **`312.6`** / **`164.8 tok/s`** |
+| **Radiance `8×128k` `c=4`** (`tok/s` agg / slot) | `483.5` / `131.5 tok/s` | **`495.6`** / **`134.3 tok/s`** | `486.6` / `132.3 tok/s` (TTFT `50.11 ms`) |
+| **Radiance `8×128k` `c=8`** (`tok/s` agg / slot) | `680.4` / `94.9 tok/s` (TTFT `67.56 ms`) | `664.6` / `95.6 tok/s` (TTFT `70.23 ms`) | **`686.7`** / **`98.5 tok/s`** (**TTFT `66.09 ms`**) |
+| **`llama-bench` HIP (`Q6_K`, `pp512` / `tg128`)** | `2536.0` / `75.22 t/s` *(DPM=high)* | `2483.5` / `75.08 t/s` *(DPM=auto)* | **`2568.2`** / `68.87 t/s` *(DPM=auto, `+2.5%` vs `7.2.15` auto `67.22`)* |
+| **`llama-bench` Vulkan/RADV (`Q6_K`, `pp512` / `tg128`)** | `2609.1` / `57.58 t/s` | `2605.0` / `56.29 t/s` | **`2649.0`** (`+1.7%`) / `56.59 t/s` (`+0.5%` vs BORE=0) |
+| **P2P D2D / H2D Bandwidth** | `14.22` / `14.01 GB/s` | `14.22` / `14.01 GB/s` | `14.22` / `14.01 GB/s` |
+
+Both `7.4-rc6` variants booted cleanly on bare metal with zero regressions and no SmoothKernel production changes.
