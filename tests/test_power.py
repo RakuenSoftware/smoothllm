@@ -166,6 +166,8 @@ class TestPowerManagement(unittest.TestCase):
             calls.append(args)
             if args[:2] == ["systemctl", "is-active"]:
                 return (0, "active", "") if args[2] == "radiance.service" else (3, "inactive", "")
+            if args == ["tuned-adm", "active"]:
+                return (0, "Current active profile: smoothllm-performance", "")
             return (0, "", "")
 
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
@@ -175,9 +177,11 @@ class TestPowerManagement(unittest.TestCase):
 
         self.assertEqual(res["stopped_services"], ["radiance.service"])
         self.assertEqual(res["restarted_services"], ["radiance.service"])
+        self.assertEqual(res["tuned_reapplied"], "smoothllm-performance")
         self.assertEqual(res["sleep_returncode"], 0)
         suspend_mock.assert_called_once_with(["systemctl", "suspend"], check=False)
         self.assertIn(["systemctl", "stop", "radiance.service"], calls)
+        self.assertIn(["tuned-adm", "profile", "smoothllm-performance"], calls)
         self.assertIn(["systemctl", "start", "radiance.service"], calls)
 
         # Even if suspend raises, finally block must restart stopped services
