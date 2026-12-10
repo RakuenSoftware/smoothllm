@@ -129,6 +129,20 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
    - `c=4` (`12/12 OK`): `200.24 chunks/s` (`3.71 req/s`), TTFT `p50` `55.54 ms` (`p99` `82.72 ms`), ITL `p50` `18.11 ms` (`p99` `37.21 ms`).
    - `c=8` (`24/24 OK`): **`297.06 chunks/s`** (`5.48 req/s`), TTFT `p50` `76.92 ms` (`p99` `89.91 ms`), ITL `p50` `24.87 ms` (`p99` `47.13 ms`).
    - `net1` (`atlantic` 10GbE) LAN coalescing (`.253` → `.252:8000`, `n=12`): default (`rx=112µs, tx=510µs`) `ttft_p50=29.79 ms` / `itl_p50=14.21 ms` (`p99=15.07 ms`) vs. low-latency (`16/16µs`) `ttft_p50=29.77 ms` / `itl_p50=14.22 ms` (`p99=14.95 ms`) — `within_noise`; keeping driver default coalescing.
+7. **IOMMU Passthrough (`iommu=pt`, `Default domain type: Passthrough` vs. `Translated`):**
+   - **Multi-GPU P2P & H2D:** `GPU0 → GPU1` D2D `13.25` → **`14.22 GB/s` (`+7.3%`)**; `Host(pinned) → GPU0` H2D `13.06` → **`14.01 GB/s` (`+7.3%`)**.
+   - **Radiance `i8@8` (`tp=2`, `qwen4-iq6r`):**
+     - `c=1`: `72.62` → **`78.85 chunks/s` (`+8.6%`)**, TTFT `p50` `29.60` → **`27.36 ms` (`-7.6%`)**, ITL `p50` `13.11` → **`12.06 ms` (`-8.0%`)**.
+     - `c=4`: `200.24` → **`219.09 chunks/s` (`+9.4%`)**, TTFT `p50` `55.54` → **`51.39 ms` (`-7.5%`)**, ITL `p50` `18.11` → **`16.44 ms` (`-9.2%`)**, ITL `p99` `37.21` → **`33.99 ms` (`-8.7%`)**.
+     - `c=8`: `297.06` → **`317.23 chunks/s` (`+6.8%`)**, TTFT `p99` `89.91` → **`83.48 ms` (`-7.2%`)**, ITL `p50` `24.87` → **`22.86 ms` (`-8.1%`)**, ITL `p99` `47.13` → **`43.76 ms` (`-7.2%`)**.
+   - **`llama-bench` HIP (`Q6_K`, `DPM=high`):** `tg128` `74.33 ± 0.04` → **`75.02 ± 0.64 t/s`** (`+0.93%`; **`+59.9%`** cumulative over stock Debian 13 `46.93 t/s`).
+   - **Shipped:** Enabled `iommu=pt` by default in `iso/hooks/configure.sh`.
+8. **CPU C-State Wakeup Cap (`force_latency=10` µs via `/dev/cpu_dma_latency` in `smoothllm-performance`):**
+   - Radiance `i8@8` `c=8`: TTFT `p50` `76.92` → **`72.08 ms` (`-6.3%`)**, ITL `p99` `47.13` → **`46.52 ms`**; neutral on `c=1` (`72.49` vs. `72.62`) and `c=4` (`200.06` vs. `200.24`).
+   - **Shipped:** Added `force_latency=10` to `packaging/tuned/profiles/smoothllm-performance/tuned.conf` (kept out of `smoothllm-general`/`smoothllm-efficiency` to preserve idle C6 power savings).
+9. **SmoothKernel `7.2.15` `VARIANT=native-thinlto` (Clang 19 + ThinLTO + `CONFIG_X86_NATIVE_CPU=y`, with `iommu=pt`):**
+   - **Radiance `i8@8` `c=8`:** `317.23` → **`323.96 chunks/s` (`+2.1%` over `7.2.15-93`, `+9.1%` over pre-`iommu=pt` baseline)**, `5.816` → **`5.976 req/s` (`+2.8%`)**, TTFT `p50` `73.74` → **`70.77 ms` (`-4.0%`)**, ITL `p99` `43.76` → **`43.43 ms`**.
+   - **Radiance `c=1`/`c=4` & `llama-bench` HIP:** `c=1` `78.75 chunks/s`, `c=4` `218.12 chunks/s`, `llama-bench` HIP `tg128` **`75.22 ± 0.70 t/s`** (`+0.27%`, within noise), P2P `14.22 GB/s` / H2D `14.01 GB/s`.
 
 ---
 
