@@ -21,9 +21,9 @@
   },
   "kernel": {
     "provider": "smoothkernel",
-    "release_pattern": "7.2.15-87-smoothkernel",
-    "image_package": "linux-image-7.2.15-87-smoothkernel",
-    "headers_package": "linux-headers-7.2.15-87-smoothkernel",
+    "release_pattern": "7.2.15-93-smoothkernel",
+    "image_package": "linux-image-7.2.15-93-smoothkernel",
+    "headers_package": "linux-headers-7.2.15-93-smoothkernel",
     "allow_unpinned_metapackage": false,
     "allow_experimental_variant": false,
     "required_modules": []

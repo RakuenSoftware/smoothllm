@@ -16,7 +16,7 @@ def _compliant_report() -> dict:
     return {
         "os": {"id": "debian", "version_codename": "trixie", "architecture": "x86_64"},
         "kernel": {
-            "release": "7.2.15-87-smoothkernel",
+            "release": "7.2.15-93-smoothkernel",
             "is_smoothkernel": True,
             "is_experimental_variant": False,
             "loaded_compute_modules": ["amdgpu"],
@@ -29,7 +29,7 @@ def _compliant_report() -> dict:
         "runtimes": {
             "rocm_prefixes": ["/opt/rocm", "/opt/rocm/core-10.2"],
             "tracked_packages": {
-                "linux-image-7.2.15-87-smoothkernel": "7.2.15-87",
+                "linux-image-7.2.15-93-smoothkernel": "7.2.15-87",
                 "amdrocm10.2-gfx1100": "10.2.0-1",
                 "mesa-vulkan-drivers": "26.1.6-1~bpo13+1",
                 "firmware-amd-graphics": "20260916-1~bpo13+1",
