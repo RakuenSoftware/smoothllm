@@ -21,3 +21,7 @@ Candidate targets: AMD RX 7900 XTX single/dual, NVIDIA RTX 3090/4090, Intel Arc 
 Build and boot shared kernel, signed DKMS, firmware, physical accelerator compute, correctness, regression, sustained load, multi-GPU and upgrade/rollback. Test normal upstream application installation and execution without SmoothLLM-specific adapters. Record exact compatibility tuples; set thresholds from baseline variance before promotion. Block correctness, security and reliability failures; retain recovery path and timely security updates. Test other Smooth flavors for shared kernel regressions.
 
 Export reproducible commands, manifests and raw measurements; optionally display system diagnostics/results in the admin UI. No mandatory benchmark service.
+
+## Published results
+
+- [Milestone 0.1 / 0.2 Bare-Metal Qualification & A/B Results (2026-12-10)](BENCHMARK-RESULTS-0.1.md) — Stock Debian 13 (`6.12.121`) vs. SmoothKernel (`7.2.15-93`), TuneD profile A/B, HIP/Vulkan determinism, thermal/power stability, and vLLM (ROCm, `tp=2`) qualification on dual RX 7900 XTX.
