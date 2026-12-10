@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Badge, Disclosure, PageHeader, Switch, ThemeToggle } from "@rakuensoftware/smoothgui";
 import {
   GateOrVerifyResponse,
   HealthResponse,
@@ -28,41 +29,9 @@ const NAV_ITEMS: NavEntry[] = [
   { id: "diagnostics", label: "Diagnostics", icon: "⊙", section: "Hardware" }
 ];
 
-function Switch({
-  label,
-  checked,
-  disabled,
-  onChange
-}: {
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <div className="sg-switch">
-      <button
-        type="button"
-        role="switch"
-        className="sg-switch__track"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-      >
-        <span className="sg-switch__thumb" />
-      </button>
-      <span>{label}</span>
-    </div>
-  );
-}
-
 export function App() {
   const [route, setRoute] = useState<NavRoute>("dashboard");
   const [collapsed, setCollapsed] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    const saved = localStorage.getItem("smoothllm_theme");
-    return saved === "dark" ? "dark" : "light";
-  });
   const [token, setToken] = useState<string>(() => sessionStorage.getItem("smoothllm_admin_token") ?? "");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -104,11 +73,6 @@ export function App() {
   const [stopServices, setStopServices] = useState("radiance.service");
   const [ignoreVram, setIgnoreVram] = useState(true);
   const [requireWol, setRequireWol] = useState(true);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("smoothllm_theme", theme);
-  }, [theme]);
 
   const client = useMemo(() => new SmoothLLMApiClient(() => token), [token]);
 
@@ -220,9 +184,10 @@ export function App() {
       <div className="main-area">
         <header className="top-bar">
           <strong>SmoothLLM</strong>
-          <span className={`badge ${mutationsEnabled ? "ok" : "warn"}`}>
-            {health ? (mutationsEnabled ? "mutations: enabled" : "read-only") : "connecting..."}
-          </span>
+          <Badge
+            label={health ? (mutationsEnabled ? "mutations: enabled" : "read-only") : "connecting..."}
+            variant={mutationsEnabled ? "success" : "warning"}
+          />
           <div className="top-bar-spacer" />
           <input
             type="password"
@@ -231,13 +196,7 @@ export function App() {
             onChange={(e) => setToken(e.target.value)}
             style={{ width: 160, padding: "5px 9px", fontSize: 12 }}
           />
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-          >
-            {theme === "dark" ? "☀ Light" : "☾ Dark"}
-          </button>
+          <ThemeToggle />
           <button type="button" className="btn sm primary" onClick={() => void refresh()}>
             Refresh
           </button>
@@ -250,14 +209,10 @@ export function App() {
 
             {route === "dashboard" && (
               <>
-                <div className="sg-page-title">
-                  <div className="sg-page-title__row">
-                    <h1 className="sg-page-title__heading">Dashboard</h1>
-                  </div>
-                  <div className="sg-page-title__status">
-                    SmoothLLM {health?.version ?? ""} · Active TuneD profile: {activeProfile ?? "none"}
-                  </div>
-                </div>
+                <PageHeader
+                  title="Dashboard"
+                  status={`SmoothLLM ${health?.version ?? ""} · Active TuneD profile: ${activeProfile ?? "none"}`}
+                />
 
                 <div className="cards">
                   <div className="card">
@@ -692,15 +647,10 @@ export function App() {
 
             {route === "diagnostics" && (
               <>
-                <div className="sg-page-title">
-                  <div className="sg-page-title__row">
-                    <h1 className="sg-page-title__heading">Diagnostics &amp; Raw Telemetry</h1>
-                  </div>
-                </div>
-                <details className="sg-disclosure" open>
-                  <summary>Raw Host JSON (Diagnostics, Topology, APT, Rollback)</summary>
+                <PageHeader title="Diagnostics & Raw Telemetry" />
+                <Disclosure summary="Raw Host JSON (Diagnostics, Topology, APT, Rollback)" defaultOpen>
                   <pre className="code-block">{JSON.stringify({ diagnostics, topology, aptStatus, rollback }, null, 2)}</pre>
-                </details>
+                </Disclosure>
               </>
             )}
           </div>

@@ -15,6 +15,6 @@ Typed React + TypeScript frontend scaffold consuming the `smoothllm-admin` OpenA
    npm run dev
    ```
 
-## Integrating `@rakuensoftware/smoothgui`
+## `@rakuensoftware/smoothgui` Integration
 
-Once `@rakuensoftware/smoothgui` is published to the RakuenSoftware npm registry, add it to `dependencies` in `package.json` and replace the plain HTML primitives in `src/App.tsx` with the shared SmoothGUI layout, card, badge, and table components.
+`ui-smoothgui` consumes the vendored `@rakuensoftware/smoothgui` (`0.13.0`) package from `vendor/rakuensoftware-smoothgui-0.13.0.tgz` (matching SmoothNAS's `tierd-ui` pattern), importing `@rakuensoftware/smoothgui/styles` and the shared `ThemeToggle`, `Badge`, `Switch`, `PageHeader`, and `Disclosure` components.
