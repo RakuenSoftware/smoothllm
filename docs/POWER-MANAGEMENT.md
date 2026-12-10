@@ -1,75 +1,76 @@
-# Wake-on-LAN, Idle Auto-Sleep, and Wake-on-Use
+# Power management: S3 idle sleep and wake-on-demand
 
-Power management is a first-class feature of SmoothLLM: a high-wattage multi-GPU bare-metal LLM host should sleep automatically when idle and wake seamlessly when called on.
+A dual-GPU bare-metal inference host draws 80 to 150 W at idle. SmoothLLM puts that host into S3 sleep after continuous inactivity and wakes it on the first incoming HTTP, HTTPS, or inference API request.
 
-## Architecture
-
-SmoothLLM separates **host sleep/WoL readiness** from **wake-on-demand triggering**, keeping the bare-metal inference host free of mandatory inference-path proxies:
+SmoothLLM splits host sleep readiness from wake triggering so no proxy ever sits in the bare-metal inference path on the GPU host itself.
 
 ```mermaid
-flowchart LR
-  C[Client / App] --> P[smoothllm-wake proxy on always-on LAN node]
-  P -- "1. WoL MagicPacket (UDP/9) if asleep" --> H[SmoothLLM Host NIC]
-  P -- "2. Transparent TCP forward once awake" --> S[llama-server / vLLM]
-  D[smoothllm-sleepd] -- "Suspend after continuous idle" --> H
+sequenceDiagram
+    participant Client as LAN Client / Aimee
+    participant Proxy as smoothllm-wake (Always-On LXC)
+    participant Sleepd as smoothllm-sleepd (Host)
+    participant GPU as radiance.service + amdgpu
+
+    Note over Sleepd,GPU: Host idle for 15 minutes (0 active TCP, GPU busy <= 5%)
+    Sleepd->>Sleepd: enable_wol() on all physical NICs
+    Sleepd->>GPU: systemctl stop radiance.service (release 48 GiB VRAM)
+    Sleepd->>Sleepd: systemctl suspend (S3)
+
+    Client->>Proxy: HTTPS (:443) or LLM API (:8000)
+    Proxy->>Sleepd: WoL MagicPacket (UDP/9 to net2 MAC)
+    Note over Sleepd,GPU: Host resumes from S3
+    Sleepd->>Sleepd: enable_wol() + tuned-adm profile reapply
+    Sleepd->>GPU: systemctl start radiance.service
+    Proxy->>GPU: Transparent TCP relay once port accepts
+    GPU-->>Client: Normal TLS / SSE stream
 ```
 
+## Components
+
 1. **On the SmoothLLM host:**
-   - [71-smoothllm-wol.rules](../packaging/udev/71-smoothllm-wol.rules) persistently arms MagicPacket WoL (`ethtool -s <iface> wol g`) and PCI device wakeup (`power/wakeup = enabled`) on physical wired Ethernet NICs (`en*`, `eth*`, `net*`).
-   - `smoothllm-power status` inspects physical NIC MACs, WoL armed state, `/sys/power/state`, `mem_sleep`, and active systemd sleep inhibitors.
-   - `smoothllm-sleepd.service` (`smoothllm-power sleep-daemon --config /etc/smoothllm/power.json`) monitors continuous idle state, stops any active GPU/inference services listed in `stop_services_before_sleep` (default `["radiance.service"]`) before `systemctl suspend` to prevent `amdgpu`/`amdkfd` S3 suspend wedges, and restarts them in a `finally:` block on wake.
-   - Idle timeout (displayed in minutes), `stop_services_before_sleep`, WoL arming, and `smoothllm-sleepd.service` enable/disable are also configurable directly from the SmoothLLM Web GUI (**Power & WoL**).
-2. **On an always-on LAN node (router, SmoothNAS, Raspberry Pi, or client):**
-   - `smoothllm-wake send <MAC> --wait <host>:<port>` wakes the host explicitly and blocks until the target port accepts connections.
-   - `smoothllm-wake proxy --listen 0.0.0.0:8080 --target <host>:8080 --mac <MAC>` listens transparently on TCP; when a request arrives while the SmoothLLM host is asleep, it sends a single-flight WoL MagicPacket, holds the connection until the host resumes, and forwards the raw TCP stream unmodified (compatible with HTTP, SSE streaming, OpenAI API, Ollama, and SSH).
+   - **Persistent udev rule:** [71-smoothllm-wol.rules](../packaging/udev/71-smoothllm-wol.rules) matches `ACTION=="add|move"` on `en*`, `eth*`, and `net*` so MagicPacket wake (`ethtool -s <iface> wol g`) and PCI wakeup (`power/wakeup = enabled`) survive systemd interface renaming.
+   - **Pre- and post-sleep hooks:** `smoothllm-sleepd.service` runs `smoothllm-power sleep-daemon --config /etc/smoothllm/power.json`. Before `systemctl suspend`, it calls `enable_wol()` on every physical NIC (preventing `r8169` from dropping back to `Wake-on: d`) and stops active units in `stop_services_before_sleep` (default `["radiance.service"]`) so `amdgpu` and `amdkfd` do not wedge in kernel S3 suspend while holding active AQL queues. In a `finally:` block on wake, it re-arms WoL, re-applies the active TuneD profile, and restarts stopped services.
+   - **Web GUI and CLI controls:** Idle timeout (in minutes), `stop_services_before_sleep`, WoL arming, and `smoothllm-sleepd.service` state are configurable via `smoothllm-power` and the SmoothGUI **Power & WoL** panel.
+2. **On an always-on LAN node (router, SmoothNAS, Proxmox LXC, or workstation):**
+   - **Explicit wake:** `smoothllm-wake send <MAC> --wait <host>:<port>` sends a MagicPacket and blocks until the target port accepts TCP.
+   - **Transparent wake proxy:** `smoothllm-wake proxy` holds incoming TCP connections while waking the host, then relays the unmodified byte stream. It works with HTTPS, OpenAI SSE streaming, and SSH without terminating TLS.
 
-## Idle Detection & Safety Guardrails
+## Idle detection guardrails
 
-`smoothllm-sleepd` refuses to suspend the host whenever any of the following hold:
+`smoothllm-sleepd` refuses to suspend whenever any guardrail trips:
 
-- **WoL guardrail (`require_wol_armed: true`):** refuses to auto-suspend a headless host unless MagicPacket WoL is confirmed armed on at least one physical NIC.
-- **Active GPU compute:** `gpu_busy_percent` exceeds `max_gpu_busy_percent` (default `5%`).
-- **Active inference or admin TCP connections:** established TCP connections on `watched_tcp_ports` (default `22`, `8000`, `8080`, `11434`).
-- **CPU load:** 1-minute load average exceeds `max_load_per_core * logical_cpus`.
-- **Active systemd sleep inhibitors:** updates, backups, or explicit `systemd-inhibit` locks.
-- **Resident VRAM awareness:** `ignore_vram_residency` defaults to `true` in `/etc/smoothllm/power.json` so a preloaded `llama-server` or `vLLM` model sitting idle in VRAM does not prevent sleep (set to `false` if you want any VRAM allocation to block sleep).
+- **WoL armed check (`require_wol_armed: true`):** Blocks auto-sleep on a headless host unless MagicPacket WoL is armed on at least one physical NIC.
+- **GPU compute activity:** Blocks when `gpu_busy_percent` exceeds `max_gpu_busy_percent` (default **5%**).
+- **Watched TCP ports:** Blocks on any established TCP connection to `watched_tcp_ports` (default **22**, **8000**, **8080**, **11434**).
+- **CPU load:** Blocks when 1-minute load exceeds `max_load_per_core * logical_cpus`.
+- **Systemd sleep inhibitors:** Respects active `systemd-inhibit` locks during updates or backups.
+- **Resident VRAM awareness (`ignore_vram_residency: true`):** Lets a preloaded inference server sitting idle in VRAM sleep rather than pinning the host awake indefinitely. Set to `false` to block sleep on any VRAM allocation.
 
 ## Quickstart
 
-### 1. Verify and arm WoL on the SmoothLLM host
+Verify and arm WoL on the SmoothLLM host, then test `smoothllm-sleepd` in dry-run mode before enabling it:
 
 ```bash
 smoothllm-power status
 sudo smoothllm-power enable-wol
 smoothllm-power check-idle
-```
-
-Test the sleep daemon in dry-run mode first, then enable `smoothllm-sleepd.service`:
-
-```bash
 smoothllm-power sleep-daemon --config /etc/smoothllm/power.json --dry-run --verbose --once
 sudo systemctl enable --now smoothllm-sleepd.service
 ```
 
-### 2. Wake on demand from another LAN node
+Run the wake-on-demand proxy on an always-on LAN node (example unit in [smoothllm-wake-proxy.service](../packaging/systemd/smoothllm-wake-proxy.service)):
 
 ```bash
-# Direct wake + wait for llama-server
-smoothllm-wake send aa:bb:cc:dd:ee:ff --wait 192.168.1.50:8080 --timeout 90
-
-# Or run the transparent wake-on-demand TCP proxy
 smoothllm-wake proxy \
-  --listen 0.0.0.0:8080 \
-  --target 192.168.1.50:8080 \
-  --mac aa:bb:cc:dd:ee:ff \
+  --listen 0.0.0.0:8000 \
+  --target 192.168.1.252:8000 \
+  --mac a8:a1:59:3f:08:3f \
   --broadcast 192.168.1.255
 ```
 
-An example systemd unit for the proxy is provided in [smoothllm-wake-proxy.service](../packaging/systemd/smoothllm-wake-proxy.service).
+## Hardware qualification notes
 
-## Hardware Qualification Notes
-
-GPU suspend/resume (`S3` deep sleep vs `s2idle`) is hardware- and driver-dependent and must be qualified per tuple ([GPU-COMPATIBILITY](GPU-COMPATIBILITY.md)):
-- **BIOS/UEFI:** enable *Wake on PCIe / Wake on LAN* and ensure ErP / deep power-down does not cut NIC standby power.
-- **AMD (`amdgpu`):** stopping resident ROCm/KFD inference servers via `stop_services_before_sleep` before `systemctl suspend` (and restarting them on wake) avoids `amdgpu`/`amdkfd` S3 suspend wedges on multi-GPU RDNA3 (`gfx1100`). Verified end-to-end on dual RX 7900 XTX with `radiance.service`.
-- **NVIDIA (`nvidia-open`):** enable `nvidia-suspend.service`, `nvidia-resume.service`, and `NVreg_PreserveVideoMemoryAllocations=1` when preserving VRAM allocations across suspend.
+- **BIOS/UEFI:** Enable Wake on PCIe / Wake on LAN and disable ErP deep power-down so NIC standby power stays live in S3.
+- **NIC selection:** On dual-NIC boards, test which physical port actually wakes the motherboard from S3. On the `.252` reference host, `net2` (`r8169`, `a8:a1:59:3f:08:3f`) wakes reliably from S3 while `net1` (`atlantic`) does not.
+- **AMD (`amdgpu` / `amdkfd`):** Stopping resident ROCm/KFD services via `stop_services_before_sleep` before `systemctl suspend` prevents S3 kernel hangs on dual RX 7900 XTX (`gfx1100`). Verified end-to-end across repeated idle-sleep and proxy-wake cycles.
+- **NVIDIA (`nvidia-open`):** Enable `nvidia-suspend.service`, `nvidia-resume.service`, and `NVreg_PreserveVideoMemoryAllocations=1` when preserving VRAM allocations across suspend.

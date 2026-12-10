@@ -1,40 +1,37 @@
-# Bare-metal performance design
+# Performance design and settled findings
 
-Status: design hypotheses and settled findings ([evidence standard](SCOPE.md#evidence-standard)). Optimize the OS so unmodified inference applications ([targets](SCOPE.md#application-targets)) benefit.
+SmoothLLM optimizes the operating system so unmodified inference applications ([targets](SCOPE.md#application-targets)) run faster without custom adapters. Every default must survive controlled bare-metal measurement ([evidence standard](SCOPE.md#evidence-standard)).
 
-> **Settled measurements (2026-12-10, see [BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md)):**
-> - **Shipped (measured >2σ / clear multi-GPU win):** SmoothKernel `7.2.15-93` over Debian 13 `6.12.121` (**+43.24%** HIP `tg128`, **+1.95%** Vulkan `tg128`); BORE `sched_bore=1` (**+1.95%** Vulkan `tg128`, neutral on HIP); `amdgpu` `COMPUTE` + `DPM=auto` via `smoothllm-performance` (avoids `DPM=high`'s `-8.4%` SCLK boost cap on lockstep `tp=2` Radiance → **`680.4 tok/s`** at `c=8`, re-applied on S3 resume); `iommu=pt` (**+6.8% to +9.4%** Radiance `tp=2` throughput, **+7.3%** P2P/H2D bandwidth); `force_latency=10` in `smoothllm-performance` (**-6.3%** `c=8` TTFT); portable `GGML_BACKEND_DL` CPU dispatch (**+144.5%** AMD `pp64`, **+442.2%** Intel i7-14700K `pp512`); experimental `VARIANT=native-thinlto` (Clang 19 + ThinLTO + `X86_NATIVE_CPU`: **+2.1%** `c=8` throughput, **-4.0%** `c=8` TTFT).
-> - **Kept default / not shipped (within noise or unnecessary overhead):** `preempt=lazy` vs. `preempt=full` (`-0.21%`, noise); `THP=always` vs. `madvise` on 56 GiB hybrid offload (`-0.26%`, noise); `net1` 10GbE low-latency coalescing `16µs` vs. `112/510µs` (`0.01 ms`, noise); Optane `ra=512/4096/16384 KiB` (all saturate `2.53 GiB/s`); BTF & `sched_ext` (kept disabled).
+## Settled measurements (2026-12-10)
 
-## Shared kernel
+All figures below come from controlled bare-metal runs on `.252` (Threadripper 3970X, 256 GiB DDR4, 2x RX 7900 XTX) and Debian 13 Proxmox LXC runs on `.253` (i7-14700K, UHD 770, RTX 5080). Full tables live in [BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md).
 
-SmoothKernel already supplies BORE, dynamic preemption, HZ=1000, NUMA, cache scheduling, THP/HugeTLB, HMM, KFD, IOMMU, DMA-BUF, BPF and PSI. Verify generated configurations and patch revisions. Investigate relevant CachyOS and other upstream performance patches, kernel compiler optimization (including LTO/PGO where supported), and effects on other Smooth flavors.
+- **Shipped defaults (measured win):**
+  - **SmoothKernel `7.2.15-93` over Debian 13 `6.12.121`:** **+43.24%** HIP `tg128` (`67.22` vs. `46.93 t/s`) and **+1.95%** Vulkan/RADV `tg128` (`57.58` vs. `56.48 t/s`).
+  - **BORE scheduler (`sched_bore=1`):** **+1.95%** Vulkan/RADV `tg128`, neutral on HIP.
+  - **IOMMU passthrough (`iommu=pt`):** **+6.8% to +9.4%** Radiance `tp=2` throughput, **-7.2% to -9.2%** TTFT/ITL latency, and **+7.3%** P2P/H2D bandwidth (`14.22` / `14.01 GB/s`). Shipped in `iso/hooks/configure.sh`.
+  - **`amdgpu` `COMPUTE` + `DPM=auto` (`smoothllm-performance`):** Preserves dynamic SCLK boost on lockstep `tp=2` Radiance (**+8.4%** over `DPM=high`, reaching **680.4 tok/s** at `c=8`), re-applied on S3 resume.
+  - **CPU C-state cap (`force_latency=10` in `smoothllm-performance`):** **-6.3%** `c=8` TTFT `p50` (`76.92` to `72.08 ms`), neutral on `c=1`/`c=4`. Kept out of `smoothllm-general` and `smoothllm-efficiency` to preserve idle C6 power savings.
+  - **Portable runtime CPU ISA dispatch (`GGML_BACKEND_DL`):** **+144.5%** AMD `pp64` and **+442.2%** (`5.42x`) Intel i7-14700K `pp512` with zero Debian library forks.
+  - **Experimental `VARIANT=native-thinlto` and `7.4-rc6` + BORE + ThinLTO:** Up to **686.7 tok/s** (`98.5 tok/s` per slot) at `c=8` and **194.1 tok/s** (`11.98 ms` ITL `p50`) at `c=1`.
+- **Kept default (within noise or unnecessary overhead):**
+  - **`preempt=lazy` vs. `preempt=full`:** `-0.21%` `tg128` (noise). Kept `preempt=full`.
+  - **THP `always` vs. `madvise` on 55.86 GiB hybrid offload:** `-0.26%` `tg128` (noise). Kept `madvise` to avoid `khugepaged` compaction spikes.
+  - **`net1` 10GbE low-latency coalescing (`16us` vs. `112/510us`):** `0.01 ms` delta (noise). Kept driver default.
+  - **Optane cold read-ahead (`512` / `4096` / `16384 KiB`):** All three saturate `2.53 GiB/s`.
+  - **BTF and `sched_ext`:** Kept disabled in production SmoothKernel.
 
-BORE is an EEVDF-derived burst-aware CPU scheduler. Test whether dispatch and synchronization latency improve TTFT and tail latency under contention, hybrid inference and concurrent workloads. Dedicated GPU-bound decoding may see little change; sustained CPU inference can trade latency for throughput. Compare matched BORE on/off kernels, then isolate preemption, timer frequency, cache-aware scheduling and alternative sched_ext policies. No claimed gains before measurement.
+## Shared kernel scope
 
-Evaluate PCI_P2PDMA, CGROUP_DMEM, IOMMUFD (disabled in the inspected AMD64 config), BTF retention for eBPF diagnostics and sched_ext (production SmoothKernel has neither; not needed for inference, see [VM validation](BUILD-PACKAGING-RESEARCH.md#smoothkernel-boot-validation-in-a-vm-2026-12-06)), DMA-BUF, NUMA locality, IRQ affinity, housekeeping cores and full tickless support. PCI P2P support does not guarantee vendor peer access; device-memory accounting depends on drivers. Evaluate GPU memory migration, Xe compute preemption and PCIe transfers. CXL is longer-term research. See [guardrails](SCOPE.md#safety-guardrails-for-defaults).
+SmoothKernel supplies BORE, dynamic preemption, `HZ=1000`, NUMA, THP, HMM, KFD, IOMMU, DMA-BUF, and PSI. Compiler and microarchitecture experiments (Clang ThinLTO, `CONFIG_X86_NATIVE_CPU=y`, Linux `7.4-rc6`) run strictly as `VARIANT=` builds before any shared kernel promotion.
 
-## Optimized userspace
+## Userspace and system policy
 
-Investigate glibc, allocators (e.g. jemalloc/mimalloc where compatible), BLAS and mathematical libraries, GCC/LLVM, GPU compiler infrastructure, Mesa and Vulkan. Compare stock packages with architecture-specific builds, PGO/LTO and upstream optimizations. Maintain ABI compatibility, reproducibility, security update cadence and generic fallbacks. Do not globally preload allocators or replace critical libraries without qualification.
+- **Prefer runtime ISA dispatch over distro forks:** `GGML_BACKEND_DL` gives the full AVX2/FMA/AVX-VNNI speedup on both AMD and Intel without replacing Debian's `glibc` or `libstdc++`. System `glibc-hwcaps/x86-64-v3` remains verified for shared math libraries.
+- **Keep profiles bounded and reversible:** `smoothllm-general`, `smoothllm-performance`, and `smoothllm-efficiency` change OS-level settings only. They never rewrite engine configs or tensor placement.
 
-Keep the shared kernel broadly compatible: it builds for generic x86-64 (`-march=x86-64`, v1) today, and any v3 kernel would be a measured experimental variant first. Evaluate userspace x86-64-v3/v4, Zen family targets, Intel AMX where supported, ARM64 NEON/SVE. Check CPU and OS feature support before selecting packages; prefer runtime dispatch when practical. Optional optimized inference application packages must retain upstream behavior and be benchmarked separately from OS-only changes.
+## Open research levers
 
-## System defaults
-
-- CPU: governor/boost, SMT, cache locality, NUMA, cgroup weights, IRQ and housekeeping affinity; avoid blanket pinning.
-- Memory: first-touch, THP madvise versus always, explicit huge pages where supported, reclaim, swap, pinned memory budgets, pressure monitoring and sufficient OS reserve.
-- GPU: supported power/clock profiles, thermal limits, device permissions and PCIe topology; no default overclocking.
-- Storage: NVMe/Optane, read-ahead, I/O scheduler, mmap and page cache behavior, optional ZFS ARC limits and snapshots; avoid starving inference memory.
-- Services: minimize idle CPU/RAM usage; keep the admin service and diagnostics outside inference execution.
-- Telemetry: sampled scheduler wait, GPU submission/fence latency, faults, migrations, transfer bandwidth, power and thermal throttling.
-
-## Hardware-specific research
-
-Intel hybrid CPUs: compare P-core/E-core affinity and all-core policies; test BORE with hardware feedback and asymmetric scheduling. Integrated GPUs share system memory capacity and bandwidth; measure contention. Qualify AMX and OpenVINO NPU support without requiring applications to use them.
-
-Reference workstation class: Threadripper 3970X, 256 GB quad-channel DDR4-3600 (115.2 GB/s theoretical), dual RX 7900 XTX (24 GB each), Optane storage. RAM and VRAM are distinct pools, not 304 GB of unified memory. Measure NUMA bandwidth, host/device and peer transfers, model loading and hybrid inference with fixed application settings. Model placement remains the application's responsibility.
-
-## System profiles and calibration
-
-Optional latency, throughput and efficiency profiles change OS-level settings only. Discover topology via sysfs/hwloc and vendor APIs; measure bandwidth, transfers and representative inference; validate and persist bounded system policies keyed by hardware/kernel/runtime revision. Recalibrate after relevant changes, retain manual overrides and rollback. Do not select models, rewrite tensor placement or control inference requests.
+- **Intel hybrid P-core vs. E-core scheduling:** Test whether restricting `ggml` CPU threads to P-cores on Intel i7-14700K eliminates E-core barrier stalls.
+- **Multi-OS controlled baseline (`compare-os`):** Measure SmoothLLM against Ubuntu 24.04 LTS and CachyOS on identical bare metal.
+- **Kernel PGO (AutoFDO / Propeller):** Requires a Zen 4/5 or Intel profiling host with branch sampling ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)).

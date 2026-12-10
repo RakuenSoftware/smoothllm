@@ -1,31 +1,31 @@
 # Kernel and userspace research
 
-Status: source/configuration audit and experiment design, not measured performance.
+This document audits SmoothKernel's baseline config and tracks kernel-build and Debian userspace experiments. Measured outcomes live in [BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md).
 
-## Verified shared kernel baseline
-Inspected SmoothKernel examples/smooth.env, configs/smooth-amd64.config and docs/KERNEL.md. Example pins 7.2.15, CachyOS 7.2.10 lane and ZFS 2.4.4; KERNEL.md still described 7.0.11 (updated in [SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35), merged 2026-12-06); use generated configuration and exact source revision for experiments. The kernel compiles with `-march=x86-64 -mtune=generic` (the v1 baseline; mainline offers no v2 selection), although SmoothKernel's KERNEL.md claimed x86-64-v2 (also corrected there). AMD64 config enables BORE, SCHED_CACHE, PREEMPT_DYNAMIC, HZ=1000, NO_HZ_FULL, NUMA balancing by default, THP always, MGLRU enabled, DAMON/reclaim/LRU sort, compaction, HugeTLB, zswap (off by default), zram module. LTO_NONE is selected; example strips debug/BTF. NO_HZ_FULL and DAMON capabilities do not imply active runtime policies.
+## Shared kernel baseline (verified 2026-12-10)
 
-## Kernel build experiments
-Preserve shared production kernel and use separately identifiable experimental packages. Compare GCC baseline, Clang without LTO, Clang ThinLTO, then AutoFDO and Propeller. Keep source, config, patches and compiler provenance; validate signed NVIDIA DKMS, OpenZFS, boot/recovery and other Smooth flavors. AutoFDO requires representative kernel samples, supported PMU and LLVM tooling; Propeller requires a further profiling round and LLVM 19+ per upstream docs. Documented AMD branch sampling uses Zen3 BRS or Zen4 LBR; do not assume Zen2 training support. Train on CPU/GPU/hybrid and concurrent workloads, validate on held-out workloads. Retain profiling artifacts separately from release packages. No security mitigations disabled.
+Production SmoothKernel (`7.2.15`, `configs/smooth-amd64.config`) compiles with `-march=x86-64 -mtune=generic` (v1 baseline), GCC, and `LTO_NONE`, with BTF and DWARF debug info stripped. It enables BORE, `SCHED_CACHE`, `PREEMPT_DYNAMIC`, `HZ=1000`, `NO_HZ_FULL`, NUMA balancing, MGLRU, DAMON, HugeTLB, `amdgpu`/KFD, and Intel `i915`/`xe`.
 
-## Runtime experiments
-Use existing capabilities before adding patches. Compare BORE on/off, preemption modes, HZ 250/1000 builds, NO_HZ_FULL with housekeeping versus default, NUMA balancing on/off, THP always/madvise/never and supported mTHP sizes, compaction/defrag policies, MGLRU, DAMON off/on, zswap/zram and reclaim under controlled pressure. Test anonymous allocations separately from ordinary disk-backed model mmap; THP does not automatically cover all file mappings. HugeTLB requires explicit support/reservation. Avoid global affinity, huge-page reservation or swap disabling defaults. Record scheduler waits, migrations, faults, TLB events where available, memory bandwidth, PSI, GPU fence waits and end-to-end inference. Keep application flags fixed.
+Experimental builds use SmoothKernel's `VARIANT=` mode ([SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35)), which never emits `linux-image-smoothkernel` or `linux-libc-dev`.
 
-## Debian userspace
-Prefer selective ABI-compatible library variants over full distribution rebuild. glibc-hwcaps supports automatic x86-64-v2/v3/v4 shared library lookup with generic fallback. Use normal multiarch library directories and package ownership, matching SONAME/symbol versions, dependencies and security updates. It does not automatically optimize executables or statically linked libraries. Profile OpenBLAS, Mesa, libdrm, LLVM, libstdc++, allocators and glibc before rebuilding; existing runtime ISA dispatch may already optimize hot paths. No global allocator preload. Compare generic and optimized packages with unchanged application binaries. CPU-specific executables are separate optional packages/benchmark arms. Verify ISA support through OS-aware detection.
+## Settled kernel experiments
+
+- **BORE (`sched_bore=1` vs. `0`):** Delivered **+1.95%** Vulkan/RADV `tg128` (`57.58` vs. `56.48 t/s`) and stayed neutral on HIP (`+0.11%`).
+- **Dynamic preemption (`full` vs. `lazy`):** Neutral (`-0.21%` `tg128`). Kept `preempt=full`.
+- **BTF and `sched_ext`:** Kept disabled in production SmoothKernel.
+- **Clang 19 + ThinLTO + `CONFIG_X86_NATIVE_CPU=y` (`VARIANT=native-thinlto` and `VARIANT=rc6-bore-thinlto`):** On `7.2.15`, raised Radiance `c=8` throughput by **+2.1%** (`317.23` to `323.96 chunks/s`) and cut TTFT `p50` by **-4.0%**. On Linux `7.4-rc6` + BORE, set new records (**686.7 tok/s** at `c=8`, **194.1 tok/s** at `c=1`).
+
+## Userspace strategy
+
+Prefer portable runtime ISA dispatch (`GGML_BACKEND_DL`) and selective `glibc-hwcaps/x86-64-v3` shared libraries over rebuilding Debian core packages. Both are verified on Debian 13 glibc `2.41` with zero `LD_PRELOAD` ([USERSPACE-ABI-RESEARCH.md](USERSPACE-ABI-RESEARCH.md)).
 
 ## Native GPU packaging
-Debian Trixie contains librocblas0 depending on libamdhip64-5, evidence that distro ROCm components exist but not proof of a modern coherent Radeon stack. Resolve exact dependency closure and GPU code object targets before selecting Debian versus vendor packages. Never mix incompatible ROCm generations. Repeat for NVIDIA driver/CUDA and Intel NEO/IGC/Level Zero/SYCL. Use clean Trixie chroots, apt simulation, package manifests, runtime loader checks and physical compute tests. No dependency closure or physical tests completed in this pass.
+
+Debian Trixie's stock `librocblas0` links `libamdhip64-5` (ROCm 5.7), which is too old for current `llama.cpp` HIP. SmoothLLM pulls pinned ROCm `10.2` from AMD's native Debian 13 repository, Mesa `26.1.6` from `trixie-backports`, and opt-in CUDA `13.5` from NVIDIA's Debian 13 repository ([CHANNELS.md](CHANNELS.md)).
 
 ## References
-- https://github.com/RakuenSoftware/smoothkernel/blob/main/configs/smooth-amd64.config
-- https://github.com/RakuenSoftware/smoothkernel/blob/main/examples/smooth.env
-- https://wiki.cachyos.org/features/kernel/
-- https://wiki.cachyos.org/features/optimized_repos/
-- https://docs.kernel.org/dev-tools/autofdo.html
-- https://docs.kernel.org/dev-tools/propeller.html
-- https://docs.kernel.org/admin-guide/mm/transhuge.html
-- https://manpages.debian.org/testing/manpages/ld-linux.8.en.html
-- https://packages.debian.org/en/trixie/librocblas0
 
-Next: inspect actual build script and package dependency closure; run baseline physical benchmarks. No production kernel changes proposed without evidence.
+- [SmoothKernel `configs/smooth-amd64.config`](https://github.com/RakuenSoftware/smoothkernel/blob/main/configs/smooth-amd64.config)
+- [Linux AutoFDO](https://docs.kernel.org/dev-tools/autofdo.html) and [Propeller](https://docs.kernel.org/dev-tools/propeller.html)
+- [Linux Transparent Hugepages](https://docs.kernel.org/admin-guide/mm/transhuge.html)
+- [`ld.so(8)` (`glibc-hwcaps`)](https://manpages.debian.org/testing/manpages/ld-linux.8.en.html)

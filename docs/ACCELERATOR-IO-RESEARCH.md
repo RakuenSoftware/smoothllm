@@ -1,31 +1,35 @@
-# Accelerator memory and model I/O research
+# Accelerator memory, PCIe peer DMA, and model I/O
 
-Status: upstream documentation research; no physical tests or production changes.
+Multi-GPU tensor parallelism moves small activation buffers across PCIe on every transformer layer. The binding constraint is per-layer DMA latency and translation overhead, not just peak sequential disk speed.
+
+```mermaid
+flowchart LR
+    NVMe["Optane 960 GB NVMe (2.53 GiB/s)"] --> RAM["256 GiB DDR4 (NPS1, 4-ch interleaved)"]
+    RAM -->|"H2D: 13.06 -> 14.01 GB/s (+7.3% with iommu=pt)"| G0["RX 7900 XTX #0 (24 GiB VRAM, PCIe 4.0 x16)"]
+    G0 <-->|"P2P D2D: 13.25 -> 14.22 GB/s (+7.3% with iommu=pt)"| G1["RX 7900 XTX #1 (24 GiB VRAM, PCIe 4.0 x16)"]
+```
+
+## Settled measurements (2026-12-10, `.252`)
+
+- **IOMMU passthrough (`iommu=pt`):** Switching AMD-Vi from `Translated` to `Passthrough` raised `GPU0 -> GPU1` P2P bandwidth from `13.25` to **14.22 GB/s** (**+7.3%**) and pinned H2D from `13.06` to **14.01 GB/s** (**+7.3%**). On lockstep `tp=2` Radiance (`qwen4-iq6r`), that cut per-layer all-reduce overhead and raised throughput **+6.8% to +9.4%** (`c=1` to `c=8`). Shipped in `iso/hooks/configure.sh`.
+- **Optane 960 GB cold read-ahead:** Testing `read_ahead_kb` at `512`, `4096`, and `16384 KiB` on a `20.27 GiB` GGUF shard with dropped caches produced **2.53 GiB/s** (`8.01 s`) at every setting. Optane already saturates its hardware read ceiling; Radiance's ~`0.8 GB/s` load time (`64.4 s`) is CPU-side pinned-RAM unpacking, not block I/O.
+- **Hybrid 55.86 GiB MoE offload THP A/B:** Spilling `Qwen4-35B-A3B-Unbound-Q8_0` (`-ngl 32`) into 256 GiB DDR4 yielded `38.63 ± 0.18 t/s` (`madvise`), `38.53 ± 0.32 t/s` (`always`), and `38.88 ± 0.12 t/s` (`never`). Kept `THP=madvise`.
 
 ## GPU virtual memory and submission
-AMDGPU documents vm_fragment_size, vm_update_mode, sched_jobs, sched_hw_submission, rebar, svm_default_granularity and ASIC-specific user_queue. These are research candidates, not recommended defaults. Check exact pinned driver source and whether HIP/KFD or Vulkan DRM paths actually consume each parameter; HSA queues and DRM user queues differ. gttsize is deprecated; do not adopt old large-GTT tuning recipes. Preserve automatic ASIC defaults unless controlled experiments show benefit. Measure allocation failures, page faults, migration, fence latency, throughput, resets and correctness. HMM/SVM provides address-space and migration infrastructure, not unified physical bandwidth or automatic application offload.
 
-## PCIe and peer DMA
-Kernel PCI P2PDMA requires cooperating drivers and compatible routing; same-root/switch topology and ACS behavior matter, cross-root forwarding is not universally supported. Enable experimentally only after checking Kconfig dependencies and driver consumers. Do not disable ACS/IOMMU or force unsafe routing. Record PCI BDF, NUMA node, negotiated link width/speed, BAR aperture, firmware settings and runtime peer-access results. Compare direct peer versus staged copies, pinned/pageable buffers and concurrent transfers. Resizable BAR changes CPU-visible aperture, not VRAM capacity or guaranteed peer access. Device memory cgroups require actual driver support; do not promise universal VRAM quotas.
+`amdgpu` exposes `vm_fragment_size`, `vm_update_mode`, `sched_jobs`, `sched_hw_submission`, `rebar`, and `svm_default_granularity`. Treat all of them as controlled research knobs rather than defaults. `gttsize` is deprecated; do not carry forward old large-GTT recipes.
 
-## Model loading and storage
-Separate cold model loading, warm page-cache loading, GPU upload and steady-state inference. Compare ext4/XFS/Btrfs and optional ZFS with identical storage, file contents and durability settings; measure mmap faults, block I/O, CPU cost, cache residency and peak RAM. Evaluate per-device read_ahead_kb and none/mq-deadline where available; avoid global large readahead and production drop_caches. Use disposable benchmark hosts for cold-cache controls. MADV_POPULATE_READ and fadvise are application interfaces, not transparent global tuning. io_uring likewise requires application/library adoption. Do not build a model preloader or intercept application I/O. Evaluate ZFS ARC limits against available RAM and avoid claiming page-cache behavior is identical across filesystems.
+HMM and SVM provide shared virtual address space and page migration, not unified physical bandwidth. Resizable BAR enlarges the CPU-visible aperture without increasing VRAM capacity or guaranteeing peer access.
 
-NVIDIA GPUDirect Storage can bypass host bounce buffers but requires cuFile/cuObject-aware applications, supported hardware/filesystems and compatible driver stack; some local NVMe paths on CUDA 12.8+ do not require nvidia-fs. Compatibility mode may stage through host memory. Do not promise GDS for arbitrary consumer GPUs or ordinary mmap applications. Qualify optional GDS packages only for applications already supporting them; verify direct path using vendor diagnostics. Keep standard storage path first-class.
+## PCIe peer DMA and storage guardrails
 
-## Experiment order
-1. Read-only topology and driver diagnostics; verify peer access and transfer bandwidth.
-2. Cold/warm load baseline and GPU upload timing; compare filesystem and readahead settings individually.
-3. Controlled GPU memory pressure and host pinned-memory tests; capture faults, migration and resets.
-4. Only then evaluate driver parameter changes, PCI P2PDMA or optional GDS on supported hardware.
-5. Repeat unchanged application workloads and retain only measured, safe OS improvements.
+Kernel `PCI_P2PDMA` requires cooperating drivers and compatible root-complex routing. Never disable PCIe ACS to force peer routing; verify actual peer capability at runtime (`torch.cuda.can_device_access_peer(0, 1)` returned `True` on `.252` with ACS intact).
+
+For storage, separate cold load, warm page-cache load, GPU upload, and steady-state decode. `MADV_POPULATE_READ`, `fadvise`, `io_uring`, and NVIDIA GPUDirect Storage (`cuFile`) are application-level interfaces. SmoothLLM does not inject preloaders or intercept application I/O.
 
 ## Sources
-- https://docs.kernel.org/gpu/amdgpu/module-parameters.html
-- https://docs.kernel.org/driver-api/pci/p2pdma.html
-- https://docs.kernel.org/mm/hmm.html
-- https://docs.nvidia.com/gpudirect-storage/overview-guide/functional-overview.html
-- https://docs.nvidia.com/gpudirect-storage/design-guide/application-suitability.html
-- https://man7.org/linux/man-pages/man2/madvise.2.html
 
-Outstanding: exact driver source audit, physical GPU and storage benchmarks, GDS support matrix and generated kernel config validation. No kernel modifications.
+- [Linux `amdgpu` module parameters](https://docs.kernel.org/gpu/amdgpu/module-parameters.html)
+- [Linux PCI P2PDMA](https://docs.kernel.org/driver-api/pci/p2pdma.html) and [HMM](https://docs.kernel.org/mm/hmm.html)
+- [NVIDIA GPUDirect Storage overview](https://docs.nvidia.com/gpudirect-storage/overview-guide/functional-overview.html)
+- [`madvise(2)`](https://man7.org/linux/man-pages/man2/madvise.2.html)
