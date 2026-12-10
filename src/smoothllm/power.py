@@ -419,6 +419,7 @@ def execute_suspend_with_hooks(
     stopped_services: list[str] = []
     restarted_services: list[str] = []
     restart_errors: dict[str, str] = {}
+    tuned_reapplied: str | None = None
     sleep_rc: int | None = None
 
     try:
@@ -431,6 +432,16 @@ def execute_suspend_with_hooks(
         proc = subprocess.run(config.sleep_command, check=False)
         sleep_rc = proc.returncode
     finally:
+        # Re-apply active TuneD profile after S3 resume so amdgpu DPM=high
+        # (which resets to 'auto' across kernel suspend) is restored cleanly.
+        rc_t, out_t, _ = _run_cmd(["tuned-adm", "active"], timeout=10.0)
+        if rc_t == 0 and ":" in out_t:
+            active_prof = out_t.split(":", 1)[1].strip()
+            if active_prof:
+                rc_p, _, _ = _run_cmd(["tuned-adm", "profile", active_prof], timeout=30.0)
+                if rc_p == 0:
+                    tuned_reapplied = active_prof
+
         for svc in reversed(stopped_services):
             rc, out, err = _run_cmd(["systemctl", "start", svc], timeout=60.0)
             if rc == 0:
@@ -442,6 +453,7 @@ def execute_suspend_with_hooks(
         "dry_run": False,
         "stopped_services": stopped_services,
         "sleep_returncode": sleep_rc,
+        "tuned_reapplied": tuned_reapplied,
         "restarted_services": restarted_services,
         "restart_errors": restart_errors,
     }

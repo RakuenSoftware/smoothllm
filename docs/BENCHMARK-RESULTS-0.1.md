@@ -105,7 +105,24 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
 
 ---
 
-## 8. Power Management & Rollback Verification
+## 8. Deep-Dive Hardware & System Tuning Measurements (2026-12-10)
+
+1. **Multi-GPU Peer-to-Peer Bandwidth (2× RX 7900 XTX, `16 GT/s PCIe x16`, ReBAR, ACS off):**
+   - `torch.cuda.can_device_access_peer(0, 1)` and `(1, 0)`: **`True`**.
+   - `GPU0 → GPU1` D2D (256 MiB × 20): **`13.25 GB/s`**; `Host(pinned) → GPU0` H2D: **`13.06 GB/s`**.
+2. **`amdgpu` DPM & Power Profile (`power_dpm_force_performance_level`):**
+   - `COMPUTE` (`manual` + profile `5`) alone: `pp512 +2.84%`, `tg128 +0.17%` (`within_noise`).
+   - **`DPM=high` (`high`, applied by `smoothllm-performance/script.sh`):** `tg128` **`+10.57%`** (`67.22 ± 0.17` → **`74.33 ± 0.04 t/s`**, `improved`) and `pp512` up to **`2984.89 t/s`** (`+20.4%`).
+   - **S3 Resume Fix:** Because `amdgpu` resets `power_dpm_force_performance_level` to `auto` on S3 resume, `execute_suspend_with_hooks()` now re-applies the active TuneD profile via `tuned-adm profile <active>` on wake.
+3. **Optane 960 GB Cold Sequential Read-Ahead A/B (`20.27 GiB` shard, dropped caches):**
+   - `ra=512 KiB`: `2.53 GiB/s` (`8.01s`); `ra=4096 KiB`: `2.53 GiB/s` (`8.01s`); `ra=16384 KiB`: `2.53 GiB/s` (`8.01s`).
+   - Optane saturates its full `2.53 GiB/s` hardware read rate regardless of read-ahead; Radiance's ~0.8 GB/s load rate is CPU-side pinned-RAM/table unpacking, not storage I/O.
+4. **Dynamic Preemption (`CONFIG_PREEMPT_DYNAMIC=y`, `/sys/kernel/debug/sched/preempt`, `DPM=high`):**
+   - `preempt=full` vs. `preempt=lazy`: `pp512` `2984.89` vs. `2984.27 t/s` (`-0.02%`), `tg128` `68.30` vs. `68.15 t/s` (`-0.21%`) — `within_noise`. Keeping `preempt=full` default.
+
+---
+
+## 9. Power Management & Rollback Verification
 
 - **Idle Auto-Sleep + Pre/Post-Sleep Hooks + Wake-on-Demand:** Verified full cycle (`smoothllm-sleepd` stops `radiance.service` → S3 suspend `rc=0` → Wake-on-LAN via `smoothllm-wake proxy` on LXC `123` → automatic `radiance.service` restart → live inference).
 - **Rollback Readiness:** Last-known-good snapshot recorded at `/var/lib/smoothllm/snapshots/last-known-good.json`; `grub-reboot` verified live between `7.2.15-93-smoothkernel` and `6.12.121+deb13-amd64` with automatic return to default `7.2.15-93-smoothkernel`.
