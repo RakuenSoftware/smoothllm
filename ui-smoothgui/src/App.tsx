@@ -43,7 +43,7 @@ export function App() {
   const [radRawYaml, setRadRawYaml] = useState("");
 
   // Power policy form state
-  const [idleTimeout, setIdleTimeout] = useState("900");
+  const [idleTimeoutMin, setIdleTimeoutMin] = useState("15");
   const [pollInterval, setPollInterval] = useState("30");
   const [maxLoad, setMaxLoad] = useState("0.2");
   const [maxGpuBusy, setMaxGpuBusy] = useState("5");
@@ -103,7 +103,9 @@ export function App() {
       setRadRawYaml(rad.raw_yaml ?? "");
 
       const pc = (pw.config ?? {}) as Record<string, unknown>;
-      if (pc.idle_timeout_s !== undefined) setIdleTimeout(String(pc.idle_timeout_s));
+      if (pc.idle_timeout_s !== undefined) {
+        setIdleTimeoutMin(String(Math.max(1, Math.round(Number(pc.idle_timeout_s) / 60))));
+      }
       if (pc.poll_interval_s !== undefined) setPollInterval(String(pc.poll_interval_s));
       if (pc.max_load_per_core !== undefined) setMaxLoad(String(pc.max_load_per_core));
       if (pc.max_gpu_busy_percent !== undefined) setMaxGpuBusy(String(pc.max_gpu_busy_percent));
@@ -320,7 +322,14 @@ export function App() {
           </button>
         </div>
         <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-          <input type="number" value={idleTimeout} onChange={(e) => setIdleTimeout(e.target.value)} placeholder="idle_timeout_s" />
+          <input
+            type="number"
+            min={1}
+            step={1}
+            value={idleTimeoutMin}
+            onChange={(e) => setIdleTimeoutMin(e.target.value)}
+            placeholder="Idle timeout (min)"
+          />
           <input type="number" value={pollInterval} onChange={(e) => setPollInterval(e.target.value)} placeholder="poll_interval_s" />
           <input type="number" step="0.05" value={maxLoad} onChange={(e) => setMaxLoad(e.target.value)} placeholder="max_load_per_core" />
           <input type="number" value={maxGpuBusy} onChange={(e) => setMaxGpuBusy(e.target.value)} placeholder="max_gpu_busy_percent" />
@@ -338,7 +347,7 @@ export function App() {
             onClick={() =>
               void client
                 .updatePowerConfig({
-                  idle_timeout_s: Number(idleTimeout),
+                  idle_timeout_s: Math.max(60, Math.round(Number(idleTimeoutMin) * 60)),
                   poll_interval_s: Number(pollInterval),
                   max_load_per_core: Number(maxLoad),
                   max_gpu_busy_percent: Number(maxGpuBusy),

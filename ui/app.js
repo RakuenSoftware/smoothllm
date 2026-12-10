@@ -366,10 +366,11 @@
     const grid = document.createElement("div");
     grid.className = "form-grid";
 
-    const timeoutIn = document.createElement("input");
-    timeoutIn.type = "number";
-    timeoutIn.min = "1";
-    timeoutIn.value = String(cfg.idle_timeout_s ?? 900);
+    const timeoutMinIn = document.createElement("input");
+    timeoutMinIn.type = "number";
+    timeoutMinIn.min = "1";
+    timeoutMinIn.step = "1";
+    timeoutMinIn.value = String(Math.max(1, Math.round((cfg.idle_timeout_s ?? 900) / 60)));
 
     const pollIn = document.createElement("input");
     pollIn.type = "number";
@@ -402,7 +403,7 @@
     reqWolChk.type = "checkbox";
     reqWolChk.checked = Boolean(cfg.require_wol_armed ?? true);
 
-    grid.appendChild(makeField("Idle Timeout (s)", timeoutIn));
+    grid.appendChild(makeField("Idle Timeout (min)", timeoutMinIn));
     grid.appendChild(makeField("Poll Interval (s)", pollIn));
     grid.appendChild(makeField("Max Load / Core", loadIn));
     grid.appendChild(makeField("Max GPU Busy (%)", gpuBusyIn));
@@ -426,7 +427,7 @@
         const ports = portsIn.value.split(",").map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n) && n > 0);
         const stopServices = stopSvcsIn.value.split(",").map((s) => s.trim()).filter(Boolean);
         const res = await apiRequest("/api/v1/power/config", "POST", {
-          idle_timeout_s: Number(timeoutIn.value),
+          idle_timeout_s: Math.max(60, Math.round(Number(timeoutMinIn.value) * 60)),
           poll_interval_s: Number(pollIn.value),
           max_load_per_core: Number(loadIn.value),
           max_gpu_busy_percent: Number(gpuBusyIn.value),
