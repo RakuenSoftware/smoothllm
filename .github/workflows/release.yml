@@ -130,66 +130,14 @@ jobs:
     name: Build hybrid BIOS+UEFI Installer ISO (smoothiso)
     needs: [build, build-debs]
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install ISO build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            xorriso isolinux syslinux-common \
-            cpio gzip zstd \
-            dpkg-dev wget curl ca-certificates \
-            dosfstools debootstrap \
-            apt-utils gnupg debian-archive-keyring openssl
-
-      - name: Download built SmoothLLM .deb artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: smoothllm-release-debs
-          path: release-debs
-
-      - name: Read SmoothKernel version
-        id: kernel
-        run: echo "tag=$(tr -d '[:space:]' < iso/smoothkernel-version)" >> "$GITHUB_OUTPUT"
-
-      - name: Download pinned SmoothKernel debs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p smoothkernel-debs
-          gh release download "${{ steps.kernel.outputs.tag }}" \
-            --repo RakuenSoftware/smoothkernel \
-            --pattern "linux-image-[0-9]*_*_amd64.deb" \
-            --pattern "linux-headers-[0-9]*_*_amd64.deb" \
-            --pattern "linux-libc-dev_*_amd64.deb" \
-            --dir smoothkernel-debs \
-            --skip-existing
-
-      - name: Clone smoothiso
-        run: |
-          git clone --depth 1 \
-            https://github.com/RakuenSoftware/smoothiso.git \
-            "${{ github.workspace }}/../smoothiso"
-
-      - name: Build SmoothLLM installer ISO via smoothiso
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-          NODE_AUTH_TOKEN: ${{ github.token }}
-          SMOOTHISO_DIR: ${{ github.workspace }}/../smoothiso
-          SMOOTHKERNEL_DIR: ${{ github.workspace }}/smoothkernel-debs
-          SMOOTHLLM_DEBS_DIR: ${{ github.workspace }}/release-debs
-        run: |
-          ./iso/build-iso.sh "${VERSION}"
-          ls -lh iso/output/
-
-      - name: Upload built ISO artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: smoothllm-release-iso
-          path: iso/output/smoothllm-*.iso
-          if-no-files-found: error
+    uses: RakuenSoftware/smoothiso/.github/workflows/build-product-iso.yml@main
+    with:
+      product_id: smoothllm
+      version: ${{ needs.build.outputs.version }}
+      arch: amd64
+      debs_artifact: smoothllm-release-debs
+      iso_artifact_name: smoothllm-release-iso
+      use_shared_builder: true
 
   publish:
     name: Attest & publish release (.deb + .iso)
