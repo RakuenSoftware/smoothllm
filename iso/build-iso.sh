@@ -67,15 +67,27 @@ if [[ -z "$BASE_ISO" ]]; then
   BASE_ISO="${WORKDIR}/${ISO_NAME}"
 fi
 
-echo "==> Extracting install.amd/initrd.gz from base ISO..."
+echo "==> Extracting initrd images from base ISO..."
 mkdir -p "${WORKDIR}/initrd" "${WORKDIR}/overlay/smoothllm/debs"
-xorriso -osirrox on -indev "$BASE_ISO" \
-  -extract /install.amd/initrd.gz "${WORKDIR}/initrd.gz"
-
-echo "==> Embedding preseed.cfg into initrd.gz..."
 cp "${SCRIPT_DIR}/preseed.cfg" "${WORKDIR}/initrd/preseed.cfg"
 (cd "${WORKDIR}/initrd" && printf 'preseed.cfg\n' | cpio -H newc -o --quiet | gzip -9) \
-  >> "${WORKDIR}/initrd.gz"
+  > "${WORKDIR}/preseed.cpio.gz"
+
+INITRD_UPDATES=()
+for initrd_path in /install.amd/initrd.gz /install.amd/gtk/initrd.gz; do
+  local_name="${initrd_path#/}"
+  local_file="${WORKDIR}/initrd-${local_name//\//-}"
+  if xorriso -osirrox on -indev "$BASE_ISO" -extract "$initrd_path" "$local_file" 2>/dev/null; then
+    echo "==> Embedding preseed.cfg into ${initrd_path}..."
+    cat "${WORKDIR}/preseed.cpio.gz" >> "$local_file"
+    INITRD_UPDATES+=(-update "$local_file" "$initrd_path")
+  fi
+done
+
+if [[ ${#INITRD_UPDATES[@]} -eq 0 ]]; then
+  echo "ERROR: could not extract any initrd.gz from base ISO" >&2
+  exit 1
+fi
 
 echo "==> Staging SmoothLLM overlay (/smoothllm)..."
 cp "${SCRIPT_DIR}/product.env" "${WORKDIR}/overlay/smoothllm/product.env"
@@ -93,7 +105,7 @@ xorriso -indev "$BASE_ISO" \
   -outdev "$OUTPUT_ISO" \
   -volid "SMOOTHLLM_${PRODUCT_VERSION//[^A-Za-z0-9]/_}" \
   -boot_image any replay \
-  -update "${WORKDIR}/initrd.gz" /install.amd/initrd.gz \
+  "${INITRD_UPDATES[@]}" \
   -map "${WORKDIR}/overlay/smoothllm" /smoothllm \
   -commit
 
