@@ -17,6 +17,7 @@ from smoothllm.power import (
     PowerConfig,
     enable_wol,
     evaluate_sleep_eligibility,
+    execute_suspend_with_hooks,
     probe_power_status,
 )
 from smoothllm.system import collect_system_report
@@ -121,21 +122,33 @@ def _cmd_sleep_daemon(args: argparse.Namespace) -> int:
 
         if should_sleep:
             if args.dry_run:
+                res = execute_suspend_with_hooks(cfg, dry_run=True)
                 print(
                     f"[dry-run] host idle for {idle_s:.0f}s >= {cfg.idle_timeout_s}s; "
-                    f"would run: {' '.join(cfg.sleep_command)}",
+                    f"would stop {res['active_services_to_stop']} and run: {' '.join(cfg.sleep_command)}",
                     file=sys.stderr,
                     flush=True,
                 )
                 tracker.reset()
             else:
                 print(
-                    f"Host idle for {idle_s:.0f}s; suspending via: {' '.join(cfg.sleep_command)}",
+                    f"Host idle for {idle_s:.0f}s; suspending via: {' '.join(cfg.sleep_command)} "
+                    f"(pre-sleep stop list: {cfg.stop_services_before_sleep})",
                     file=sys.stderr,
                     flush=True,
                 )
                 tracker.reset()
-                subprocess.run(cfg.sleep_command, check=False)
+                try:
+                    res = execute_suspend_with_hooks(cfg, dry_run=False)
+                    print(
+                        f"Resumed from suspend (rc={res['sleep_returncode']}, "
+                        f"stopped={res['stopped_services']}, restarted={res['restarted_services']}, "
+                        f"errors={res['restart_errors']})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                except RuntimeError as exc:
+                    print(f"Suspend aborted: {exc}", file=sys.stderr, flush=True)
                 # After waking back up, reset idle timer cleanly
                 tracker.reset()
         elif not elig["eligible"] and args.verbose:

@@ -7,5 +7,6 @@
   "ignore_vram_residency": true,
   "watched_tcp_ports": [22, 8000, 8080, 11434],
   "require_wol_armed": true,
-  "sleep_command": ["systemctl", "suspend"]
+  "sleep_command": ["systemctl", "suspend"],
+  "stop_services_before_sleep": ["radiance.service"]
 }

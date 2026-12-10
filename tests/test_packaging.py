@@ -94,6 +94,8 @@ class TestPackaging(unittest.TestCase):
         unit = (REPO_ROOT / "packaging/systemd/smoothllm-admin.service").read_text(encoding="utf-8")
         self.assertIn("SMOOTHLLM_ADMIN_HOST=127.0.0.1", unit)
         self.assertIn("SMOOTHLLM_ADMIN_PORT=8420", unit)
+        self.assertIn("SMOOTHLLM_ADMIN_EXTRA_ARGS", unit)
+        self.assertIn("ReadWritePaths=/etc/smoothllm /etc/systemd/network", unit)
         self.assertIn("--ui-dir", unit)
 
         nginx = (REPO_ROOT / "packaging/nginx/smoothllm-admin.conf").read_text(encoding="utf-8")

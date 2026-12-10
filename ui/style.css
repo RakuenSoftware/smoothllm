@@ -36,7 +36,7 @@ header h1 { margin: 0; font-size: 1.25rem; }
 
 .controls { display: flex; gap: 0.5rem; align-items: center; }
 
-input, button {
+input, select, textarea, button {
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
@@ -45,11 +45,60 @@ input, button {
   font-size: 0.9rem;
 }
 
+textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  min-height: 110px;
+  resize: vertical;
+}
+
 button {
   cursor: pointer;
   border-color: var(--accent);
 }
 button:hover { background: #1c2430; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.danger { border-color: var(--fail); }
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.form-field input[type="checkbox"] {
+  width: auto;
+  align-self: flex-start;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+  align-items: center;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  border: 1px solid var(--border);
+  margin-right: 0.4rem;
+}
+.badge-ok { border-color: var(--pass); color: var(--pass); }
+.badge-warn { border-color: var(--fail); color: var(--fail); }
 
 main {
   display: grid;
