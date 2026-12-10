@@ -105,7 +105,7 @@ Start the local-only administration API and browser UI on loopback (`127.0.0.1:8
 smoothllm-admin --ui-dir /usr/share/smoothllm/ui
 ```
 
-To enable authenticated profile switching via the API, set a bearer token and pass `--allow-mutations`:
+To enable mutations (TuneD profile switching, static/DHCP network configuration, Radiance YAML & service control, and Power/WoL/Idle-Sleep policy editing) via the Web GUI and API, add `SMOOTHLLM_ADMIN_EXTRA_ARGS=--allow-mutations` to `/etc/default/smoothllm-admin` (or pass `--allow-mutations` with an optional bearer token):
 
 ```bash
 SMOOTHLLM_ADMIN_TOKEN="$(openssl rand -hex 24)" \
