@@ -1,7 +1,7 @@
 PYTHON ?= python3
 PYTHONPATH := src
 
-.PHONY: test check-scripts diag-inspect diag-json check-tuple matrix admin-dev clean
+.PHONY: test check-scripts diag-inspect diag-json check-tuple matrix ui-build admin-dev clean
 
 test:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m unittest discover -s tests -v
@@ -22,8 +22,12 @@ check-tuple:
 matrix:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.diag_cli matrix --tuples-dir tuples -o docs/SUPPORT-MATRIX.md
 
+ui-build:
+	cd ui-smoothgui && npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+	cd ui-smoothgui && npm run build
+
 admin-dev:
-	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.admin_cli --tuples-dir tuples --profile-dir packaging/tuned/profiles --ui-dir ui
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.admin_cli --tuples-dir tuples --profile-dir packaging/tuned/profiles --ui-dir $(if $(wildcard ui-smoothgui/dist/index.html),ui-smoothgui/dist,ui)
 
 clean:
 	find src tests -type d -name __pycache__ -exec rm -rf {} +
