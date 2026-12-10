@@ -92,11 +92,13 @@ class TestPackaging(unittest.TestCase):
 
     def test_admin_service_and_nginx_ports_avoid_llama_server_collision(self) -> None:
         unit = (REPO_ROOT / "packaging/systemd/smoothllm-admin.service").read_text(encoding="utf-8")
+        self.assertIn("SMOOTHLLM_ADMIN_HOST=127.0.0.1", unit)
         self.assertIn("SMOOTHLLM_ADMIN_PORT=8420", unit)
         self.assertIn("--ui-dir", unit)
 
         nginx = (REPO_ROOT / "packaging/nginx/smoothllm-admin.conf").read_text(encoding="utf-8")
         self.assertNotIn("listen 127.0.0.1:8080", nginx)
+        self.assertIn("listen 443 ssl http2;", nginx)
         self.assertIn("listen 80;", nginx)
         self.assertIn("http://127.0.0.1:8420", nginx)
 

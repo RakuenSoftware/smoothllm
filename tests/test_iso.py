@@ -65,21 +65,35 @@ class TestIsoWrapper(unittest.TestCase):
 
         subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/build-iso.sh")], check=True)
         subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/post-install.sh")], check=True)
+        for hook in ("embed.sh", "packages.sh", "configure.sh", "firstboot.sh"):
+            subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/hooks" / hook)], check=True)
+
+        kernel_ver = (REPO_ROOT / "iso/smoothkernel-version").read_text(encoding="utf-8").strip()
+        self.assertTrue(kernel_ver.startswith("v"), f"unexpected smoothkernel-version: {kernel_ver}")
 
         build_iso = (REPO_ROOT / "iso/build-iso.sh").read_text(encoding="utf-8")
-        self.assertIn("/install.amd/initrd.gz", build_iso)
-        self.assertIn("/install.amd/gtk/initrd.gz", build_iso)
+        self.assertIn("SMOOTHISO_DIR", build_iso)
+        self.assertIn("SMOOTHISO_OFFLINE=1", build_iso)
+        self.assertIn('PRODUCT_ID="smoothllm"', build_iso)
+        self.assertIn("linux-image-[0-9]*_", build_iso)
 
-        post_install = (REPO_ROOT / "iso/post-install.sh").read_text(encoding="utf-8")
-        self.assertIn("smoothllm-apt-config_*.deb", post_install)
-        self.assertIn("smoothllm-tools_*.deb", post_install)
-        self.assertIn("smoothllm-tuned-profiles_*.deb", post_install)
-        self.assertIn("usermod -aG sudo", post_install)
-        self.assertIn("systemctl enable smoothllm-admin.service", post_install)
-        self.assertIn("/etc/motd", post_install)
+        hooks_configure = (REPO_ROOT / "iso/hooks/configure.sh").read_text(encoding="utf-8")
+        self.assertIn("listen 443 ssl http2;", hooks_configure)
+        self.assertIn("listen 80;", hooks_configure)
+        self.assertIn("sudo,render,video", hooks_configure)
+        self.assertIn("systemctl enable smoothllm-admin.service", hooks_configure)
+
+        hooks_packages = (REPO_ROOT / "iso/hooks/packages.sh").read_text(encoding="utf-8")
+        self.assertIn("SMOOTHLLM_PACKAGES=", hooks_packages)
+        self.assertIn("sudo", hooks_packages)
+        self.assertIn("nginx", hooks_packages)
+        self.assertIn("smoothllm-apt-config", hooks_packages)
+        self.assertIn("smoothllm-tools", hooks_packages)
 
         release_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("build-iso:", release_wf)
+        self.assertIn("RakuenSoftware/smoothiso.git", release_wf)
+        self.assertIn("RakuenSoftware/smoothkernel", release_wf)
         self.assertIn("./iso/build-iso.sh", release_wf)
         self.assertIn("*.iso", release_wf)
 
