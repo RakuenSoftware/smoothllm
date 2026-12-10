@@ -3,8 +3,8 @@
   "tuple_id": "smoothllm-0.4-intel-sycl-vulkan-candidate",
   "milestone": "0.4",
   "tier": "experimental",
-  "checked_date": "2026-12-08",
-  "notes": "Candidate Milestone 0.4 tuple for Intel Arc A770/B580 and Core Ultra GPUs on Debian Trixie amd64 using in-tree xe/i915 drivers and Mesa ANV Vulkan (trixie-backports). SYCL/Level Zero qualification awaits physical Intel hardware and CI runners.",
+  "checked_date": "2026-12-10",
+  "notes": "Candidate Milestone 0.4 tuple for Intel Arc A770/B580 and Core/UHD iGPUs on Debian Trixie amd64 using in-tree xe/i915 drivers and Mesa ANV Vulkan (trixie-backports). Intel UHD Graphics 770 (RPL-S) verified in Debian 13 LXC with Mesa 26.1.6-1~bpo13+1 ANV Vulkan 1.4.354 (llama.cpp: 788.93 t/s pp512, 37.77 t/s tg128, 3/3 greedy determinism matching RTX 5080 CUDA hash) alongside Core i7-14700K GGML_BACKEND_DL (libggml-cpu-alderlake.so, 5.42x pp512 / 2.27x tg128 over x86-64-v1). Bare-metal SmoothKernel boot and SYCL/Level Zero qualification remain required before promotion.",
   "os": {
     "id": "debian",
     "version_codename": "trixie",

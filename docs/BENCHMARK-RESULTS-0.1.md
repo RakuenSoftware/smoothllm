@@ -126,3 +126,30 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
 
 - **Idle Auto-Sleep + Pre/Post-Sleep Hooks + Wake-on-Demand:** Verified full cycle (`smoothllm-sleepd` stops `radiance.service` → S3 suspend `rc=0` → Wake-on-LAN via `smoothllm-wake proxy` on LXC `123` → automatic `radiance.service` restart → live inference).
 - **Rollback Readiness:** Last-known-good snapshot recorded at `/var/lib/smoothllm/snapshots/last-known-good.json`; `grub-reboot` verified live between `7.2.15-93-smoothkernel` and `6.12.121+deb13-amd64` with automatic return to default `7.2.15-93-smoothkernel`.
+
+---
+
+## 10. Proxmox LXC Candidate Qualification: Intel i7-14700K, Intel UHD 770 & NVIDIA RTX 5080 (2026-12-10)
+
+> **Scope note:** Executed inside a temporary Debian 13 (`trixie`, `amd64`) LXC on a Proxmox VE hypervisor (`7.0.14-30-pve`, host NVIDIA driver `620.70.10`). Because these runs are LXC-virtualized rather than bare-metal SmoothKernel boots, [`0.3-rtx5080-cuda`](../tuples/0.3-rtx5080-cuda.json) and [`0.4-intel-sycl-vulkan`](../tuples/0.4-intel-sycl-vulkan.json) remain `experimental` per [SCOPE.md](SCOPE.md#support-tiers).
+
+- **Model:** `qwen2.5-0.5b-instruct-q4_k_m.gguf` (`462.96 MiB`, `630.17 M` params, sized to fit within the hypervisor's `1417 MiB` free RTX 5080 VRAM alongside active production containers).
+- **SmoothLLM NVIDIA APT Policy Verification:** Tested `packaging/apt/smoothllm-nvidia-cuda.sources` + `packaging/apt/91-smoothllm-nvidia-pins.pref` live against NVIDIA's `debian13/x86_64` repo:
+  - Blocked (`Pin-Priority: -1`, `Candidate: (none)`): `cuda`, `cuda-drivers`, `nvidia-kernel-dkms`.
+  - Pinned (`Pin-Priority: 900`): `nvidia-kernel-open-dkms` (`620.70.10-1`), `cuda-toolkit-13-5` (`13.5.1-1`).
+
+### GPU Backends (`-p 512 -n 128 -r 5 -ngl 99`)
+
+| Device & Stack | `pp512` | `tg128` | ABI Audit (`ldd`) | 3× Greedy Determinism (`--temp 0 --seed 42`) |
+|---|---:|---:|---|---|
+| **NVIDIA GeForce RTX 5080** (`sm_120`, CC `12.0`, CUDA `13.5.79`, driver `620.70.10`) | `62396.97 ± 11539.43 t/s` | **`935.51 ± 2.56 t/s`** | **PASS** (`0` missing; `libcudart`/`libcublas` `.13` from `/usr/local/cuda-13.5/lib64`) | **PASS** (`40fd5ef6…`) |
+| **Intel UHD Graphics 770** (RPL-S `0x8086:0xa780`, Mesa `26.1.6-1~bpo13+1` ANV Vulkan `1.4.354`) | `788.93 ± 0.80 t/s` | **`37.77 ± 0.11 t/s`** | **PASS** (`0` missing; `libvulkan.so.1`) | **PASS** (`40fd5ef6…`) |
+
+> Cross-vendor determinism check: NVIDIA RTX 5080 (CUDA 13.5 `sm_120`) and Intel UHD 770 (Mesa 26.1.6 ANV Vulkan) produced the **exact same SHA-256** (`40fd5ef62529430475218330fc432c746ce2b62bf86dea5a1deebc5f079f4691`) across all 3 repeats each.
+
+### Intel Core i7-14700K CPU (`x86-64-v3` + `avx_vnni`, 8-vCPU LXC, `-p 512 -n 128 -r 3 -t 8`)
+
+| Build | Dispatched Variant | `pp512` | `tg128` | Speedup vs. `x86-64-v1` |
+|---|---|---:|---:|---|
+| Generic `x86-64-v1` | static baseline | `44.91 ± 1.45 t/s` | `27.90 ± 5.01 t/s` | baseline |
+| Portable `GGML_BACKEND_DL` | `libggml-cpu-alderlake.so` (auto) | **`243.52 ± 4.22 t/s`** | **`63.20 ± 0.36 t/s`** | **`+442.2%` (`5.42×`) `pp512` / `+126.5%` (`2.27×`) `tg128`** |

@@ -3,8 +3,8 @@
   "tuple_id": "smoothllm-0.3-rtx5080-cuda-candidate",
   "milestone": "0.3",
   "tier": "experimental",
-  "checked_date": "2026-12-08",
-  "notes": "Candidate Milestone 0.3 tuple for NVIDIA RTX 5080 (GB203, Blackwell, sm_120) on Debian Trixie amd64 with SmoothKernel, nvidia-kernel-open-dkms, and CUDA 13.5 toolkit. CUDA 13.5 compute was verified in an LXC on driver 615.71.09, and nvidia-kernel-open-dkms 620.70.10 built against SmoothKernel 7.2.15-87 in a VM; bare-metal GPU boot and signed Secure Boot DKMS remain required before promotion.",
+  "checked_date": "2026-12-10",
+  "notes": "Candidate Milestone 0.3 tuple for NVIDIA RTX 5080 (GB203, Blackwell, sm_120) on Debian Trixie amd64 with SmoothKernel, nvidia-kernel-open-dkms, and CUDA 13.5 toolkit. Verified in Debian 13 LXC on host driver 620.70.10 with CUDA 13.5.79 (llama.cpp sm_120: 935.51 t/s tg128, 3/3 greedy determinism, 0 missing DSOs, and live APT pin enforcement blocking cuda/cuda-drivers/nvidia-kernel-dkms); nvidia-kernel-open-dkms 620.70.10 also built against SmoothKernel 7.2.15-87 in a VM. Bare-metal SmoothKernel boot and signed Secure Boot DKMS remain required before promotion.",
   "os": {
     "id": "debian",
     "version_codename": "trixie",
