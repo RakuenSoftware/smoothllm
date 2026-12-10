@@ -1,10 +1,10 @@
-# SmoothLLM SmoothKernel shared APT repository (smoothapt `common` suite)
+# SmoothLLM SmoothKernel & SmoothLLM APT repository (smoothapt `common` + `smoothllm` suites)
 # Keyring: https://updates.rakuensoftware.com/smooth-archive-keyring.gpg
 # Unpinned linux-image-smoothkernel / linux-headers-smoothkernel metapackages
 # remain blocked by /etc/apt/preferences.d/90-smoothllm-pins.pref.
 Types: deb
 URIs: https://updates.rakuensoftware.com/public
-Suites: common
+Suites: common smoothllm
 Components: main
 Architectures: amd64
 Signed-By: /etc/apt/keyrings/smooth-archive-keyring.gpg
