@@ -7,7 +7,7 @@ test:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m unittest discover -s tests -v
 
 check-scripts:
-	bash -n iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh iso/hooks/embed.sh iso/hooks/packages.sh iso/hooks/configure.sh iso/hooks/firstboot.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh scripts/qualify-vllm-rocm.sh
+	bash -n iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh iso/hooks/embed.sh iso/hooks/packages.sh iso/hooks/configure.sh iso/hooks/firstboot.sh packaging/tuned/profiles/smoothllm-performance/script.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh scripts/qualify-vllm-rocm.sh
 	sh -n debian/smoothllm-apt-config.postinst
 
 diag-inspect:

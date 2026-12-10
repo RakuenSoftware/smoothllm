@@ -120,10 +120,21 @@ def probe_topology(root: Path = Path("/")) -> dict[str, Any]:
                 }
             )
 
+    kfd_p2p_links = 0
+    kfd_nodes_dir = root / "sys/class/kfd/kfd/topology/nodes"
+    if kfd_nodes_dir.is_dir():
+        for p2p_dir in kfd_nodes_dir.glob("*/p2p_links"):
+            if p2p_dir.is_dir():
+                kfd_p2p_links += sum(1 for _ in p2p_dir.iterdir())
+
+    amd_gpu_count = sum(1 for g in gpus if g.get("vendor_id") == "0x1002")
+
     return {
         "schema_version": 1,
         "numa_nodes": [{"node": idx, "cpulist": cpulist} for idx, cpulist in sorted(numa_map.items())],
         "gpus": gpus,
+        "kfd_p2p_links": kfd_p2p_links,
+        "multi_gpu_p2p_missing": amd_gpu_count >= 2 and kfd_p2p_links == 0,
         "nvme_devices": nvme_devices,
         "network": {
             "tcp_congestion_control": _read_text(root / "proc/sys/net/ipv4/tcp_congestion_control"),

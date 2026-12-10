@@ -98,9 +98,14 @@ class TestPackaging(unittest.TestCase):
 
         nginx = (REPO_ROOT / "packaging/nginx/smoothllm-admin.conf").read_text(encoding="utf-8")
         self.assertNotIn("listen 127.0.0.1:8080", nginx)
-        self.assertIn("listen 443 ssl http2;", nginx)
+        self.assertIn("listen 443 ssl;", nginx)
+        self.assertIn("http2 on;", nginx)
         self.assertIn("listen 80;", nginx)
         self.assertIn("http://127.0.0.1:8420", nginx)
+
+        dpm_script = REPO_ROOT / "packaging/tuned/profiles/smoothllm-performance/script.sh"
+        self.assertTrue(dpm_script.is_file())
+        subprocess.run(["bash", "-n", str(dpm_script)], check=True)
 
     def test_apt_keyrings_bundled_in_debian_packaging(self) -> None:
         self.assertTrue((REPO_ROOT / "packaging/keys/smooth-archive-keyring.gpg").is_file())
