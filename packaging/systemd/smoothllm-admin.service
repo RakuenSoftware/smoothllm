@@ -5,7 +5,7 @@ After=network.target
 
 [Service]
 Type=simple
-Environment=SMOOTHLLM_ADMIN_HOST=0.0.0.0
+Environment=SMOOTHLLM_ADMIN_HOST=127.0.0.1
 Environment=SMOOTHLLM_ADMIN_PORT=8420
 Environment=SMOOTHLLM_ADMIN_UI_DIR=/usr/share/smoothllm/ui
 EnvironmentFile=-/etc/default/smoothllm-admin

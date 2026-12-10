@@ -1,115 +1,184 @@
-#!/usr/bin/env bash
-# Build a bootable hybrid BIOS+UEFI SmoothLLM Debian Trixie installer ISO.
-# Remasters the official Debian Trixie amd64 netinst ISO using xorriso replay,
-# embeds iso/preseed.cfg into install.amd/initrd.gz, and bundles SmoothLLM .deb packages.
+#!/bin/bash
+# Build a SmoothLLM installer ISO based on Debian 13 (Trixie) via smoothiso.
 #
-# Usage:
-#   iso/build-iso.sh --debs-dir <dir> --output <out.iso> [--base-iso <debian-netinst.iso>]
+# Usage: ./iso/build-iso.sh <version>
+#
+# Wraps the shared RakuenSoftware/smoothiso builder with SmoothLLM-specific
+# configuration and hooks under iso/hooks/, matching SmoothNAS and SmoothRouter.
+#
+# Required sibling repos (override with env vars if checked out elsewhere):
+#   ../smoothiso        — shared Debian-installer ISO builder
+#   ../smoothkernel     — SmoothKernel .deb artifacts (out/ directory)
+#
+# Override env vars:
+#   SMOOTHISO_DIR       override smoothiso checkout location
+#   SMOOTHKERNEL_DIR    override smoothkernel/out directory
+#   SMOOTHLLM_DEBS_DIR  directory containing built smoothllm-*.deb packages
+#   DEBIAN_MIRROR       Debian mirror URL
+#   DEB_ARCH            amd64 (default) or arm64
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# shellcheck source=iso/product.env
-source "${SCRIPT_DIR}/product.env"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+VERSION="${1:?Usage: ./iso/build-iso.sh <version>}"
 
-DEBS_DIR=""
-OUTPUT_ISO=""
-BASE_ISO=""
-DEBIAN_ISO_BASE_URL="${DEBIAN_ISO_BASE_URL:-https://cdimage.debian.org/debian-cd/current/amd64/iso-cd}"
+DEB_ARCH="${DEB_ARCH:-amd64}"
+case "$DEB_ARCH" in
+    amd64|arm64) ;;
+    *) echo "ERROR: unsupported DEB_ARCH '${DEB_ARCH}' (expected amd64 or arm64)" >&2; exit 1 ;;
+esac
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --debs-dir)
-      DEBS_DIR="$2"
-      shift 2
-      ;;
-    --output|-o)
-      OUTPUT_ISO="$2"
-      shift 2
-      ;;
-    --base-iso)
-      BASE_ISO="$2"
-      shift 2
-      ;;
-    *)
-      echo "Unknown option: $1" >&2
-      exit 2
-      ;;
-  esac
-done
+DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian}"
+DEBIAN_SUITE="${DEBIAN_SUITE:-trixie}"
+CACHE_DIR="${PROJECT_DIR}/iso/cache"
+WORK_DIR="${PROJECT_DIR}/iso/work"
+OUTPUT_DIR="${PROJECT_DIR}/iso/output"
+ISO_FILE="${ISO_OUTPUT_FILE:-${OUTPUT_DIR}/smoothllm-${VERSION}-${DEB_ARCH}.iso}"
+HOOKS_DIR="${SCRIPT_DIR}/hooks"
+SMOOTHISO_DIR="${SMOOTHISO_DIR:-${PROJECT_DIR}/../smoothiso}"
+SMOOTHKERNEL_DIR="${SMOOTHKERNEL_DIR:-${PROJECT_DIR}/../smoothkernel/out}"
+SMOOTHLLM_DEBS_DIR="${SMOOTHLLM_DEBS_DIR:-${PROJECT_DIR}/release-debs}"
 
-if [[ -z "$OUTPUT_ISO" ]]; then
-  OUTPUT_ISO="${REPO_ROOT}/${PRODUCT_ID}-${PRODUCT_VERSION}-${DEBIAN_ARCH}.iso"
-fi
-
-for bin in xorriso cpio gzip curl sha512sum; do
-  if ! command -v "$bin" >/dev/null 2>&1; then
-    echo "ERROR: required tool '$bin' not found" >&2
-    exit 2
-  fi
-done
-
-WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
-
-if [[ -z "$BASE_ISO" ]]; then
-  echo "==> Discovering latest Debian 13 (${DEBIAN_ARCH}) netinst ISO..."
-  curl -fsSL "${DEBIAN_ISO_BASE_URL}/SHA512SUMS" -o "${WORKDIR}/SHA512SUMS"
-  ISO_NAME="$(awk '/debian-13\.[0-9.]+-amd64-netinst\.iso$/ {print $2; exit}' "${WORKDIR}/SHA512SUMS")"
-  if [[ -z "$ISO_NAME" ]]; then
-    echo "ERROR: could not find debian-13.*-amd64-netinst.iso in SHA512SUMS" >&2
+# Packages iso/hooks/packages.sh installs, read from the hook itself so the
+# list lives in one place and is resolved into the ISO's offline repository.
+SMOOTHLLM_PACKAGES=$(sed -n 's/^SMOOTHLLM_PACKAGES="\(.*\)"$/\1/p' "${HOOKS_DIR}/packages.sh")
+if [ -z "$SMOOTHLLM_PACKAGES" ]; then
+    echo "ERROR: SMOOTHLLM_PACKAGES not found in ${HOOKS_DIR}/packages.sh" >&2
     exit 1
-  fi
-  echo "==> Downloading ${ISO_NAME}..."
-  curl -fsSL "${DEBIAN_ISO_BASE_URL}/${ISO_NAME}" -o "${WORKDIR}/${ISO_NAME}"
-  echo "==> Verifying SHA-512 checksum..."
-  (cd "$WORKDIR" && grep " ${ISO_NAME}$" SHA512SUMS | sha512sum -c -)
-  BASE_ISO="${WORKDIR}/${ISO_NAME}"
 fi
 
-echo "==> Extracting initrd images from base ISO..."
-mkdir -p "${WORKDIR}/initrd" "${WORKDIR}/overlay/smoothllm/debs"
-cp "${SCRIPT_DIR}/preseed.cfg" "${WORKDIR}/initrd/preseed.cfg"
-(cd "${WORKDIR}/initrd" && printf 'preseed.cfg\n' | cpio -H newc -o --quiet | gzip -9) \
-  > "${WORKDIR}/preseed.cpio.gz"
+echo "=== SmoothLLM ISO Builder ${VERSION} (${DEB_ARCH}) ==="
+echo "    Output: ${ISO_FILE}"
 
-INITRD_UPDATES=()
-for initrd_path in /install.amd/initrd.gz /install.amd/gtk/initrd.gz; do
-  local_name="${initrd_path#/}"
-  local_file="${WORKDIR}/initrd-${local_name//\//-}"
-  if xorriso -osirrox on -indev "$BASE_ISO" -extract "$initrd_path" "$local_file" 2>/dev/null; then
-    echo "==> Embedding preseed.cfg into ${initrd_path}..."
-    cat "${WORKDIR}/preseed.cpio.gz" >> "$local_file"
-    INITRD_UPDATES+=(-update "$local_file" "$initrd_path")
-  fi
-done
-
-if [[ ${#INITRD_UPDATES[@]} -eq 0 ]]; then
-  echo "ERROR: could not extract any initrd.gz from base ISO" >&2
-  exit 1
+if [ ! -d "$SMOOTHISO_DIR" ]; then
+    echo "ERROR: smoothiso not found at ${SMOOTHISO_DIR}" >&2
+    echo "       Set SMOOTHISO_DIR or check out smoothiso next to this repo." >&2
+    exit 1
+fi
+if [ ! -d "$HOOKS_DIR" ]; then
+    echo "ERROR: hooks directory not found at ${HOOKS_DIR}" >&2
+    exit 1
 fi
 
-echo "==> Staging SmoothLLM overlay (/smoothllm)..."
-cp "${SCRIPT_DIR}/product.env" "${WORKDIR}/overlay/smoothllm/product.env"
-cp "${SCRIPT_DIR}/post-install.sh" "${WORKDIR}/overlay/smoothllm/post-install.sh"
-chmod 0755 "${WORKDIR}/overlay/smoothllm/post-install.sh"
-if [[ -n "$DEBS_DIR" ]] && compgen -G "${DEBS_DIR}/*.deb" >/dev/null; then
-  cp "${DEBS_DIR}"/*.deb "${WORKDIR}/overlay/smoothllm/debs/"
+# Generate a unique temporary unattended credential if none was supplied.
+if [ -z "${AUTO_INSTALL_PASSWORD:-}" ]; then
+    AUTO_INSTALL_PASSWORD=$(openssl rand -hex 24)
+fi
+export AUTO_INSTALL_PASSWORD
+
+mkdir -p "${CACHE_DIR}" "${WORK_DIR}" "${OUTPUT_DIR}"
+
+# ---- Locate pinned SmoothKernel artifacts (never unpinned metapackages) ----
+
+pick_artifact() {
+    local pattern="$1"
+    local exclude="${2:-}"
+    local selected=""
+    # shellcheck disable=SC2086
+    for path in $pattern; do
+        [ -f "$path" ] || continue
+        [ -n "$exclude" ] && [[ "$path" == *"$exclude"* ]] && continue
+        selected="$path"
+    done
+    [ -n "$selected" ] && { printf '%s\n' "$selected"; return 0; }
+    return 1
+}
+
+KERNEL_IMAGE_DEB=$(pick_artifact "${SMOOTHKERNEL_DIR}/linux-image-[0-9]*_*_${DEB_ARCH}.deb" "-dbg_") || {
+    echo "ERROR: pinned SmoothKernel image .deb not found under ${SMOOTHKERNEL_DIR}" >&2
+    exit 1
+}
+KERNEL_HEADERS_DEB=$(pick_artifact "${SMOOTHKERNEL_DIR}/linux-headers-[0-9]*_*_${DEB_ARCH}.deb") || {
+    echo "ERROR: pinned SmoothKernel headers .deb not found under ${SMOOTHKERNEL_DIR}" >&2
+    exit 1
+}
+KERNEL_LIBC_DEB=$(pick_artifact "${SMOOTHKERNEL_DIR}/linux-libc-dev_*_${DEB_ARCH}.deb") || {
+    echo "ERROR: SmoothKernel linux-libc-dev .deb not found under ${SMOOTHKERNEL_DIR}" >&2
+    exit 1
+}
+
+# ---- Locate built SmoothLLM core .deb packages ----
+
+SMOOTHLLM_APT_DEB=$(pick_artifact "${SMOOTHLLM_DEBS_DIR}/smoothllm-apt-config_*.deb") || {
+    echo "ERROR: smoothllm-apt-config .deb not found under ${SMOOTHLLM_DEBS_DIR}" >&2
+    exit 1
+}
+SMOOTHLLM_TOOLS_DEB=$(pick_artifact "${SMOOTHLLM_DEBS_DIR}/smoothllm-tools_*.deb") || {
+    echo "ERROR: smoothllm-tools .deb not found under ${SMOOTHLLM_DEBS_DIR}" >&2
+    exit 1
+}
+SMOOTHLLM_TUNED_DEB=$(pick_artifact "${SMOOTHLLM_DEBS_DIR}/smoothllm-tuned-profiles_*.deb") || {
+    echo "ERROR: smoothllm-tuned-profiles .deb not found under ${SMOOTHLLM_DEBS_DIR}" >&2
+    exit 1
+}
+
+# ---- Stage payload into a temp dir (embedded in initrd by hooks/embed.sh) ----
+
+payload_dir="$(mktemp -d)"
+build_tmp="$(mktemp -d)"
+trap 'rm -rf "${payload_dir:-}" "${build_tmp:-}"' EXIT
+
+deb_pool_name() {
+    local v
+    v=$(dpkg-deb -f "$1" Version)
+    printf '%s_%s_%s.deb\n' "$(dpkg-deb -f "$1" Package)" "${v#*:}" "$(dpkg-deb -f "$1" Architecture)"
+}
+
+cat > "${payload_dir}/package-manifest" <<EOF
+SMOOTHLLM_DEB_ARCH=${DEB_ARCH}
+SMOOTHKERNEL_IMAGE_PACKAGE=$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Package)
+SMOOTHKERNEL_HEADERS_PACKAGE=$(dpkg-deb -f "$KERNEL_HEADERS_DEB" Package)
+SMOOTHKERNEL_LIBC_PACKAGE=$(dpkg-deb -f "$KERNEL_LIBC_DEB" Package)
+SMOOTHKERNEL_IMAGE_FILENAME=$(deb_pool_name "$KERNEL_IMAGE_DEB")
+SMOOTHKERNEL_HEADERS_FILENAME=$(deb_pool_name "$KERNEL_HEADERS_DEB")
+SMOOTHKERNEL_LIBC_FILENAME=$(deb_pool_name "$KERNEL_LIBC_DEB")
+EOF
+
+# Keep Debian kernels out of the offline repository so only SmoothKernel ships.
+offline_prefs="${build_tmp}/offline-preferences"
+cat > "$offline_prefs" <<'PREF'
+Package: linux-image-* linux-headers-*
+Pin: release o=Debian
+Pin-Priority: -1
+PREF
+
+GPU_FIRMWARE_PKGS=""
+GPU_FIRMWARE_SUBDIRS=""
+if [ "$DEB_ARCH" = "amd64" ]; then
+    GPU_FIRMWARE_PKGS="firmware-amd-graphics firmware-intel-graphics"
+    GPU_FIRMWARE_SUBDIRS="amdgpu i915"
 fi
 
-mkdir -p "$(dirname "$OUTPUT_ISO")"
-rm -f "$OUTPUT_ISO"
+# ---- Invoke shared smoothiso builder ----
 
-echo "==> Building hybrid BIOS+UEFI SmoothLLM ISO: ${OUTPUT_ISO}"
-xorriso -indev "$BASE_ISO" \
-  -outdev "$OUTPUT_ISO" \
-  -volid "SMOOTHLLM_${PRODUCT_VERSION//[^A-Za-z0-9]/_}" \
-  -boot_image any replay \
-  "${INITRD_UPDATES[@]}" \
-  -map "${WORKDIR}/overlay/smoothllm" /smoothllm \
-  -commit
-
-echo "==> Verifying generated ISO table of contents..."
-xorriso -indev "$OUTPUT_ISO" -find /smoothllm -exec lsdl --
-
-echo "==> ISO build complete: ${OUTPUT_ISO}"
+echo "  Invoking smoothiso..."
+(
+    cd "$SMOOTHISO_DIR"
+    SMOOTHLLM_PAYLOAD_DIR="$payload_dir" \
+    SMOOTHISO_OFFLINE=1 \
+    OFFLINE_EXTRA_PACKAGES="zstd xz-utils apt-utils dpkg-dev ${SMOOTHLLM_PACKAGES}" \
+    OFFLINE_EXTRA_DEBS="${KERNEL_IMAGE_DEB} ${KERNEL_HEADERS_DEB} ${KERNEL_LIBC_DEB} ${SMOOTHLLM_APT_DEB} ${SMOOTHLLM_TOOLS_DEB} ${SMOOTHLLM_TUNED_DEB}" \
+    OFFLINE_APT_PREFERENCES="$offline_prefs" \
+    INSTALLER_OPTIONAL_FILESYSTEM_PACKAGES="" \
+    INSTALLER_KERNEL_PACKAGES="" \
+    INSTALLER_KERNEL_DEB="$KERNEL_IMAGE_DEB" \
+    INSTALLER_BROWSER_DEFERRED=1 \
+    INSTALLER_GPU_FIRMWARE_PKGS="$GPU_FIRMWARE_PKGS" \
+    INSTALLER_GPU_FIRMWARE_SUBDIRS="$GPU_FIRMWARE_SUBDIRS" \
+    ARCH="$DEB_ARCH" \
+    PRODUCT_NAME="SmoothLLM" \
+    PRODUCT_ID="smoothllm" \
+    PRODUCT_HOSTNAME="smoothllm" \
+    DATA_DIR="/var/lib/smoothllm" \
+    TLS_DIR="/etc/smoothllm/tls" \
+    HOOKS_DIR="$HOOKS_DIR" \
+    CACHE_DIR="$CACHE_DIR" \
+    WORK_DIR="$WORK_DIR" \
+    ISO_OUTPUT_FILE="$ISO_FILE" \
+    VERSION="$VERSION" \
+    DEBIAN_MIRROR="$DEBIAN_MIRROR" \
+    DEBIAN_SUITE="$DEBIAN_SUITE" \
+    BOOT_MENU_TITLE="SmoothLLM Install" \
+    ISO_LABEL="SMOOTHLLM" \
+    ./build-iso.sh
+)
