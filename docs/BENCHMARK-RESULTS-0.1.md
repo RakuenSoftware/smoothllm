@@ -119,12 +119,22 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
    - Optane saturates its full `2.53 GiB/s` hardware read rate regardless of read-ahead; Radiance's ~0.8 GB/s load rate is CPU-side pinned-RAM/table unpacking, not storage I/O.
 4. **Dynamic Preemption (`CONFIG_PREEMPT_DYNAMIC=y`, `/sys/kernel/debug/sched/preempt`, `DPM=high`):**
    - `preempt=full` vs. `preempt=lazy`: `pp512` `2984.89` vs. `2984.27 t/s` (`-0.02%`), `tg128` `68.30` vs. `68.15 t/s` (`-0.21%`) — `within_noise`. Keeping `preempt=full` default.
+5. **Hybrid CPU+GPU MoE Offload & THP A/B (`55.86 GiB Qwen4-35B-A3B-Unbound-Q8_0`, `-ngl 32 -t 32`, `r=3`, NPS1 single-NUMA hardware-interleaved 256 GiB DDR4):**
+   - `THP=madvise` (default): `pp512` `738.21 ± 32.89 t/s`, `tg128` `38.63 ± 0.18 t/s`.
+   - `THP=always` (`defrag=defer+madvise`): `pp512` `740.49 ± 50.24 t/s` (`+0.31%`), `tg128` `38.53 ± 0.32 t/s` (`-0.26%`, `within_noise`).
+   - `THP=never`: `pp512` `736.65 ± 28.95 t/s` (`-0.21%`), `tg128` `38.88 ± 0.12 t/s` (`+0.65%`, `within_noise`).
+   - **Takeaway:** Keeping `THP=madvise` default avoids `khugepaged` compaction spikes with zero throughput loss on >48 GiB hybrid offload.
+6. **Radiance `i8@8` Serving-Latency Sweep (`smoothllm-bench serve`, `qwen4-iq6r`, `max_tokens=128`) & `net1` 10GbE Coalescing A/B:**
+   - `c=1` (`6/6 OK`): `72.62 chunks/s`, TTFT `p50` `29.60 ms` (`p99` `29.74 ms`), ITL `p50` `13.11 ms` (`p99` `14.58 ms`).
+   - `c=4` (`12/12 OK`): `200.24 chunks/s` (`3.71 req/s`), TTFT `p50` `55.54 ms` (`p99` `82.72 ms`), ITL `p50` `18.11 ms` (`p99` `37.21 ms`).
+   - `c=8` (`24/24 OK`): **`297.06 chunks/s`** (`5.48 req/s`), TTFT `p50` `76.92 ms` (`p99` `89.91 ms`), ITL `p50` `24.87 ms` (`p99` `47.13 ms`).
+   - `net1` (`atlantic` 10GbE) LAN coalescing (`.253` → `.252:8000`, `n=12`): default (`rx=112µs, tx=510µs`) `ttft_p50=29.79 ms` / `itl_p50=14.21 ms` (`p99=15.07 ms`) vs. low-latency (`16/16µs`) `ttft_p50=29.77 ms` / `itl_p50=14.22 ms` (`p99=14.95 ms`) — `within_noise`; keeping driver default coalescing.
 
 ---
 
 ## 9. Power Management & Rollback Verification
 
-- **Idle Auto-Sleep + Pre/Post-Sleep Hooks + Wake-on-Demand:** Verified full cycle (`smoothllm-sleepd` stops `radiance.service` → S3 suspend `rc=0` → Wake-on-LAN via `smoothllm-wake proxy` on LXC `123` → automatic `radiance.service` restart → live inference).
+- **Idle Auto-Sleep + Pre/Post-Sleep Hooks + Wake-on-Demand:** Verified full cycle (`smoothllm-sleepd` stops `radiance.service` → re-arms `wol g` on all physical NICs to prevent `r8169` dropping `Wake-on: d` → S3 suspend `rc=0` → Wake-on-LAN via `smoothllm-wake proxy` on LXC `123` → re-arms `wol g` & re-applies active TuneD profile → automatic `radiance.service` restart → live inference).
 - **Rollback Readiness:** Last-known-good snapshot recorded at `/var/lib/smoothllm/snapshots/last-known-good.json`; `grub-reboot` verified live between `7.2.15-93-smoothkernel` and `6.12.121+deb13-amd64` with automatic return to default `7.2.15-93-smoothkernel`.
 
 ---

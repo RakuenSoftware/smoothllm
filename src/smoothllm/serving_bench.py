@@ -47,9 +47,10 @@ def _extract_sse_delta_text(line: str) -> str | None:
     if not choices:
         return None
     delta = choices[0].get("delta") or {}
-    content = delta.get("content")
-    if isinstance(content, str) and content:
-        return content
+    for key in ("content", "reasoning_content", "reasoning"):
+        chunk = delta.get(key)
+        if isinstance(chunk, str) and chunk:
+            return chunk
     text = choices[0].get("text")
     if isinstance(text, str) and text:
         return text

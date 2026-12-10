@@ -4,7 +4,7 @@ Status: design hypotheses and settled findings ([evidence standard](SCOPE.md#evi
 
 > **Settled measurements (2026-12-10, see [BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md)):**
 > - **Shipped (measured >2σ win):** SmoothKernel `7.2.15-93` over Debian 13 `6.12.121` (**+43.24%** HIP `tg128`, **+1.95%** Vulkan `tg128`); BORE `sched_bore=1` (**+1.95%** Vulkan `tg128`, neutral on HIP); `amdgpu` `DPM=high` via `smoothllm-performance` (**+10.57%** HIP `tg128`, re-applied on S3 resume); portable `GGML_BACKEND_DL` CPU dispatch (**+144.5%** AMD `pp64`, **+442.2%** Intel i7-14700K `pp512`).
-> - **Kept default / not shipped (within noise or unnecessary overhead):** `preempt=lazy` vs. `preempt=full` (`-0.21%`, noise); Optane `ra=512/4096/16384 KiB` (all saturate `2.53 GiB/s`); BTF & `sched_ext` (kept disabled).
+> - **Kept default / not shipped (within noise or unnecessary overhead):** `preempt=lazy` vs. `preempt=full` (`-0.21%`, noise); `THP=always` vs. `madvise` on 56 GiB hybrid offload (`-0.26%`, noise); `net1` 10GbE low-latency coalescing `16µs` vs. `112/510µs` (`0.01 ms`, noise); Optane `ra=512/4096/16384 KiB` (all saturate `2.53 GiB/s`); BTF & `sched_ext` (kept disabled).
 
 ## Shared kernel
 

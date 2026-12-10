@@ -423,6 +423,13 @@ def execute_suspend_with_hooks(
     sleep_rc: int | None = None
 
     try:
+        # Re-arm MagicPacket WoL on all physical Ethernet NICs immediately before
+        # suspend (some drivers like r8169 reset Wake-on to 'd' across boot/resume).
+        try:
+            enable_wol()
+        except (ValueError, RuntimeError, OSError):
+            pass
+
         for svc in active_services:
             rc, out, err = _run_cmd(["systemctl", "stop", svc], timeout=60.0)
             if rc != 0:
@@ -432,6 +439,12 @@ def execute_suspend_with_hooks(
         proc = subprocess.run(config.sleep_command, check=False)
         sleep_rc = proc.returncode
     finally:
+        # Re-arm WoL after resume so NICs remain ready for the next sleep cycle.
+        try:
+            enable_wol()
+        except (ValueError, RuntimeError, OSError):
+            pass
+
         # Re-apply active TuneD profile after S3 resume so amdgpu DPM=high
         # (which resets to 'auto' across kernel suspend) is restored cleanly.
         rc_t, out_t, _ = _run_cmd(["tuned-adm", "active"], timeout=10.0)

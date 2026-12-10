@@ -9,7 +9,12 @@ import unittest
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from smoothllm.serving_bench import compare_serving_runs, percentile, run_serving_benchmark
+from smoothllm.serving_bench import (
+    _extract_sse_delta_text,
+    compare_serving_runs,
+    percentile,
+    run_serving_benchmark,
+)
 
 
 class _MockSSEHandler(BaseHTTPRequestHandler):
@@ -33,6 +38,21 @@ class _MockSSEHandler(BaseHTTPRequestHandler):
 
 
 class TestServingBench(unittest.TestCase):
+    def test_extract_sse_delta_text_supports_content_and_reasoning(self) -> None:
+        self.assertEqual(
+            _extract_sse_delta_text('data: {"choices":[{"delta":{"content":"hi"}}]}'),
+            "hi",
+        )
+        self.assertEqual(
+            _extract_sse_delta_text('data: {"choices":[{"delta":{"reasoning_content":"think"}}]}'),
+            "think",
+        )
+        self.assertEqual(
+            _extract_sse_delta_text('data: {"choices":[{"delta":{"reasoning":"step"}}]}'),
+            "step",
+        )
+        self.assertIsNone(_extract_sse_delta_text("data: [DONE]"))
+
     def test_percentile_interpolation(self) -> None:
         self.assertAlmostEqual(percentile([10.0, 20.0, 30.0, 40.0], 50), 25.0)
         self.assertAlmostEqual(percentile([10.0], 99), 10.0)

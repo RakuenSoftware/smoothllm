@@ -171,6 +171,8 @@ class TestPowerManagement(unittest.TestCase):
             return (0, "", "")
 
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
+            "smoothllm.power.enable_wol", return_value={"actions": []}
+        ) as wol_mock, mock.patch(
             "smoothllm.power.subprocess.run", return_value=mock.Mock(returncode=0)
         ) as suspend_mock:
             res = execute_suspend_with_hooks(cfg, dry_run=False)
@@ -179,6 +181,7 @@ class TestPowerManagement(unittest.TestCase):
         self.assertEqual(res["restarted_services"], ["radiance.service"])
         self.assertEqual(res["tuned_reapplied"], "smoothllm-performance")
         self.assertEqual(res["sleep_returncode"], 0)
+        self.assertEqual(wol_mock.call_count, 2)
         suspend_mock.assert_called_once_with(["systemctl", "suspend"], check=False)
         self.assertIn(["systemctl", "stop", "radiance.service"], calls)
         self.assertIn(["tuned-adm", "profile", "smoothllm-performance"], calls)
@@ -187,6 +190,8 @@ class TestPowerManagement(unittest.TestCase):
         # Even if suspend raises, finally block must restart stopped services
         calls.clear()
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
+            "smoothllm.power.enable_wol", return_value={"actions": []}
+        ), mock.patch(
             "smoothllm.power.subprocess.run", side_effect=OSError("suspend error")
         ):
             with self.assertRaises(OSError):
@@ -208,6 +213,7 @@ class TestPowerManagement(unittest.TestCase):
         power_json = json.loads((REPO_ROOT / "packaging/power/power.json").read_text(encoding="utf-8"))
         self.assertIn("radiance.service", power_json["stop_services_before_sleep"])
         udev = (REPO_ROOT / "packaging/udev/71-smoothllm-wol.rules").read_text(encoding="utf-8")
+        self.assertIn('ACTION=="add|move"', udev)
         self.assertIn('KERNEL=="en*|eth*|net*"', udev)
 
 
