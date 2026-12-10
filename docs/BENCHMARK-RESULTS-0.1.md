@@ -73,7 +73,37 @@ Recorded **2026-12-10** on the dedicated bare-metal SmoothLLM reference host fol
 
 ---
 
-## 6. Power Management & Rollback Verification
+## 6. Milestone 0.3: BORE Scheduler Isolation & BTF / `sched_ext` Decision
+
+Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.15-93-smoothkernel` kernel, identical binaries, identical `Qwen4-35B-A3B-Unbound-Q6_K` model, and identical `smoothllm-performance` TuneD profile (`--require-idle`, `r=5`):
+
+| Backend | Test | BORE Off (`sched_bore=0`) | BORE On (`sched_bore=1`) | Delta | Verdict (`2.0σ`) |
+|---|---|---:|---:|---:|---|
+| **HIP** (`ROCm 10.2`) | `pp512` | `2554.32 ± 64.15 t/s` | `2478.45 ± 70.55 t/s` | `-2.97%` | `within_noise` |
+| **HIP** (`ROCm 10.2`) | `tg128` | `67.15 ± 0.16 t/s` | `67.22 ± 0.17 t/s` | `+0.11%` | `within_noise` |
+| **Vulkan/RADV** (`Mesa 26.1.6`) | `pp512` | `2578.20 ± 54.28 t/s` | `2609.11 ± 18.52 t/s` | `+1.20%` | `within_noise` |
+| **Vulkan/RADV** (`Mesa 26.1.6`) | `tg128` | `56.48 ± 0.04 t/s` | **`57.58 ± 0.06 t/s`** | **`+1.95%`** | **`improved`** |
+
+- **Takeaway:** 100% of the `+1.95%` Vulkan/RADV `tg128` uplift over stock Debian 13 (`56.48` → `57.58 t/s`) is attributable to BORE (`sched_bore=1`) improving bursty CPU↔GPU command submission, with zero regression on HIP (`+0.11%`, within noise). The `+43.24%` HIP `tg128` uplift over stock Debian 13 `6.12.121` comes from the Linux `7.2.15` `amdgpu`/KFD driver stack + `HZ=1000` / preemption.
+- **BTF & `sched_ext` Decision:** Keep BTF and `sched_ext` **disabled** in production SmoothKernel for Milestone 0.3. BORE (`sched_bore=1`) already delivers the measured scheduling win without adding BTF/BPF LSM overhead or kernel size; revisit only if a future eBPF scheduler demonstrates a >2σ improvement over BORE on bare metal.
+
+---
+
+## 7. Milestone 0.4: `glibc-hwcaps` (`x86-64-v3`) Userspace Evaluation
+
+- **Loader verification:** Debian 13 glibc `2.41` (`/lib64/ld-linux-x86-64.so.2 --help`) natively detects and searches `glibc-hwcaps/x86-64-v3` and `glibc-hwcaps/x86-64-v2` on Threadripper 3970X.
+- **CPU-only A/B (`Qwen4-35B-A3B-Unbound-Q6_K`, `-p 64 -n 16 -r 3`, `t=32`):**
+
+| Test | Generic `x86-64` (v1) | `x86-64-v3` (AVX2/FMA/F16C) | Delta | Verdict (`2.0σ`) |
+|---|---:|---:|---:|---|
+| `pp64` | `51.98 ± 0.79 t/s` | **`118.47 ± 15.12 t/s`** | **`+127.92%`** | **`improved`** |
+| `tg16` | `16.78 ± 0.27 t/s` | **`17.55 ± 0.04 t/s`** | **`+4.62%`** | **`improved`** |
+
+- **Takeaway:** `x86-64-v3` delivers a **2.28× (`+127.9%`)** prompt-eval speedup and **+4.62%** token-generation speedup on CPU inference. For GPU-bound applications that bundle their own compute kernels (`llama.cpp`, `vLLM`, `radiance`), runtime ISA dispatch or `glibc-hwcaps/x86-64-v3` is most valuable for CPU/hybrid fallback paths while preserving generic `x86-64` ABI compatibility.
+
+---
+
+## 8. Power Management & Rollback Verification
 
 - **Idle Auto-Sleep + Pre/Post-Sleep Hooks + Wake-on-Demand:** Verified full cycle (`smoothllm-sleepd` stops `radiance.service` → S3 suspend `rc=0` → Wake-on-LAN via `smoothllm-wake proxy` on LXC `123` → automatic `radiance.service` restart → live inference).
 - **Rollback Readiness:** Last-known-good snapshot recorded at `/var/lib/smoothllm/snapshots/last-known-good.json`; `grub-reboot` verified live between `7.2.15-93-smoothkernel` and `6.12.121+deb13-amd64` with automatic return to default `7.2.15-93-smoothkernel`.
