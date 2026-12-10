@@ -9,6 +9,13 @@ export PYBUILD_DESTDIR=debian/smoothllm-tools
 override_dh_auto_test:
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
+override_dh_install:
+	dh_install
+	install -D -m 0644 packaging/keys/smooth-archive-keyring.gpg \
+		debian/smoothllm-apt-config/etc/apt/keyrings/smooth-archive-keyring.gpg
+	install -D -m 0644 packaging/keys/amd-rocm.gpg \
+		debian/smoothllm-apt-config/usr/share/keyrings/amd-rocm-archive-keyring.gpg
+
 override_dh_installsystemd:
 	dh_installsystemd --name=smoothllm-admin
 	dh_installsystemd --name=smoothllm-sleepd --no-enable --no-start

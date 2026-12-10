@@ -102,6 +102,13 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("listen 80;", nginx)
         self.assertIn("http://127.0.0.1:8420", nginx)
 
+    def test_apt_keyrings_bundled_in_debian_packaging(self) -> None:
+        self.assertTrue((REPO_ROOT / "packaging/keys/smooth-archive-keyring.gpg").is_file())
+        self.assertTrue((REPO_ROOT / "packaging/keys/amd-rocm.gpg").is_file())
+        rules = (REPO_ROOT / "debian/rules").read_text(encoding="utf-8")
+        self.assertIn("etc/apt/keyrings/smooth-archive-keyring.gpg", rules)
+        self.assertIn("usr/share/keyrings/amd-rocm-archive-keyring.gpg", rules)
+
 
 if __name__ == "__main__":
     unittest.main()

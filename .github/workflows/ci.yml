@@ -74,6 +74,8 @@ jobs:
           smoothllm-power status --json > /tmp/power.json
           test -s /tmp/power.json
           test -f /etc/apt/preferences.d/90-smoothllm-pins.pref
+          test -s /etc/apt/keyrings/smooth-archive-keyring.gpg
+          test -s /usr/share/keyrings/amd-rocm-archive-keyring.gpg
           test -f /etc/udev/rules.d/70-smoothllm-compute.rules
           test -f /etc/udev/rules.d/71-smoothllm-wol.rules
           test -f /etc/smoothllm/power.json
