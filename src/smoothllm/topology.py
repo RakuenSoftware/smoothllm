@@ -84,6 +84,29 @@ def probe_topology(root: Path = Path("/")) -> dict[str, Any]:
                 cur_gts is not None and max_gts is not None and cur_gts < max_gts
             )
 
+            # Walk upstream PCIe switch/root bridges (e.g. RDNA3 internal switch) so
+            # a slot-level width or speed downgrade is not hidden by the endpoint link.
+            upstream = resolved.parent
+            for _ in range(4):
+                if not (upstream / "current_link_width").is_file():
+                    break
+                up_cur_w = _parse_int(_read_text(upstream / "current_link_width"))
+                up_max_w = _parse_int(_read_text(upstream / "max_link_width"))
+                up_cur_s = _read_text(upstream / "current_link_speed")
+                up_max_s = _read_text(upstream / "max_link_speed")
+                up_cur_gts = _parse_pcie_gts(up_cur_s)
+                up_max_gts = _parse_pcie_gts(up_max_s)
+                if up_cur_w is not None and (cur_width is None or up_cur_w < cur_width):
+                    cur_width = up_cur_w
+                if up_cur_w is not None and up_max_w is not None and up_cur_w < up_max_w:
+                    width_degraded = True
+                if up_cur_gts is not None and (cur_gts is None or up_cur_gts < cur_gts):
+                    cur_gts = up_cur_gts
+                    cur_speed = up_cur_s
+                if up_cur_gts is not None and up_max_gts is not None and up_cur_gts < up_max_gts:
+                    speed_degraded = True
+                upstream = upstream.parent
+
             gpus.append(
                 {
                     "card": card.name,
@@ -120,10 +143,21 @@ def probe_topology(root: Path = Path("/")) -> dict[str, Any]:
                 }
             )
 
+    kfd_p2p_links = 0
+    kfd_nodes_dir = root / "sys/class/kfd/kfd/topology/nodes"
+    if kfd_nodes_dir.is_dir():
+        for p2p_dir in kfd_nodes_dir.glob("*/p2p_links"):
+            if p2p_dir.is_dir():
+                kfd_p2p_links += sum(1 for _ in p2p_dir.iterdir())
+
+    amd_gpu_count = sum(1 for g in gpus if g.get("vendor_id") == "0x1002")
+
     return {
         "schema_version": 1,
         "numa_nodes": [{"node": idx, "cpulist": cpulist} for idx, cpulist in sorted(numa_map.items())],
         "gpus": gpus,
+        "kfd_p2p_links": kfd_p2p_links,
+        "multi_gpu_p2p_missing": amd_gpu_count >= 2 and kfd_p2p_links == 0,
         "nvme_devices": nvme_devices,
         "network": {
             "tcp_congestion_control": _read_text(root / "proc/sys/net/ipv4/tcp_congestion_control"),

@@ -130,6 +130,22 @@ A disposable UEFI VM on the reference host (q35, OVMF, 4 vCPU, 8 GB RAM, Debian 
 | SmoothKernel `7.2.15-87-smoothkernel` boot from `updates.rakuensoftware.com/public` (`common` suite) in second disposable VM (`9902`) | Booted `7.2.15-87-smoothkernel` (`sched_bore=1`), `smoothllm-diag apt status` reported `HEALTHY`, `smoothllm-diag gate /usr/share/smoothllm/tuples/0.1-cpu-vulkan.json` and `GET /api/v1/tuples/smoothllm-0.1-cpu-vulkan-candidate/gate` passed **11/11** (`warn=0, fail=0`), `rollback record` persisted `verified=True`, `rollback plan` generated exact `grub-reboot`/`grub-set-default` commands to `6.12.121+deb13-cloud-amd64`, and `smoothllm-bench load-time` ran cleanly |
 | Idle auto-sleep & wake-on-demand in third disposable VM (`9903`, `debian-13-generic`, `e1000e`, ACPI S3 enabled) | `smoothllm-power status` detected `mem` / `deep` S3 support and confirmed WoL guardrail safely blocks auto-sleep when NIC lacks hardware WoL (QEMU `e1000e` reports `supports=d`). With `idle_timeout_s=10`, `smoothllm-sleepd.service` automatically suspended VM `9903` into ACPI S3 (`VM status: paused (suspended)`). `smoothllm-wake proxy` sent 3 WoL MagicPackets + QEMU `system_wakeup`, held the incoming HTTP request across S3 resume, and returned `HTTP 200` from the awakened VM in **4.33 s** |
 
+## Bare-metal SmoothLLM validation on the reference workstation (2026-12-10)
+
+Installed SmoothLLM `v0.2.14-7967863` (built via shared `smoothiso`, booting SmoothKernel `7.2.15-87-smoothkernel`) bare-metal on the reference workstation: Threadripper 3970X (32C/64T, NPS1), 8×32 GB (256 GB) quad-channel DDR4-3600, Intel Optane 905P (`894 GB`), and 2× AMD RX 7900 XTX (`gfx1100`, both PCIe Gen4 x16, 32 GB ReBAR, 49,120 MiB VRAM).
+
+| Check / Measurement | Result |
+|---|---|
+| RAM bandwidth (AVX2 4-way read-only, 1 GiB >> 128 MiB L3, `smoothllm-performance`) | **83.47 GB/s** (8T), 83.12 GB/s (16T), 82.48 GB/s (32T) vs ~70 GB/s in LXC (+19%) |
+| STREAM (3 GiB working set, `balanced` → `smoothllm-performance`) | Copy 57.47 → **58.32 GB/s**; Triad 61.08 → **63.17 GB/s**; Scalar Read **80.28 GB/s** |
+| ROCm 10.2 (`amdrocm10.2-gfx1100` + `amdrocm-core-sdk10.2-gfx1100`) + `llama.cpp` `758aae5` (HIP, `amdclang++`, `gfx1100`) | Built cleanly; both RX 7900 XTXs enumerated via `/dev/kfd` |
+| `Qwen4-35B-A3B-Unbound Q8_0` (35.6 GiB GPU + 20.2 GiB `per_layer_token_embd.weight=CPU`, `--load-mode none`, `-fa 1`): `-sm layer`, `DPM=auto` | `pp512`: 2,999.7 tok/s, `pp2048`: 4,264.9 tok/s, `tg128`: **46.87 tok/s** |
+| Same model, `-sm layer`, **`DPM=high`** (`power_dpm_force_performance_level=high`) | `pp512`: 2,919.0 tok/s, `tg128`: **71.83 tok/s (+53%)** |
+| Same model, **`-sm tensor`** (no MTP, P2P disabled in kernel) | `pp512`: 3,618.8 tok/s, `tg128`: **72.03 tok/s** |
+| `llama-server` 3×128k (`-c 393216 -np 3`, `-sm tensor`, `q4_0` KV) + **MTP (`draft-n-max=3`)** | **107.02 tok/s** prose (72% acc.), **86.86 tok/s** C11 code (50% acc.), **91.26 tok/s** aggregate across 3 concurrent slots |
+| Multi-GPU P2P audit (`/boot/config-7.2.15-87-smoothkernel` + `hipDeviceCanAccessPeer`) | `# CONFIG_PCI_P2PDMA is not set` compiled out `CONFIG_HSA_AMD_P2P` (`p2p_links/` empty, `Peer 0 -> 1: 0`). Fixed in SmoothKernel #37 (`CONFIG_PCI_P2PDMA=y`, `CONFIG_DMABUF_MOVE_NOTIFY=y`, `CONFIG_HSA_AMD_P2P=y`) |
+| GPU DPM audit (`amd-smi` during `tg256` under `DPM=auto`) | GPU 0 sat at 38 W with `MEM_0=456 MHz` (max 1249 MHz) and `FCLK_0=601 MHz` (max 2301 MHz). Added reversible AMD GPU DPM `high`/`COMPUTE` hook to `smoothllm-performance` TuneD profile |
+
 ## References
 - https://github.com/RakuenSoftware/smoothkernel/blob/main/recipes/build-kernel.sh
 - https://rocm.docs.amd.com/projects/install-on-linux/en/develop/install/install-methods/package-manager/package-manager-debian.html

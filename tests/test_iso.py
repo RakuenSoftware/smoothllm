@@ -19,7 +19,7 @@ class TestIsoWrapper(unittest.TestCase):
             check=True,
         )
         pkgs = set(proc.stdout.splitlines())
-        self.assertIn("linux-image-7.2.15-87-smoothkernel", pkgs)
+        self.assertIn("linux-image-7.2.15-93-smoothkernel", pkgs)
         self.assertIn("amdrocm10.2-gfx1100", pkgs)
         self.assertIn("mesa-vulkan-drivers", pkgs)
         for forbidden in ("linux-image-smoothkernel", "amdgpu-dkms", "amdrocm", "amdrocm-core-sdk"):

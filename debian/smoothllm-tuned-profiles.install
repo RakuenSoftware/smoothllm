@@ -1,3 +1,4 @@
 packaging/tuned/profiles/smoothllm-general/tuned.conf usr/lib/tuned/profiles/smoothllm-general
 packaging/tuned/profiles/smoothllm-performance/tuned.conf usr/lib/tuned/profiles/smoothllm-performance
+packaging/tuned/profiles/smoothllm-performance/script.sh usr/lib/tuned/profiles/smoothllm-performance
 packaging/tuned/profiles/smoothllm-efficiency/tuned.conf usr/lib/tuned/profiles/smoothllm-efficiency
