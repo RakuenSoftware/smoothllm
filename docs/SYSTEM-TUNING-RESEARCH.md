@@ -1,31 +1,24 @@
 # System tuning and measurement research
 
-Status: documentation research, no physical measurements.
+SmoothLLM reuses Debian Trixie TuneD rather than introducing a custom tuning daemon. Packaged profiles live in `/usr/lib/tuned/profiles`, preserving administrator overrides in `/etc/tuned/profiles`, and SmoothGUI selects system profiles only.
 
-## TuneD and systemd
-Debian Trixie TuneD already provides throughput-performance, accelerator-performance (CPU idle latency constraint), latency-performance, hpc-compute and CPU partitioning. Reuse these mechanisms rather than introduce a tuning daemon. Candidate SmoothLLM profiles: general, dedicated performance, efficiency. Inspect actual inherited settings before packaging; avoid inheriting aggressive dirty ratios, blanket readahead, affinity or power settings without tests. Package profiles in /usr/lib/tuned/profiles, preserve administrator overrides in /etc/tuned/profiles. Test profile switching and rollback. SmoothGUI selects system profiles only.
+## Settled TuneD and sysfs findings (2026-12-10)
 
-Separate BORE scheduling, CPU frequency/EPP and PM QoS idle latency experiments. Measure idle power, sustained wall energy, temperatures, CPU dispatch and GPU gaps. Restricting deep idle states can increase heat and reduce boost headroom. No universal default before evidence.
+- **Packaged profiles:** `smoothllm-general`, `smoothllm-performance`, and `smoothllm-efficiency` are shipped in `smoothllm-tuned-profiles`.
+- **Measured wins in `smoothllm-performance`:**
+  - **`amdgpu` `5 COMPUTE` + `DPM=auto`:** Preserves dynamic SCLK boost on lockstep `tp=2` Radiance (**+8.4%** over `DPM=high`, **680.4 tok/s** at `c=8`). Re-applied automatically by `smoothllm-sleepd` after S3 resume.
+  - **`force_latency=10` (PM QoS C-state cap):** Cut Radiance `c=8` TTFT `p50` by **-6.3%** (`76.92` to `72.08 ms`). Kept strictly in `smoothllm-performance` so idle profiles retain deep C6 power savings.
+- **Measured neutral (kept default):** `THP=always` vs. `madvise` on 55.86 GiB hybrid offload (`-0.26%`), `preempt=lazy` vs. `full` (`-0.21%`), Optane read-ahead (`512`/`4096`/`16384 KiB`, all `2.53 GiB/s`), and `net1` 10GbE interrupt coalescing (`16us` vs. `112/510us`).
 
-Systemd CPUAffinity/NUMAPolicy/NUMAMask and cgroup AllowedCPUs/AllowedMemoryNodes support optional administrator-defined service placement without modifying applications. Affinity is not reservation; cpuset restrictions require coordinated housekeeping policies. Avoid hard-coded CPU IDs, global pinning, hard memory caps and aggressive OOM policies. PSI monitoring does not automatically make applications pressure-aware. Test normal user-launched applications as well as services.
+## Systemd placement and measurement rules
 
-## Measurement tools
-Use hwloc/lstopo, lscpu, numactl, PCI sysfs and lspci for topology; STREAM or equivalent for sustained host bandwidth; ROCm Bandwidth Test for AMD host/device and peer transfers; CUDA bandwidth and peer tests and Intel Level Zero benchmarks where available. Record actual peer capability, direction, buffer size, pinned/pageable memory, NUMA node and concurrent transfer behavior. Do not infer direct P2P from PCI topology alone. Use perf sched/stat, tracefs and vendor profilers to distinguish runnable delay, CPU wakeup, GPU submission and fence waits. DRM tracepoints do not necessarily capture proprietary NVIDIA or KFD compute paths; validate coverage. Measure profiling overhead and collect end-to-end inference without tracing as control.
+Systemd `CPUAffinity`, `NUMAPolicy`, and cgroup `AllowedCPUs` let administrators scope services without modifying inference engines. Never hard-code CPU IDs, apply global pinning, or set aggressive OOM caps.
 
-## Experiment order
-1. Stock TuneD balanced vs throughput vs accelerator profiles, fixed engine/model and hardware.
-2. Isolate governor/EPP and PM QoS effects; compare BORE matched builds when available.
-3. Compare NUMA local/preferred/interleave/default policies, host bandwidth and GPU transfers.
-4. Compare THP/mTHP, reclaim and file cache under cold/warm model loading and controlled pressure.
-5. Test optional CPU partitioning only if traces show scheduling interference.
-6. Validate selected settings across CPU, GPU and hybrid workloads and other hardware; reject regressions in correctness, stability or energy objective.
-
-No profile implementation or hardware tests in this pass.
+Verify topology and transfers with `smoothllm-diag topology`, `lscpu`, `numactl`, and vendor peer-bandwidth checks rather than inferring direct P2P from PCIe trees alone. Always run end-to-end inference without tracing as a control when profiling with `perf` or DRM tracepoints.
 
 ## References
-- https://manpages.debian.org/trixie/tuned/tuned-profiles.7.en.html
-- https://manpages.debian.org/trixie/tuned/tuned-profiles-cpu-partitioning.7.en.html
-- https://manpages.debian.org/trixie/systemd/systemd.resource-control.5.en.html
-- https://ubuntu.com/server/docs/explanation/performance/perf-tune-affinity-numa/
-- https://github.com/ROCm/rocm_bandwidth_test
-- https://docs.kernel.org/power/pm_qos_interface.html
+
+- [Debian Trixie `tuned-profiles(7)`](https://manpages.debian.org/trixie/tuned/tuned-profiles.7.en.html)
+- [Debian Trixie `systemd.resource-control(5)`](https://manpages.debian.org/trixie/systemd/systemd.resource-control.5.en.html)
+- [Linux PM QoS interface](https://docs.kernel.org/power/pm_qos_interface.html)
+- [ROCm Bandwidth Test](https://github.com/ROCm/rocm_bandwidth_test)

@@ -1,56 +1,70 @@
 # Architecture
 
-Status: proposed distribution design. Boundaries and non-goals: [SCOPE](SCOPE.md).
-
-SmoothLLM is the LLM-focused flavor of the Smooth* ecosystem, based on Debian Trixie and the shared SmoothKernel. Its product is the operating environment, not an inference service. Existing applications run through their normal interfaces with no SmoothLLM-specific integration.
+SmoothLLM is the bare-metal inference flavor of the Smooth* ecosystem, built on Debian Trixie and the shared SmoothKernel. The operating environment is the product. Unmodified inference engines run natively through standard ROCm, Vulkan, CUDA, and POSIX interfaces. Boundaries and guardrails live in [SCOPE.md](SCOPE.md).
 
 ```mermaid
 flowchart TD
- A[Unmodified inference applications] --> B[Native compute runtimes and optimized userspace]
- B --> C[SmoothKernel and system tuning]
- C --> D[Bare-metal hardware]
- G[SmoothLLM admin service + UI built on SmoothGUI] --> E[Distribution configuration and diagnostics]
- E --> B
- E --> C
+    subgraph Clients["LAN Clients"]
+        C1["Browser / Operator"]
+        C2["Aimee / OpenAI API Client"]
+    end
+    subgraph Proxy["Always-On Host (LXC 123)"]
+        WP["smoothllm-wake proxy (:80, :443, :8000)"]
+    end
+    subgraph Host["SmoothLLM Bare-Metal Host"]
+        NG["nginx HTTPS (:443)"] --> AD["smoothllm-admin (:8420) + SmoothGUI"]
+        APPS["Unmodified Engines (Radiance, llama.cpp, vLLM)"]
+        SD["smoothllm-sleepd (Idle S3 + Pre/Post Hooks)"]
+        RT["Pinned Runtimes (ROCm 10.2, Mesa 26.1.6, CUDA 13.5)"]
+        SK["SmoothKernel + TuneD + iommu=pt + udev"]
+        HW["Bare-Metal Hardware (CPU, GPUs, NVMe, NICs)"]
+        APPS --> RT --> SK --> HW
+        AD -. "inspect, configure, rollback" .-> SK
+        SD -. "arm WoL, stop/start GPU service, re-apply TuneD" .-> SK
+    end
+    C1 --> WP
+    C2 --> WP
+    WP -->|"WoL MagicPacket if asleep + TCP relay"| NG
+    WP -->|"WoL MagicPacket if asleep + TCP relay"| APPS
 ```
 
-## Responsibilities
+## Ecosystem responsibilities
 
-Repositories and their roles as of 2026-12-06:
+As of 2026-12-10, five repositories divide the work:
 
-- **[SmoothKernel](https://github.com/RakuenSoftware/smoothkernel):** shared kernel builds (BORE and other scheduler work, memory and device support), OpenZFS, DKMS header handling and signing. Experimental kernel variants for SmoothLLM A/B work use its `VARIANT` build mode.
-- **[smoothiso](https://github.com/RakuenSoftware/smoothiso):** the generic Debian installer ISO builder. A product wrapper sets `PRODUCT_NAME`/`PRODUCT_ID`, embeds a SmoothGUI installer frontend and supplies hooks (`embed.sh`, `packages.sh`, `configure.sh`), as SmoothNAS does in its `iso/` directory.
-- **[smoothapt](https://github.com/RakuenSoftware/smoothapt):** the APT archive at `updates.rakuensoftware.com`. It ingests each project's attested GitHub releases unmodified. Kernels live in the shared `common` suite, and each product has its own suite (`smoothnas`, `smoothrouter`).
-- **[SmoothGUI](https://github.com/RakuenSoftware/smoothgui):** a shared React/TypeScript *component library* (`@rakuensoftware/smoothgui`) plus the installer frontend. It is not an administration application, and there is no ready-made admin integration contract to plug into.
-- **SmoothLLM (this project):** flavor packages, native compute stack qualification, optimized userspace, TuneD profiles and system defaults, hardware diagnostics, the installer wrapper, its own APT suite, release testing, and a small administration service with a UI.
+- **[SmoothKernel](https://github.com/RakuenSoftware/smoothkernel):** Builds the shared kernel per architecture (`7.2.15` production, `VARIANT=` experimental builds for `7.4-rc6` and compiler/scheduler A/B), OpenZFS, DKMS headers, and signing.
+- **[smoothiso](https://github.com/RakuenSoftware/smoothiso):** Builds the hybrid BIOS/UEFI Debian installer ISO. SmoothLLM supplies `iso/product.env` and hooks (`embed.sh`, `packages.sh`, `configure.sh`, `firstboot.sh`).
+- **[smoothapt](https://github.com/RakuenSoftware/smoothapt):** Publishes attested GitHub releases at `updates.rakuensoftware.com/public`. Kernels live in `common`; SmoothLLM packages live in `smoothllm`.
+- **[SmoothGUI](https://github.com/RakuenSoftware/smoothgui):** Provides the `@rakuensoftware/smoothgui` (`0.13.0`) React/TypeScript component library and installer frontend.
+- **SmoothLLM (this repository):** Owns tuple manifests, APT pinning, udev rules, TuneD profiles, diagnostics/benchmark/power CLIs, the local admin service and UI, installer hooks, and bare-metal qualification.
 
-## Administration
+## Administration surface
 
-SmoothNAS shows the established pattern. A Go service (`tierd`) owns system state and exposes an API, and a separate web app (`tierd-ui`) is built on `@rakuensoftware/smoothgui`, served by nginx and installed by the product's ISO hooks. SmoothLLM needs its own equivalent, which is new work. Its first scope is deliberately narrow:
+`smoothllm-admin` (`src/smoothllm/admin_api.py`) binds to `127.0.0.1:8420` behind nginx HTTPS (`packaging/nginx/smoothllm-admin.conf`) and serves the compiled `@rakuensoftware/smoothgui` React bundle (`ui-smoothgui/dist`, with `ui/` as a zero-Node fallback). All read endpoints require a bearer token when configured; mutations additionally require `--allow-mutations`.
 
-- read-only hardware and driver diagnostics (CPU ISA/topology, NUMA, PCIe, GPUs, firmware, driver/runtime tuple, memory pools);
-- choosing among packaged TuneD profiles;
-- kernel and runtime tuple status, with rollback to the last known-good tuple;
-- export of benchmark manifests and raw results.
+- **Diagnostics and topology:** Live CPU ISA, NUMA, PCIe link widths, GPU sensors, APT policy health, and runtime manifests (`GET /api/v1/diagnostics`, `/topology`, `/apt`, `/manifest`).
+- **Tuples and rollback:** Qualification gate evaluation, hardware recommendation, and last-known-good snapshot planning (`GET /api/v1/tuples`, `/rollback`).
+- **System policy:** TuneD profile switching, static/DHCP `systemd-networkd` interface configuration, Wake-on-LAN and `smoothllm-sleepd` policy management, and optional Radiance config/service control (`POST /api/v1/profiles/select`, `/network/configure`, `/power/*`, `/radiance/*`).
 
-It does not start, stop or configure inference applications. Milestone 0.1 can ship headless with a CLI for the same functions, and the UI can follow once the service API is stable. Whether the service should share code with `tierd` is an open decision.
+Every admin operation maps to a stdlib Python CLI (`smoothllm-diag`, `smoothllm-bench`, `smoothllm-power`, `smoothllm-wake`) so headless operators never need a browser.
 
-## Relation to the SmoothNAS inference plugins
+## Relation to SmoothNAS inference plugins
 
-`smoothnas-plugin-llama-cpp` and `smoothnas-plugin-vllm` already run inference *on SmoothNAS* as managed containers with GPU passthrough. SmoothLLM is a different product: a bare-metal host where applications run natively and the OS itself is the product. Qualification results (driver/runtime tuples, gfx targets) should still be shared both ways, and the plugins are a useful early consumer of SmoothLLM's ROCm packaging.
+`smoothnas-plugin-llama-cpp` and `smoothnas-plugin-vllm` run inference inside managed containers on SmoothNAS with GPU passthrough. SmoothLLM targets dedicated bare-metal hosts where the OS itself is tuned and qualified for native execution. Driver/runtime tuples and ROCm packaging findings still flow between both projects.
 
-## Kernel tracking
+## Kernel tracking policy
 
-One shared kernel per architecture is the default. Flavor-specific policy belongs in packages, sysctls, udev and service configuration ([SCOPE](SCOPE.md#kernel-boundary)).
+`smoothapt` publishes every SmoothKernel `release.yml` build into `common`, and the unversioned `linux-image-smoothkernel` metapackage tracks the latest release. That rolling model fits SmoothNAS, but it breaks SmoothLLM's qualified-tuple guarantee.
 
-smoothapt publishes every SmoothKernel `release.yml` release into `common`, including prereleases from each push to `main`, and the `linux-image-smoothkernel` metapackage follows the newest build. That suits SmoothNAS's rolling model but conflicts with SmoothLLM's qualified-tuple model. **Open decision:** either pin SmoothLLM hosts to qualified kernel builds (APT pinning to exact versions, advanced by the SmoothLLM release process), or add a qualified kernel channel to smoothapt. Until then, SmoothLLM images must not install the metapackage unpinned.
+SmoothLLM blocks unversioned kernel metapackages (`Pin-Priority: -1` in `packaging/apt/90-smoothllm-pins.pref`) and pins hosts to exact qualified kernel versions (`linux-image-7.2.15-93-smoothkernel`). Whether `smoothapt` should later add a dedicated `smoothllm-kernel` promotion channel remains an open decision.
 
-## Installation
+## Installation and recovery
 
-Headless-first bare-metal installation through a smoothiso wrapper. Detect hardware, select qualified driver packages, ask explicit consent before proprietary downloads, and provide CPU fallback, recovery boot and rollback. Users install their inference software normally. AMD64 first. ARM64 follows actual platform qualification.
+The `smoothiso` wrapper performs unattended bare-metal Debian Trixie installation on AMD64 (ARM64 follows physical qualification). During `configure.sh` and `firstboot.sh`, the installer enables `iommu=pt`, configures `smoothllm-admin` with `--allow-mutations`, activates `smoothllm-performance`, upgrades Mesa and firmware from `trixie-backports`, and records a last-known-good snapshot for `grub-reboot` recovery.
 
-Hardware discovery serves diagnostics and system policy, not application-level model placement. Optional calibration measures system-level policies without rewriting application configuration.
+## Security and operational hygiene
 
-## Security and operations
-
-Signed packages, least-privilege device access (`/dev/kfd`, `/dev/dri/renderD*`, NVIDIA and Level Zero nodes), authenticated administration, local-only telemetry by default, bounded tuning and last-known-good kernel/runtime recovery. Upstream applications keep their own authentication and configuration. Review third-party redistribution rights and source obligations.
+- **Signed packages only:** Bundled APT keyrings verify Debian, `smoothapt`, AMD ROCm, and opt-in NVIDIA CUDA repositories.
+- **Least-privilege device nodes:** `70-smoothllm-compute.rules` scopes `/dev/kfd` and `/dev/dri/renderD*` to the `render` group.
+- **Local-only admin binding:** `smoothllm-admin` binds `127.0.0.1` and relies on nginx TLS for LAN access.
+- **Reversible tuning:** Every TuneD profile, sysctl, and kernel update records a rollback path before activation.

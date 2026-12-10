@@ -1,27 +1,32 @@
-# Benchmark and release qualification
+# Benchmark and release qualification methodology
 
-No performance claims until reproducible measurements exist. The primary question is whether an otherwise unmodified inference application runs better on SmoothLLM.
+The core question is whether an unmodified inference engine runs better on SmoothLLM than on stock Debian, Ubuntu, or CachyOS. No tuning ships without a reproducible physical measurement that beats run-to-run variance.
 
-## Baselines
+```mermaid
+flowchart LR
+    Idle["1. Idle Check (--require-idle)"] --> Det["2. 3x Greedy Determinism (--temp 0 --seed 42)"]
+    Det --> Run["3. Matched A/B Run (llama-bench / serve)"]
+    Run --> Gate["4. 2.0 sigma Variance Gate (compare)"]
+    Gate --> Therm["5. Sustained Thermal & Power Monitor"]
+    Therm --> Pub["6. Publish Manifest + Raw JSON"]
+```
 
-Compare Debian 13, vendor-supported Ubuntu, CachyOS and SmoothLLM on identical physical hardware. Use identical application binaries where ABI permits, model hashes, quantization, context, prompts, output lengths, batch, sampling, concurrency, placement flags, firmware, clocks, power limits and ambient conditions. Record unavoidable driver/runtime differences. Compare the [target applications](SCOPE.md#application-targets) where supported. Do not change application placement to manufacture OS gains.
+## Baselines and controls
 
-Separate matched SmoothKernel BORE on/off tests, preemption/timer changes, individual sysctl policies, optimized library builds and full distribution comparisons. Optimized application binaries are a separate experimental arm, not an OS-only result.
+Compare Debian 13, Ubuntu, CachyOS, and SmoothLLM on identical physical hardware. Hold binaries (where ABI permits), model SHA-256, quantization, context length, prompts, output length, batch size, concurrency, placement flags, firmware, clocks, and power caps fixed. Record any unavoidable driver or runtime delta in the runtime manifest.
+
+Isolate one variable per test: BORE on vs. off, `iommu=pt` vs. `Translated`, TuneD profiles, kernel compiler variants, and userspace ISA dispatch. Optimized application builds are benchmarked as a separate run, never credited as an OS gain.
 
 ## Workloads and metrics
 
-CPU-only, GPU-resident, hybrid, single/multi-GPU, dense/MoE, short/long context, cold/warm model loading, interactive/concurrent serving, background contention and sustained thermal load. Use fixed seeds and validate output correctness. Measure prompt/generation tokens/sec, TTFT, p50/p95/p99 inter-token latency, request throughput, load time, peak RAM/VRAM, idle OS overhead, CPU scheduling delays, GPU idle time, transfer bandwidth, energy/token and thermal stability. Distinguish wall power from GPU-only power. Repeat with warmup, publish dispersion, raw data, errors and OOMs.
+Cover CPU-only, GPU-resident, hybrid CPU+GPU offload, single- and multi-GPU, dense and MoE models, cold and warm loading, concurrent streaming serving, and sustained thermal load.
 
-## Hardware
-
-Candidate targets: AMD RX 7900 XTX single/dual, NVIDIA RTX 3090/4090, Intel Arc A770/B580, Core Ultra integrated GPU/hybrid CPU, Xeon AMX and AMD Ryzen AI. Qualify HIP, CUDA, SYCL, Vulkan and CPU separately; OpenVINO/NPU later. These are not certified hardware.
+Record prompt and decode `tok/s`, time to first token (TTFT), `p50`/`p95`/`p99` inter-token latency (ITL), requests per second, load time, peak RAM/VRAM, P2P and H2D bandwidth, GPU power, and temperature. Always run warmup, report dispersion (`± σ`), and publish raw JSON alongside errors or out-of-memory events.
 
 ## Release gates
 
-Build and boot shared kernel, signed DKMS, firmware, physical accelerator compute, correctness, regression, sustained load, multi-GPU and upgrade/rollback. Test normal upstream application installation and execution without SmoothLLM-specific adapters. Record exact compatibility tuples; set thresholds from baseline variance before promotion. Block correctness, security and reliability failures; retain recovery path and timely security updates. Test other Smooth flavors for shared kernel regressions.
-
-Export reproducible commands, manifests and raw measurements; optionally display system diagnostics/results in the admin UI. No mandatory benchmark service.
+Every promoted tuple passes kernel boot, signed packages, hardware enumeration, ABI audit (`0` missing libraries, no mixed ROCm/CUDA generations), 3-repeat greedy determinism, sustained thermal stability, and verified last-known-good rollback. Shared SmoothKernel changes must also pass regression checks on SmoothNAS, SmoothRouter, SmoothHTPC, and SmoothDesktop.
 
 ## Published results
 
-- [Milestone 0.1 / 0.2 Bare-Metal Qualification & A/B Results (2026-12-10)](BENCHMARK-RESULTS-0.1.md) — Stock Debian 13 (`6.12.121`) vs. SmoothKernel (`7.2.15-93`), TuneD profile A/B, HIP/Vulkan determinism, thermal/power stability, and vLLM (ROCm, `tp=2`) qualification on dual RX 7900 XTX.
+- [Bare-metal, LXC, and Linux 7.4-rc6 qualification results (2026-12-10)](BENCHMARK-RESULTS-0.1.md): Stock Debian 13 vs. SmoothKernel `7.2.15`, BORE isolation, TuneD and `DPM=auto + COMPUTE`, `iommu=pt`, `native-thinlto`, `7.4-rc6` + BORE, `vLLM 0.35.0`, Radiance `8x128k` `tok/s`, hybrid 56 GiB offload, and Proxmox LXC RTX 5080 / Intel UHD 770 / i7-14700K results.

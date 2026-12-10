@@ -1,23 +1,26 @@
 # Shared-memory accelerators and kernel release qualification
 
-Status: vendor documentation review, no physical qualification.
+Status: vendor documentation review; AMD UMA (`gfx1151`) awaits physical hardware. NVIDIA Blackwell (`sm_120`) open modules and CUDA `13.5` are LXC- and VM-verified.
 
-## AMD UMA
-AMD documents Ryzen AI Max gfx1151 KFD fixes 7f26af7 and 7445db6, present in upstream stable 6.18.4 or later per its RDNA3.5 optimization guide. Verify ancestry/content in the actual SmoothKernel source, not version alone. AMD recommends a small firmware VRAM carveout (e.g. 0.5 GB) and flexible GTT allocations for compatible AI frameworks. TTM pages_limit is in host pages, not bytes; use actual page size. AMD SMI documents GTT configuration and firmware-dependent UMA carveout support (kernel >=7.0 or backport, compatible VBIOS). Earlier amd-ttm helper is also documented. Detect actual supported interfaces and tool versions. Changes require reboot; preserve rollback and OS memory headroom. A limit is not a reservation or guarantee of allocation. Do not double-count UMA as RAM plus VRAM. Test HIP/Vulkan separately, large allocation, pressure, CPU/GPU bandwidth contention, suspend/reset, boot and recovery. No universal carveout or percentage default. SmoothGUI can expose diagnostics and explicit administrator settings, not model placement.
+## AMD UMA (Ryzen AI Max `gfx1151`)
+
+AMD documents `gfx1151` KFD fixes (`7f26af7` and `7445db6`, upstream since `6.18.4`) and recommends a small firmware VRAM carveout (such as `0.5 GB`) paired with flexible GTT allocations. `ttm.pages_limit` counts host pages, not bytes; always compute from the host page size.
+
+Detect supported AMD SMI carveout interfaces at runtime rather than assuming VBIOS support. Changes require a reboot, must leave OS memory headroom, and must never double-count unified memory as RAM plus VRAM.
 
 ## NVIDIA kernel and runtime release policy
-Open modules recommended for Turing+; Blackwell requires open modules in NVIDIA 570 documentation. Older GPUs need compatible proprietary legacy branches; do not promise latest CUDA on them. Open modules still require matched proprietary userspace/GSP. NVIDIA documents HMM, DMA-BUF CUDA allocations and CPU affinity for GPU fault handlers as open-module features in that branch; verify current branch and hardware restrictions. CUDA toolkit host compiler support is distinct from kernel module compiler compatibility. Keep compatible compiler packages available without globally replacing Debian toolchain. Forward compatibility packages have feature and hardware restrictions; never treat as universal driver substitution.
 
-## Promotion
-Qualify each kernel/config/compiler + driver + firmware + runtime tuple. Build signed modules against packaged headers, boot with Secure Boot, verify module load and compute, test UVM allocations, pressure, reset and sustained inference, then upgrade and rollback. DKMS build success alone insufficient. Keep stable shared kernel and experimental suite distinct; if newest kernel fails, retain last qualified shared build with timely security maintenance, not a permanent SmoothLLM fork. Do not automatically promote experimental kernels or silently downgrade driver. Test other Smooth flavors and ZFS. Separate driver branch pinning from toolkit versions; use signed repository snapshots and record exact package manifests.
+Blackwell (`sm_120`, RTX 5080) requires NVIDIA's open kernel modules (`nvidia-kernel-open-dkms`). Closed proprietary kernel modules (`nvidia-kernel-dkms`) are blocked at `-1` in `packaging/apt/91-smoothllm-nvidia-pins.pref`. Open modules still require matched proprietary userspace (`libcuda1`) and GSP firmware.
+
+Separate driver branch pinning (`620`) from versioned CUDA toolkits (`cuda-toolkit-13-5`). Do not treat forward-compatibility packages as a substitute for a qualified host driver.
+
+## Promotion gates
+
+Every kernel, driver, firmware, and runtime tuple must pass signed DKMS build against packaged headers, Secure Boot load, device enumeration, UVM allocation pressure, sustained inference, OpenZFS and cross-flavor checks, and last-known-good rollback. Compilation or DKMS build success alone never promotes a tuple.
 
 ## References
-- https://rocm.docs.amd.com/en/latest/reference/system-optimization/rdna3-5.html
-- https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html
-- https://rocm.docs.amd.com/en/docs-7.2.0/how-to/system-optimization/strixhalo.html
-- https://download.nvidia.com/XFree86/Linux-x86_64/570.181/README/kernel_open.html
-- https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/kernel-modules.html
-- https://docs.nvidia.com/cuda/cuda-installation-guide-linux/
-- https://docs.nvidia.com/deploy/cuda-compatibility/latest/forward-compatibility.html
 
-Outstanding: verify exact KFD commits in built source, Intel UMA and NVIDIA coherent-memory platform qualification, physical runners and package closure. No production changes.
+- [AMD RDNA 3.5 system optimization](https://rocm.docs.amd.com/en/latest/reference/system-optimization/rdna3-5.html)
+- [AMD SMI CLI documentation](https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html)
+- [NVIDIA open kernel modules](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/kernel-modules.html)
+- [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/forward-compatibility.html)
