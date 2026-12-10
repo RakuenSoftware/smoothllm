@@ -71,30 +71,24 @@ class TestIsoWrapper(unittest.TestCase):
         kernel_ver = (REPO_ROOT / "iso/smoothkernel-version").read_text(encoding="utf-8").strip()
         self.assertTrue(kernel_ver.startswith("v"), f"unexpected smoothkernel-version: {kernel_ver}")
 
+        product_env = (REPO_ROOT / "iso/product.env").read_text(encoding="utf-8")
+        self.assertIn('PRODUCT_ID="smoothllm"', product_env)
+        self.assertIn('WEB_API_PORT="8420"', product_env)
+        self.assertIn('WEB_UI_ROOT="/usr/share/smoothllm/ui"', product_env)
+        self.assertIn('ADMIN_EXTRA_GROUPS="render,video"', product_env)
+        self.assertIn("sudo", product_env)
+
         build_iso = (REPO_ROOT / "iso/build-iso.sh").read_text(encoding="utf-8")
+        self.assertIn("build-product-iso.sh", build_iso)
         self.assertIn("SMOOTHISO_DIR", build_iso)
-        self.assertIn("SMOOTHISO_OFFLINE=1", build_iso)
-        self.assertIn('PRODUCT_ID="smoothllm"', build_iso)
-        self.assertIn("linux-image-[0-9]*_", build_iso)
 
         hooks_configure = (REPO_ROOT / "iso/hooks/configure.sh").read_text(encoding="utf-8")
-        self.assertIn("listen 443 ssl http2;", hooks_configure)
-        self.assertIn("listen 80;", hooks_configure)
-        self.assertIn("sudo,render,video", hooks_configure)
+        self.assertIn("SMOOTHLLM_ADMIN_HOST=127.0.0.1", hooks_configure)
         self.assertIn("systemctl enable smoothllm-admin.service", hooks_configure)
-
-        hooks_packages = (REPO_ROOT / "iso/hooks/packages.sh").read_text(encoding="utf-8")
-        self.assertIn("SMOOTHLLM_PACKAGES=", hooks_packages)
-        self.assertIn("sudo", hooks_packages)
-        self.assertIn("nginx", hooks_packages)
-        self.assertIn("smoothllm-apt-config", hooks_packages)
-        self.assertIn("smoothllm-tools", hooks_packages)
 
         release_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("build-iso:", release_wf)
-        self.assertIn("RakuenSoftware/smoothiso.git", release_wf)
-        self.assertIn("RakuenSoftware/smoothkernel", release_wf)
-        self.assertIn("./iso/build-iso.sh", release_wf)
+        self.assertIn("RakuenSoftware/smoothiso/.github/workflows/build-product-iso.yml@main", release_wf)
         self.assertIn("*.iso", release_wf)
 
 
