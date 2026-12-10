@@ -96,14 +96,36 @@ def _list_benchmarks(benchmarks_dir: Path) -> list[dict[str, Any]]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if not isinstance(data, dict):
+            continue
+        model_field = data.get("model")
+        model_sha256 = model_field.get("sha256") if isinstance(model_field, dict) else None
+        model_name = model_field if isinstance(model_field, str) else (
+            model_field.get("name") if isinstance(model_field, dict) else None
+        )
+        system_field = data.get("system")
+        kernel_release = (
+            system_field.get("kernel", {}).get("release")
+            if isinstance(system_field, dict) and isinstance(system_field.get("kernel"), dict)
+            else None
+        )
+        results = data.get("results")
+        summary = data.get("summary")
+        if isinstance(results, list):
+            result_count = len(results)
+        elif isinstance(summary, dict) and isinstance(summary.get("requests_total"), int):
+            result_count = summary["requests_total"]
+        else:
+            result_count = 0
         items.append(
             {
                 "file": path.name,
                 "timestamp_utc": data.get("timestamp_utc"),
                 "host_idle": data.get("host_idle"),
-                "kernel": data.get("system", {}).get("kernel", {}).get("release"),
-                "model_sha256": data.get("model", {}).get("sha256"),
-                "result_count": len(data.get("results", [])),
+                "kernel": kernel_release,
+                "model": model_name,
+                "model_sha256": model_sha256,
+                "result_count": result_count,
             }
         )
     return items

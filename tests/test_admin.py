@@ -56,6 +56,16 @@ class TestAdminAPI(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            (bench_dir / "serve.json").write_text(
+                json.dumps(
+                    {
+                        "timestamp_utc": "2026-12-10T17:39:38+00:00",
+                        "model": "qwen4-iq6r",
+                        "summary": {"requests_total": 8, "requests_ok": 8},
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             cfg = AdminConfig(
                 host="127.0.0.1",
@@ -158,7 +168,10 @@ class TestAdminAPI(unittest.TestCase):
 
                 status, benches = self._request(f"{base}/api/v1/benchmarks", token="secret-token")
                 self.assertEqual(status, 200)
-                self.assertEqual(len(benches["benchmarks"]), 1)
+                self.assertEqual(len(benches["benchmarks"]), 2)
+                serve_entry = next(b for b in benches["benchmarks"] if b["file"] == "serve.json")
+                self.assertEqual(serve_entry["model"], "qwen4-iq6r")
+                self.assertEqual(serve_entry["result_count"], 8)
 
                 status, bench_detail = self._request(
                     f"{base}/api/v1/benchmarks/sample.json", token="secret-token"
