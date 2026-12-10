@@ -59,11 +59,24 @@ class TestIsoWrapper(unittest.TestCase):
     def test_preseed_and_iso_builder_scripts_valid(self) -> None:
         preseed = (REPO_ROOT / "iso/preseed.cfg").read_text(encoding="utf-8")
         self.assertIn("apt-setup/non-free-firmware boolean true", preseed)
+        self.assertIn("sudo", preseed)
         self.assertIn("preseed/late_command", preseed)
         self.assertIn("post-install.sh", preseed)
 
         subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/build-iso.sh")], check=True)
         subprocess.run(["bash", "-n", str(REPO_ROOT / "iso/post-install.sh")], check=True)
+
+        build_iso = (REPO_ROOT / "iso/build-iso.sh").read_text(encoding="utf-8")
+        self.assertIn("/install.amd/initrd.gz", build_iso)
+        self.assertIn("/install.amd/gtk/initrd.gz", build_iso)
+
+        post_install = (REPO_ROOT / "iso/post-install.sh").read_text(encoding="utf-8")
+        self.assertIn("smoothllm-apt-config_*.deb", post_install)
+        self.assertIn("smoothllm-tools_*.deb", post_install)
+        self.assertIn("smoothllm-tuned-profiles_*.deb", post_install)
+        self.assertIn("usermod -aG sudo", post_install)
+        self.assertIn("systemctl enable smoothllm-admin.service", post_install)
+        self.assertIn("/etc/motd", post_install)
 
         release_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("build-iso:", release_wf)

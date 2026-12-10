@@ -14,6 +14,7 @@ PACKAGES=(
   "${SMOOTHLLM_KERNEL_HEADERS}"
 
   # Base headless administration & diagnostics
+  "sudo"
   "python3"
   "ethtool"
   "pciutils"

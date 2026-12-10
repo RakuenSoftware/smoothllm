@@ -151,12 +151,6 @@ jobs:
           name: smoothllm-release-debs
           path: release-debs
 
-      - name: Download channel .deb artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: channel-packages
-          path: release-debs
-
       - name: Build SmoothLLM installer ISO
         env:
           VERSION: ${{ needs.build.outputs.version }}

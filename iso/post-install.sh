@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # SmoothLLM debian-installer late_command hook (runs inside /target via in-target).
 # Installs embedded SmoothLLM .deb packages, sets up smoothapt + AMD ROCm keyrings,
-# installs pinned SmoothKernel and backports Mesa/firmware, and verifies APT policy.
+# installs pinned SmoothKernel and backports Mesa/firmware, enables services,
+# writes SmoothLLM login branding, and verifies APT policy.
 set -euo pipefail
+
+LOG_FILE="/var/log/smoothllm-post-install.log"
+mkdir -p "$(dirname "$LOG_FILE")"
+exec > >(tee -a "$LOG_FILE") 2>&1
 
 STAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=iso/product.env
@@ -10,9 +15,24 @@ source "${STAGE_DIR}/product.env"
 
 export DEBIAN_FRONTEND=noninteractive
 
-# 1. Install embedded SmoothLLM .deb packages (smoothllm-tools, smoothllm-apt-config, smoothllm-tuned-profiles)
-if compgen -G "${STAGE_DIR}/debs/*.deb" >/dev/null; then
-  apt-get install -y --no-install-recommends "${STAGE_DIR}"/debs/*.deb
+echo "==> Running SmoothLLM post-install (${PRODUCT_VERSION})..."
+
+# 1. Install core embedded SmoothLLM .deb packages only (avoiding duplicate vendor
+#    channel packages that conflict with smoothllm-apt-config's APT sources).
+CORE_DEBS=()
+for pattern in \
+  "${STAGE_DIR}/debs"/smoothllm-apt-config_*.deb \
+  "${STAGE_DIR}/debs"/smoothllm-tools_*.deb \
+  "${STAGE_DIR}/debs"/smoothllm-tuned-profiles_*.deb; do
+  if [[ -f "$pattern" ]]; then
+    CORE_DEBS+=("$pattern")
+  fi
+done
+if [[ ${#CORE_DEBS[@]} -gt 0 ]]; then
+  echo "==> Installing core SmoothLLM packages: ${CORE_DEBS[*]}"
+  apt-get install -y --no-install-recommends "${CORE_DEBS[@]}"
+else
+  echo "WARNING: no core SmoothLLM .deb packages found in ${STAGE_DIR}/debs" >&2
 fi
 
 # 2. Fetch archive keyrings (smoothapt + AMD ROCm) when network is available
@@ -35,9 +55,47 @@ if apt-get update; then
   if [[ "${SMOOTHLLM_INCLUDE_ROCM:-0}" == "1" ]]; then
     apt-get install -y --no-install-recommends "${SMOOTHLLM_ROCM_RUNTIME}" || true
   fi
+else
+  echo "WARNING: apt-get update failed; check ${LOG_FILE}" >&2
 fi
 
-# 4. Verify forbidden metapackages remain blocked
+# 4. Ensure sudo is installed and configured for the first non-root user (UID >= 1000)
+if ! command -v sudo >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends sudo || true
+fi
+FIRST_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" {print $3 ":" $1}' /etc/passwd | sort -n | head -n 1 | cut -d: -f2)"
+if [[ -n "$FIRST_USER" ]] && getent group sudo >/dev/null 2>&1; then
+  echo "==> Adding first non-root user '${FIRST_USER}' to sudo group..."
+  usermod -aG sudo "$FIRST_USER"
+fi
+
+# 5. Enable SmoothLLM services for first boot
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl enable smoothllm-admin.service || true
+  systemctl enable tuned.service || true
+fi
+
+# 6. Write SmoothLLM console/SSH branding
+cat > /etc/issue <<EOF
+${PRODUCT_NAME} ${PRODUCT_VERSION} (Debian Trixie) \n \l
+
+Admin Web UI: http://\4:8420
+Diagnostics:  smoothllm-diag inspect
+
+EOF
+
+cat > /etc/motd <<EOF
+
+Welcome to ${PRODUCT_NAME} ${PRODUCT_VERSION} (Debian Trixie + SmoothKernel)
+  Admin Web UI: http://<host-ip>:8420
+  Diagnostics:  smoothllm-diag inspect
+  Install log:  ${LOG_FILE}
+
+EOF
+
+# 7. Verify forbidden metapackages remain blocked
 if command -v smoothllm-diag >/dev/null 2>&1; then
   smoothllm-diag apt status || true
 fi
+
+echo "==> SmoothLLM post-install complete."
