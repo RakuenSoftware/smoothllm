@@ -11,6 +11,7 @@ cat > "$TARGET/etc/default/smoothllm-admin" <<'ENV'
 SMOOTHLLM_ADMIN_HOST=127.0.0.1
 SMOOTHLLM_ADMIN_PORT=8420
 SMOOTHLLM_ADMIN_UI_DIR=/usr/share/smoothllm/ui
+SMOOTHLLM_ADMIN_EXTRA_ARGS=--allow-mutations
 ENV
 
 chroot "$TARGET" systemctl enable smoothllm-admin.service 2>/dev/null || true

@@ -9,5 +9,18 @@ if [ -x /usr/share/smoothllm/scripts/setup-rocm-keyring.sh ]; then
     /usr/share/smoothllm/scripts/setup-rocm-keyring.sh || true
 fi
 
+# Upgrade Mesa Vulkan and AMD firmware from trixie-backports (pinned at 600)
+# so fresh bare-metal installs pass the qualified 0.1-gfx1100 gate out of the box.
+if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>/dev/null || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        mesa-vulkan-drivers firmware-amd-graphics 2>/dev/null || true
+fi
+
+# Activate measured smoothllm-performance TuneD profile (+1.21% tg128 >2 sigma).
+if command -v tuned-adm >/dev/null 2>&1; then
+    tuned-adm profile smoothllm-performance 2>/dev/null || true
+fi
+
 systemctl enable smoothllm-admin.service 2>/dev/null || true
 systemctl --no-block restart smoothllm-admin.service 2>/dev/null || true

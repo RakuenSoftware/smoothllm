@@ -91,15 +91,17 @@ Isolated `kernel.sched_bore=0` vs. `kernel.sched_bore=1` on the identical `7.2.1
 
 ## 7. Milestone 0.4: `glibc-hwcaps` (`x86-64-v3`) Userspace Evaluation
 
-- **Loader verification:** Debian 13 glibc `2.41` (`/lib64/ld-linux-x86-64.so.2 --help`) natively detects and searches `glibc-hwcaps/x86-64-v3` and `glibc-hwcaps/x86-64-v2` on Threadripper 3970X.
+- **Loader & runtime-dispatch verification:**
+  - Debian 13 glibc `2.41` (`/lib64/ld-linux-x86-64.so.2 --help`) natively detects and searches `glibc-hwcaps/x86-64-v3` and `glibc-hwcaps/x86-64-v2` on Threadripper 3970X; verified live dynamic linker resolution (`libggml-cpu.so.1 => .../glibc-hwcaps/x86-64-v3/libggml-cpu.so.1`) with zero `LD_PRELOAD`.
+  - Verified portable upstream `llama.cpp` runtime ISA dispatch (`-DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF`), which builds `libggml-cpu-{x64,sse42,haswell,skylakex,icelake,sapphirerapids,zen4}.so` and auto-selects `x86-64-v3` (`haswell`) at runtime with full portability and zero Debian library forks:
 - **CPU-only A/B (`Qwen4-35B-A3B-Unbound-Q6_K`, `-p 64 -n 16 -r 3`, `t=32`):**
 
-| Test | Generic `x86-64` (v1) | `x86-64-v3` (AVX2/FMA/F16C) | Delta | Verdict (`2.0σ`) |
-|---|---:|---:|---:|---|
-| `pp64` | `51.98 ± 0.79 t/s` | **`118.47 ± 15.12 t/s`** | **`+127.92%`** | **`improved`** |
-| `tg16` | `16.78 ± 0.27 t/s` | **`17.55 ± 0.04 t/s`** | **`+4.62%`** | **`improved`** |
+| Test | Generic `x86-64` (v1) | Static `x86-64-v3` | Portable `GGML_BACKEND_DL` | Delta (DL vs. v1) | Verdict (`2.0σ`) |
+|---|---:|---:|---:|---:|---|
+| `pp64` | `51.98 ± 0.79 t/s` | `118.47 ± 15.12 t/s` | **`127.09 ± 1.62 t/s`** | **`+144.52%`** | **`improved`** |
+| `tg16` | `16.78 ± 0.27 t/s` | `17.55 ± 0.04 t/s` | **`17.56 ± 0.06 t/s`** | **`+4.67%`** | **`improved`** |
 
-- **Takeaway:** `x86-64-v3` delivers a **2.28× (`+127.9%`)** prompt-eval speedup and **+4.62%** token-generation speedup on CPU inference. For GPU-bound applications that bundle their own compute kernels (`llama.cpp`, `vLLM`, `radiance`), runtime ISA dispatch or `glibc-hwcaps/x86-64-v3` is most valuable for CPU/hybrid fallback paths while preserving generic `x86-64` ABI compatibility.
+- **Takeaway:** Portable `GGML_BACKEND_DL` runtime dispatch achieves the full **2.45× (`+144.5%`)** prompt-eval speedup and **+4.67%** token-generation speedup on CPU inference without forking Debian's core `glibc`/`libstdc++` packages. System-level `glibc-hwcaps/x86-64-v3` remains verified and available for shared math libraries when an application links against them directly.
 
 ---
 
