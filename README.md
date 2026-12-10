@@ -1,6 +1,6 @@
 # SmoothLLM
 
-SmoothLLM is a planned bare-metal Linux distribution for local LLM inference. It is based on Debian Trixie and [SmoothKernel](https://github.com/RakuenSoftware/smoothkernel). Think of CachyOS's performance-oriented approach, applied to inference and held to measured evidence.
+SmoothLLM is a bare-metal Linux distribution for local LLM inference. It is based on Debian Trixie and [SmoothKernel](https://github.com/RakuenSoftware/smoothkernel). Think of CachyOS's performance-oriented approach, applied to inference and held to measured evidence.
 
 Its first deliverable is a **qualified native compute environment**: coherent, signed and recoverable ROCm/HIP, Vulkan and CPU stacks (CUDA and SYCL/Level Zero later) on which unmodified llama.cpp and vLLM install and run through their normal interfaces. Performance tuning comes second. Kernel, userspace and system defaults ship only where controlled OS comparisons against Debian, Ubuntu and CachyOS show a benefit beyond run-to-run variance. See [Scope](docs/SCOPE.md) for what SmoothLLM delivers, what it deliberately does not, and the evidence rules every document follows.
 
@@ -14,7 +14,8 @@ SmoothLLM shares the Smooth* infrastructure: SmoothKernel (kernel), [smoothiso](
 | [Architecture](docs/ARCHITECTURE.md) | Distribution boundaries, shared infrastructure and system administration |
 | [Roadmap](docs/ROADMAP.md) | Milestones, hardware ordering and immediate work |
 | [GPU compatibility](docs/GPU-COMPATIBILITY.md) | Native accelerator stacks and qualification |
-| [Support matrix](docs/SUPPORT-MATRIX.md) | Generated hardware/runtime candidate matrix from `tuples/*.json` |
+| [Support matrix](docs/SUPPORT-MATRIX.md) | Generated hardware/runtime qualification matrix from `tuples/*.json` |
+| [Benchmark & qualification results](docs/BENCHMARK-RESULTS-0.1.md) | Measured bare-metal (dual RX 7900 XTX) and PVE LXC (RTX 5080, Intel UHD 770, i7-14700K) qualification results |
 | [Power management](docs/POWER-MANAGEMENT.md) | Wake-on-LAN, idle auto-sleep (`smoothllm-sleepd`), and wake-on-demand proxy |
 | [Operator guide](docs/OPERATOR-GUIDE.md) | Runbook for inspection, qualification gates, rollback, and A/B benchmarks |
 | [Performance](docs/PERFORMANCE.md) | Kernel, userspace and system tuning hypotheses |
@@ -32,11 +33,11 @@ SmoothLLM shares the Smooth* infrastructure: SmoothKernel (kernel), [smoothiso](
 | [Kernel profile training](docs/KERNEL-PROFILE-TRAINING.md) | AutoFDO, Propeller, training and holdout validation |
 | [Userspace ABI research](docs/USERSPACE-ABI-RESEARCH.md) | Library dispatch, dependency reachability and ABI qualification |
 
-## Implementation (Milestone 0.1 scaffolding)
+## Implementation
 
-Initial headless Milestone 0.1 components are available in this repository:
+Headless Debian Trixie + SmoothKernel distribution components in this repository:
 
-- `tuples/` — candidate (experimental-tier) tuple manifests: `0.1-gfx1100.json` (AMD RX 7900 XTX ROCm 10.2 + Mesa 26.1), `0.1-cpu-vulkan.json` (CPU/Vulkan fallback), `0.3-rtx5080-cuda.json` (NVIDIA RTX 5080 open modules + CUDA 13.5), and `0.4-intel-sycl-vulkan.json` (Intel Arc A770/B580 Xe/ANV).
+- `tuples/` — hardware/runtime tuple manifests: `0.1-gfx1100.json` (**`qualified`** — AMD RX 7900 XTX ROCm 10.2 + Mesa 26.1.6), `0.1-cpu-vulkan.json` (CPU/Vulkan fallback), `0.3-rtx5080-cuda.json` (`experimental` — NVIDIA RTX 5080 open modules + CUDA 13.5, LXC-verified), and `0.4-intel-sycl-vulkan.json` (`experimental` — Intel Arc / UHD iGPU Xe/ANV, LXC-verified).
 - `packaging/apt/` and `packaging/udev/` — deb822 APT sources, pinning rules (blocking unpinned metapackages, external `amdgpu-dkms`, and Debian ROCm 5.x mixing), optional NVIDIA CUDA pins, and least-privilege `/dev/kfd` + render node udev rules.
 - `src/smoothllm/` — stdlib-only Python CLIs and local admin service:
   - `smoothllm-diag` (`inspect`, `topology`, `abi [--pid]`, `recommend [--packages]`, `gate`, `matrix`, `apt status`, `tuple verify|render-pins`, `rollback status|record|plan`, `profile list|select`, `manifest`, `runtime-manifest`)
@@ -57,7 +58,10 @@ make diag-inspect
 
 ## Status
 
-Early Milestone 0.1 implementation. Linux 7.4 is the target kernel baseline; `tuples/0.1-gfx1100.json` remains `experimental` until bare-metal SmoothKernel + GPU boot and idle baseline benchmarks complete on the reference workstation. No hardware qualification or measured performance improvement is claimed.
+As of **2026-12-10** (see [Benchmark & qualification results](docs/BENCHMARK-RESULTS-0.1.md) and [Roadmap](docs/ROADMAP.md)):
+
+- **Milestone 0.1 & 0.2 (`qualified`):** `tuples/0.1-gfx1100.json` is **`qualified`** (`18/18` gate pass) on bare-metal dual RX 7900 XTX (`7.2.15-93-smoothkernel`, ROCm `10.2.0-2`, Mesa `26.1.6-1~bpo13+1`). Controlled A/B vs. stock Debian 13 (`6.12.121`) measured **+43.24%** HIP `tg128` (`67.22` vs. `46.93 t/s`) and **+1.95%** Vulkan/RADV `tg128` (`57.58` vs. `56.48 t/s`); `DPM=high` via `smoothllm-performance` adds another **+10.57%** (`74.33 t/s`). Unmodified upstream `vLLM 0.35.0` (ROCm, `tp=2`), S3 idle auto-sleep + Wake-on-Demand, LKG rollback, and the `smoothllm` APT suite in `smoothapt` are live and verified.
+- **Milestone 0.3 & 0.4 (AMD/Kernel/UI/CPU complete; NVIDIA & Intel LXC-verified):** BORE isolation (`+1.95%` Vulkan `tg128`, neutral on HIP), SmoothGUI (`@rakuensoftware/smoothgui` `0.13.0`), `glibc-hwcaps/x86-64-v3`, and portable `GGML_BACKEND_DL` (`+144.5%` AMD `pp64`, `+442.2%` Intel i7-14700K `pp512`) are verified. NVIDIA RTX 5080 (CUDA `13.5.79` `sm_120`, driver `620.70.10`, `935.51 t/s tg128`) and Intel UHD 770 (Mesa `26.1.6` ANV Vulkan `1.4.354`, `37.77 t/s tg128`) passed ABI and 3-repeat cross-vendor determinism in a Debian 13 PVE LXC and remain `experimental` until bare-metal SmoothKernel boot.
 
 ## License
 
