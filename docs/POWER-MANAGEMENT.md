@@ -17,10 +17,11 @@ sequenceDiagram
     Sleepd->>Sleepd: systemctl suspend (S3)
 
     Client->>Proxy: HTTPS (:443) or LLM API (:8000)
-    Proxy->>Sleepd: WoL MagicPacket (UDP/9 to net2 MAC)
+    Proxy->>Sleepd: WoL MagicPacket (UDP/9 to net2 MAC, single 0.35s probe)
     Note over Sleepd,GPU: Host resumes from S3
-    Sleepd->>Sleepd: enable_wol() + tuned-adm profile reapply
-    Sleepd->>GPU: systemctl start radiance.service
+    Sleepd->>GPU: Direct AMD DPM sysfs + pre_warm_paths + 1s settle
+    Sleepd->>GPU: systemctl start --no-block radiance.service
+    Sleepd->>Sleepd: enable_wol() + tuned-adm reapply (concurrent with load)
     Proxy->>GPU: Transparent TCP relay once port accepts
     GPU-->>Client: Normal TLS / SSE stream
 ```
@@ -29,7 +30,7 @@ sequenceDiagram
 
 1. **On the SmoothLLM host:**
    - **Persistent udev rule:** [71-smoothllm-wol.rules](../packaging/udev/71-smoothllm-wol.rules) matches `ACTION=="add|move"` on `en*`, `eth*`, and `net*` so MagicPacket wake (`ethtool -s <iface> wol g`) and PCI wakeup (`power/wakeup = enabled`) survive systemd interface renaming.
-   - **Pre- and post-sleep hooks:** `smoothllm-sleepd.service` runs `smoothllm-power sleep-daemon --config /etc/smoothllm/power.json`. Before `systemctl suspend`, it calls `enable_wol()` on every physical NIC (preventing `r8169` from dropping back to `Wake-on: d`) and stops active units in `stop_services_before_sleep` (default `["radiance.service"]`) so `amdgpu` and `amdkfd` do not wedge in kernel S3 suspend while holding active AQL queues. In a `finally:` block on wake, it re-arms WoL, re-applies the active TuneD profile, and restarts stopped services.
+   - **Pre- and post-sleep hooks:** `smoothllm-sleepd.service` runs `smoothllm-power sleep-daemon --config /etc/smoothllm/power.json`. Before `systemctl suspend`, it calls `enable_wol()` on every physical NIC (preventing `r8169` from dropping back to `Wake-on: d`) and stops active units in `stop_services_before_sleep` (default `["aimee-native-radiance.service", "radiance.service"]`) so `amdgpu` and `amdkfd` do not wedge in kernel S3 suspend while holding active AQL queues. In a `finally:` block on wake, it keeps the critical path minimal: it writes the AMD `5 COMPUTE` + `DPM=auto` sysfs profile directly (<10 ms), issues optional non-blocking `POSIX_FADV_WILLNEED` readahead on `pre_warm_paths`, honors `post_resume_settle_s` (default `1.0s`, measured from actual resume time), and launches stopped services with `systemctl start --no-block`. Re-arming WoL and forcing full `tuned-adm` profile re-apply then run concurrently while the inference server loads weights, and per-phase `timings=[...]` are logged to `journalctl -u smoothllm-sleepd.service`.
    - **Web GUI and CLI controls:** Idle timeout (in minutes), `stop_services_before_sleep`, WoL arming, and `smoothllm-sleepd.service` state are configurable via `smoothllm-power` and the SmoothGUI **Power & WoL** panel.
 2. **On an always-on LAN node (router, SmoothNAS, Proxmox LXC, or workstation):**
    - **Explicit wake:** `smoothllm-wake send <MAC> --wait <host>:<port>` sends a MagicPacket and blocks until the target port accepts TCP.
@@ -74,3 +75,14 @@ smoothllm-wake proxy \
 - **NIC selection:** On dual-NIC boards, test which physical port actually wakes the motherboard from S3. On the `.252` reference host, `net2` (`r8169`, `a8:a1:59:3f:08:3f`) wakes reliably from S3 while `net1` (`atlantic`) does not.
 - **AMD (`amdgpu` / `amdkfd`):** Stopping resident ROCm/KFD services via `stop_services_before_sleep` before `systemctl suspend` prevents S3 kernel hangs on dual RX 7900 XTX (`gfx1100`). Verified end-to-end across repeated idle-sleep and proxy-wake cycles.
 - **NVIDIA (`nvidia-open`):** Enable `nvidia-suspend.service`, `nvidia-resume.service`, and `NVreg_PreserveVideoMemoryAllocations=1` when preserving VRAM allocations across suspend.
+
+## Reducing wake-to-ready latency
+
+When `radiance.service` is stopped across S3, total wake time breaks down into: wake-proxy probe (~0.35 s) + BIOS/kernel S3 resume (~8–15 s) + `smoothllm-sleepd` resume settle (~1 s) + Radiance model load. To inspect and shrink the model-load share:
+
+1. **Check per-phase timings after a wake:**
+   ```bash
+   journalctl -u smoothllm-sleepd.service -u radiance.service --since "5 minutes ago"
+   ```
+   `smoothllm-sleepd` logs `timings=[amd_dpm_s=..., pre_warm_s=..., settle_s=..., service_start_s=..., wol_rearm_s=..., tuned_reapply_s=..., total_post_resume_s=...]`.
+2. **Keep model weights hot in DDR4 across S3:** S3 preserves all system RAM in self-refresh. Set `"pre_warm_paths": ["/path/to/models"]` in `/etc/smoothllm/power.json` to issue non-blocking `POSIX_FADV_WILLNEED` readahead on resume, or stage the active model on `tmpfs` on high-RAM hosts (e.g., 256 GiB DDR4) to replace NVMe reads with PCIe H2D transfers.

@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 import unittest
+from unittest import mock
 
 from smoothllm.wake import WakeProxyConfig, build_magic_packet, create_wake_proxy
 
@@ -83,6 +84,49 @@ class TestWakeOnLAN(unittest.TestCase):
             proxy.shutdown()
             proxy.server_close()
             proxy_thread.join(timeout=2)
+
+    def test_wake_proxy_avoids_double_connect_timeout_before_wol(self) -> None:
+        defaults = WakeProxyConfig()
+        self.assertLessEqual(defaults.connect_timeout_s, 0.5)
+        self.assertLessEqual(defaults.poll_interval_s, 0.25)
+
+        connect_attempts = 0
+        woke = False
+        fake_sock = mock.Mock(spec=socket.socket)
+
+        def fake_create_connection(_addr: tuple[str, int], timeout: float = 1.0) -> socket.socket:
+            nonlocal connect_attempts
+            connect_attempts += 1
+            if not woke:
+                raise TimeoutError("host asleep")
+            return fake_sock
+
+        def fake_wake() -> None:
+            nonlocal woke
+            # Exactly one initial probe should have failed before WoL fires (no double timeout)
+            self.assertEqual(connect_attempts, 1)
+            woke = True
+
+        cfg = WakeProxyConfig(
+            listen_host="127.0.0.1",
+            listen_port=0,
+            target_host="192.0.2.1",
+            target_port=8000,
+            mac="aa:bb:cc:dd:ee:ff",
+            connect_timeout_s=0.35,
+            wake_timeout_s=5.0,
+            poll_interval_s=0.05,
+            wake_fn=fake_wake,
+        )
+        proxy = create_wake_proxy(cfg)
+        try:
+            with mock.patch("smoothllm.wake.socket.create_connection", side_effect=fake_create_connection):
+                sock = proxy.ensure_target_connected()
+            self.assertIs(sock, fake_sock)
+            self.assertEqual(proxy.wake_count, 1)
+            self.assertEqual(connect_attempts, 2)
+        finally:
+            proxy.server_close()
 
 
 if __name__ == "__main__":

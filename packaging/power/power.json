@@ -10,5 +10,6 @@
   "sleep_command": ["systemctl", "suspend"],
   "stop_services_before_sleep": ["aimee-native-radiance.service", "radiance.service"],
   "pre_sleep_settle_s": 3.0,
-  "post_resume_settle_s": 3.0
+  "post_resume_settle_s": 1.0,
+  "pre_warm_paths": []
 }
