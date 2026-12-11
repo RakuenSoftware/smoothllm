@@ -239,6 +239,8 @@ class PowerConfig:
     require_wol_armed: bool = True
     sleep_command: list[str] = field(default_factory=lambda: ["systemctl", "suspend"])
     stop_services_before_sleep: list[str] = field(default_factory=lambda: ["radiance.service"])
+    pre_sleep_settle_s: float = 3.0
+    post_resume_settle_s: float = 3.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -252,6 +254,8 @@ class PowerConfig:
             "require_wol_armed": self.require_wol_armed,
             "sleep_command": list(self.sleep_command),
             "stop_services_before_sleep": list(self.stop_services_before_sleep),
+            "pre_sleep_settle_s": self.pre_sleep_settle_s,
+            "post_resume_settle_s": self.post_resume_settle_s,
         }
 
     @classmethod
@@ -280,6 +284,8 @@ class PowerConfig:
             require_wol_armed=bool(data.get("require_wol_armed", ref.require_wol_armed)),
             sleep_command=list(raw_sleep_cmd),
             stop_services_before_sleep=[s.strip() for s in raw_services if s.strip()],
+            pre_sleep_settle_s=float(data.get("pre_sleep_settle_s", ref.pre_sleep_settle_s)),
+            post_resume_settle_s=float(data.get("post_resume_settle_s", ref.post_resume_settle_s)),
         )
         validate_power_config(cfg)
         return cfg
@@ -312,6 +318,10 @@ def validate_power_config(config: PowerConfig) -> None:
             raise ValueError(f"invalid systemd service name: {svc!r}")
     if not config.sleep_command or not all(isinstance(c, str) and c for c in config.sleep_command):
         raise ValueError("sleep_command must be a non-empty list of strings")
+    if config.pre_sleep_settle_s < 0.0:
+        raise ValueError("pre_sleep_settle_s must be >= 0.0")
+    if config.post_resume_settle_s < 0.0:
+        raise ValueError("post_resume_settle_s must be >= 0.0")
 
 
 def save_power_config(
@@ -436,6 +446,11 @@ def execute_suspend_with_hooks(
                 raise RuntimeError(f"Failed to stop {svc} before suspend: {err or out}")
             stopped_services.append(svc)
 
+        # Allow amdgpu/KFD VM contexts to drain cleanly and flush journals/FS before S3.
+        if stopped_services and config.pre_sleep_settle_s > 0:
+            time.sleep(config.pre_sleep_settle_s)
+        _run_cmd(["sync"], timeout=15.0)
+
         proc = subprocess.run(config.sleep_command, check=False)
         sleep_rc = proc.returncode
     finally:
@@ -457,6 +472,10 @@ def execute_suspend_with_hooks(
                 rc_p, _, _ = _run_cmd(["tuned-adm", "profile", active_prof], timeout=30.0)
                 if rc_p == 0:
                     tuned_reapplied = active_prof
+
+        # Give amdgpu SMU/DPM and NIC carrier a brief settle window after S3 resume.
+        if stopped_services and config.post_resume_settle_s > 0:
+            time.sleep(config.post_resume_settle_s)
 
         for svc in reversed(stopped_services):
             rc, out, err = _run_cmd(["systemctl", "start", svc], timeout=60.0)

@@ -154,6 +154,10 @@ class TestPowerManagement(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 PowerConfig.from_dict({"stop_services_before_sleep": ["bad;service"]})
+            with self.assertRaises(ValueError):
+                PowerConfig.from_dict({"pre_sleep_settle_s": -1.0})
+            with self.assertRaises(ValueError):
+                PowerConfig.from_dict({"post_resume_settle_s": -0.5})
 
     def test_execute_suspend_with_hooks_stops_active_and_always_restarts(self) -> None:
         cfg = PowerConfig(
@@ -173,6 +177,8 @@ class TestPowerManagement(unittest.TestCase):
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
             "smoothllm.power.enable_wol", return_value={"actions": []}
         ) as wol_mock, mock.patch(
+            "smoothllm.power.time.sleep"
+        ) as sleep_mock, mock.patch(
             "smoothllm.power.subprocess.run", return_value=mock.Mock(returncode=0)
         ) as suspend_mock:
             res = execute_suspend_with_hooks(cfg, dry_run=False)
@@ -182,8 +188,14 @@ class TestPowerManagement(unittest.TestCase):
         self.assertEqual(res["tuned_reapplied"], "smoothllm-performance")
         self.assertEqual(res["sleep_returncode"], 0)
         self.assertEqual(wol_mock.call_count, 2)
+        self.assertEqual(sleep_mock.call_args_list, [mock.call(3.0), mock.call(3.0)])
         suspend_mock.assert_called_once_with(["systemctl", "suspend"], check=False)
         self.assertIn(["systemctl", "stop", "radiance.service"], calls)
+        self.assertIn(["sync"], calls)
+        self.assertLess(
+            calls.index(["systemctl", "stop", "radiance.service"]),
+            calls.index(["sync"]),
+        )
         self.assertIn(["tuned-adm", "off"], calls)
         self.assertIn(["tuned-adm", "profile", "smoothllm-performance"], calls)
         self.assertLess(
@@ -196,6 +208,8 @@ class TestPowerManagement(unittest.TestCase):
         calls.clear()
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
             "smoothllm.power.enable_wol", return_value={"actions": []}
+        ), mock.patch(
+            "smoothllm.power.time.sleep"
         ), mock.patch(
             "smoothllm.power.subprocess.run", side_effect=OSError("suspend error")
         ):
@@ -216,10 +230,27 @@ class TestPowerManagement(unittest.TestCase):
 
     def test_packaged_power_json_and_wol_udev_rule(self) -> None:
         power_json = json.loads((REPO_ROOT / "packaging/power/power.json").read_text(encoding="utf-8"))
-        self.assertIn("radiance.service", power_json["stop_services_before_sleep"])
+        stop_list = power_json["stop_services_before_sleep"]
+        self.assertIn("radiance.service", stop_list)
+        self.assertIn("aimee-native-radiance.service", stop_list)
+        self.assertLess(
+            stop_list.index("aimee-native-radiance.service"),
+            stop_list.index("radiance.service"),
+        )
+        self.assertGreater(power_json["pre_sleep_settle_s"], 0.0)
+        self.assertGreater(power_json["post_resume_settle_s"], 0.0)
+
         udev = (REPO_ROOT / "packaging/udev/71-smoothllm-wol.rules").read_text(encoding="utf-8")
         self.assertIn('ACTION=="add|move"', udev)
         self.assertIn('KERNEL=="en*|eth*|net*"', udev)
+
+        watchdog = (REPO_ROOT / "packaging/sysctl/99-smoothllm-watchdog.conf").read_text(encoding="utf-8")
+        self.assertIn("kernel.panic = 10", watchdog)
+        self.assertIn("kernel.softlockup_panic = 1", watchdog)
+        self.assertIn("kernel.hardlockup_panic = 1", watchdog)
+
+        journald_sync = (REPO_ROOT / "packaging/systemd/10-smoothllm-sync.conf").read_text(encoding="utf-8")
+        self.assertIn("SyncIntervalSec=15s", journald_sync)
 
 
 if __name__ == "__main__":
