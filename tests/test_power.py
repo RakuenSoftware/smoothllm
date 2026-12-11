@@ -184,7 +184,12 @@ class TestPowerManagement(unittest.TestCase):
         self.assertEqual(wol_mock.call_count, 2)
         suspend_mock.assert_called_once_with(["systemctl", "suspend"], check=False)
         self.assertIn(["systemctl", "stop", "radiance.service"], calls)
+        self.assertIn(["tuned-adm", "off"], calls)
         self.assertIn(["tuned-adm", "profile", "smoothllm-performance"], calls)
+        self.assertLess(
+            calls.index(["tuned-adm", "off"]),
+            calls.index(["tuned-adm", "profile", "smoothllm-performance"]),
+        )
         self.assertIn(["systemctl", "start", "radiance.service"], calls)
 
         # Even if suspend raises, finally block must restart stopped services

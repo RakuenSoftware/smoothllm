@@ -445,12 +445,15 @@ def execute_suspend_with_hooks(
         except (ValueError, RuntimeError, OSError):
             pass
 
-        # Re-apply active TuneD profile after S3 resume so amdgpu DPM=high
-        # (which resets to 'auto' across kernel suspend) is restored cleanly.
+        # Force re-application of the active TuneD profile after S3 resume so
+        # amdgpu power profile / DPM hooks (which reset across kernel suspend)
+        # actually execute; `tuned-adm profile <active>` alone is a no-op when
+        # the profile is already active.
         rc_t, out_t, _ = _run_cmd(["tuned-adm", "active"], timeout=10.0)
         if rc_t == 0 and ":" in out_t:
             active_prof = out_t.split(":", 1)[1].strip()
             if active_prof:
+                _run_cmd(["tuned-adm", "off"], timeout=15.0)
                 rc_p, _, _ = _run_cmd(["tuned-adm", "profile", active_prof], timeout=30.0)
                 if rc_p == 0:
                     tuned_reapplied = active_prof
