@@ -70,6 +70,8 @@ Unmodified `vllm 0.35.0+rocm101` (`torch 2.13.0+rocm10.1.0`) serving `Qwen/Qwen2
   - **`net1` 10GbE coalescing over LAN (`112/510us` vs. `16/16us`):** `ttft_p50` `29.79` vs. `29.77 ms`, `itl_p50` `14.21` vs. `14.22 ms`. Kept driver default.
   - **Tighter C-state cap (`cpu_dma_latency=0`) & single-CCX pinning (`taskset -c 0-3`) on `7.4-rc6` (`DPM=high`):** `cpu_dma_latency=0` slightly regressed `tg128` (`74.11` vs. `74.29` HIP, `90.28` vs. `90.78` Vulkan); `taskset -c 0-3` was flat on `tg128` (`74.38` HIP, `90.72` Vulkan) and regressed Vulkan `pp512` by `-2.4%` (`3110.57` vs. `3188.46 t/s`). Kept `force_latency=10` unpinned.
   - **Alternative `amdgpu` DPM / HSA / RADV knobs on `7.4-rc6` (`DPM=high` baseline):** `DPM=profile_peak` tied/slightly slower (`74.36` HIP / `90.53` Vulkan); `DPM=manual` + `COMPUTE` + max `mclk`/`fclk` regressed Vulkan `tg128` by `-21.8%` (`71.01 t/s`); `HSA_ENABLE_SDMA=0` regressed HIP `tg128` (`73.83 t/s`, `-0.6%`); `HSA_FORCE_FINE_GRAIN_PCIE=1` was noise (`74.18 t/s`); `RADV_PERFTEST=cswave32` regressed Vulkan (`pp512` `3114.53`, `-2.3%`; `tg128` `90.38`, `-0.4%`).
+  - **Per-service allocator A/B on `radiance.service` (`7.4-rc6-bore-thinlto`):** `glibc` (`c1` `79.08`, `c4` `218.64`, `c8` `322.18 ch/s`) vs. `libmimalloc.so.3` (`78.86` / `218.45` / `323.42 ch/s`, within noise) vs. `libjemalloc.so.2` (`78.89` / `218.02` / `316.93 ch/s`, `-1.6%` at `c8`). Kept `glibc`.
+  - **`amdgpu.vm_fragment_size=9` boot-time A/B (`7.4-rc6-bore-thinlto`):** Regressed HIP `tg128` (`74.00 ± 0.06` vs. `74.29 ± 0.13 t/s`, `-0.4%`) and Vulkan `tg128` (`89.58 ± 0.16` vs. `90.78 ± 0.15 t/s`, `-1.3%`); Radiance `c1`/`c4`/`c8` was within noise (`79.18` / `219.10` / `324.30 ch/s`). Reverted to driver default (`-1`).
 
 ## 7. Radiance `8x128k` serving (`qwen4-iq6r`): 686.7 tok/s across 8 slots
 
@@ -85,6 +87,10 @@ Model: `qwen4-35b-a3b-iq6r-long-mtp.rad` (`tp=2`, `p2p=on`, `kv-cache-dtype=i8`,
 | **`c=8` TTFT `p50`** | `76.92 ms` | `67.56 ms` | `70.23 ms` | **`66.09 ms`** (`-14.1%`) |
 
 On `c=8` with ~2k-token prompts (`8/8` concurrent), `7.2.15 native-thinlto` + `iommu=pt` + `DPM=auto` sustained **288.41 chunks/s** (`5.962 req/s`, TTFT `197.85 ms`, ITL `23.23 ms` `p50`).
+
+- **Upstream engine updates on `.252` (`7.4-rc6-bore-thinlto`, `ROCm 10.2.0-2`, `Mesa 26.1.6-1~bpo13+1`):**
+  - **Radiance `2.9.0` (`acd9098`, updated `libr3d` `gfx1100` kernels + `aql.cpp`):** Lifted `c=8` throughput from `322.18` (`2.8.0`) to **327.73 ch/s** (**+1.7%**), request rate from `5.90` to **6.25 req/s** (**+5.9%**), and `ttft_p50` to **66.69 ms** (`c=1` `79.11 ch/s`, `c=4` `217.68 ch/s` / `49.88 ms` TTFT).
+  - **`llama.cpp` `7bc9394` (includes `2fff9e6` Vulkan `RMS_NORM_MUL_ROPE` in-place write):** Lifted Vulkan `tg128` (`DPM=high`) from `90.78 ± 0.15` to **91.29 ± 0.16 t/s** (**+0.56%**).
 
 ## 8. Experimental Linux `7.4-rc6` (`llama-bench` on `DPM=auto`)
 
