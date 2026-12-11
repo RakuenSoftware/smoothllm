@@ -32,7 +32,7 @@ def send_magic_packet(
     broadcast: str = "255.255.255.255",
     port: int = 9,
     count: int = 3,
-    interval_s: float = 0.1,
+    interval_s: float = 0.02,
 ) -> int:
     """Send UDP broadcast WoL MagicPacket(s) and return number of packets sent."""
     packet = build_magic_packet(mac)
@@ -51,15 +51,18 @@ def wait_for_tcp_ready(
     host: str,
     port: int,
     timeout_s: float = 90.0,
-    poll_interval_s: float = 0.5,
-    connect_timeout_s: float = 1.5,
+    poll_interval_s: float = 0.25,
+    connect_timeout_s: float = 0.5,
 ) -> tuple[bool, float]:
     """Poll TCP connect to host:port until reachable or timeout expires."""
     t0 = time.monotonic()
     deadline = t0 + timeout_s
     while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            with socket.create_connection((host, port), timeout=connect_timeout_s):
+            with socket.create_connection((host, port), timeout=min(connect_timeout_s, remaining)):
                 return True, round(time.monotonic() - t0, 3)
         except OSError:
             remaining = deadline - time.monotonic()
@@ -67,6 +70,30 @@ def wait_for_tcp_ready(
                 break
             time.sleep(min(poll_interval_s, remaining))
     return False, round(time.monotonic() - t0, 3)
+
+
+def _wait_and_connect_tcp(
+    host: str,
+    port: int,
+    timeout_s: float = 90.0,
+    poll_interval_s: float = 0.25,
+    connect_timeout_s: float = 0.5,
+) -> socket.socket | None:
+    """Poll TCP connect to host:port and return the live connected socket once reachable."""
+    t0 = time.monotonic()
+    deadline = t0 + timeout_s
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            return socket.create_connection((host, port), timeout=min(connect_timeout_s, remaining))
+        except OSError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval_s, remaining))
+    return None
 
 
 def _pipe_socket(src: socket.socket, dst: socket.socket) -> None:
@@ -94,9 +121,9 @@ class WakeProxyConfig:
     mac: str = "00:00:00:00:00:00"
     broadcast: str = "255.255.255.255"
     wol_port: int = 9
-    connect_timeout_s: float = 1.5
+    connect_timeout_s: float = 0.35
     wake_timeout_s: float = 90.0
-    poll_interval_s: float = 0.5
+    poll_interval_s: float = 0.25
     wake_cooldown_s: float = 5.0
     wake_fn: Callable[[], None] | None = None
 
@@ -114,6 +141,7 @@ class WakeOnDemandServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
     def ensure_target_connected(self) -> socket.socket:
         cfg = self.config
+        wake_epoch = self.wake_count
         try:
             return socket.create_connection(
                 (cfg.target_host, cfg.target_port),
@@ -122,15 +150,17 @@ class WakeOnDemandServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         except OSError:
             pass
 
-        # Target appears asleep/unreachable; single-flight wake
+        # Target appears asleep/unreachable; single-flight wake without paying a
+        # redundant connect timeout unless another thread already triggered wake.
         with self._wake_lock:
-            try:
-                return socket.create_connection(
-                    (cfg.target_host, cfg.target_port),
-                    timeout=cfg.connect_timeout_s,
-                )
-            except OSError:
-                pass
+            if self.wake_count != wake_epoch:
+                try:
+                    return socket.create_connection(
+                        (cfg.target_host, cfg.target_port),
+                        timeout=cfg.connect_timeout_s,
+                    )
+                except OSError:
+                    pass
 
             now = time.monotonic()
             if (now - self._last_wake_ts) >= cfg.wake_cooldown_s:
@@ -145,21 +175,18 @@ class WakeOnDemandServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
                 self._last_wake_ts = time.monotonic()
                 self.wake_count += 1
 
-        ready, _ = wait_for_tcp_ready(
+        sock = _wait_and_connect_tcp(
             cfg.target_host,
             cfg.target_port,
             timeout_s=cfg.wake_timeout_s,
             poll_interval_s=cfg.poll_interval_s,
-            connect_timeout_s=cfg.connect_timeout_s,
+            connect_timeout_s=max(cfg.connect_timeout_s, 0.5),
         )
-        if not ready:
+        if sock is None:
             raise TimeoutError(
                 f"Target {cfg.target_host}:{cfg.target_port} did not wake within {cfg.wake_timeout_s}s"
             )
-        return socket.create_connection(
-            (cfg.target_host, cfg.target_port),
-            timeout=cfg.connect_timeout_s,
-        )
+        return sock
 
 
 class _WakeProxyHandler(socketserver.BaseRequestHandler):

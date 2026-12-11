@@ -240,7 +240,8 @@ class PowerConfig:
     sleep_command: list[str] = field(default_factory=lambda: ["systemctl", "suspend"])
     stop_services_before_sleep: list[str] = field(default_factory=lambda: ["radiance.service"])
     pre_sleep_settle_s: float = 3.0
-    post_resume_settle_s: float = 3.0
+    post_resume_settle_s: float = 1.0
+    pre_warm_paths: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -256,6 +257,7 @@ class PowerConfig:
             "stop_services_before_sleep": list(self.stop_services_before_sleep),
             "pre_sleep_settle_s": self.pre_sleep_settle_s,
             "post_resume_settle_s": self.post_resume_settle_s,
+            "pre_warm_paths": list(self.pre_warm_paths),
         }
 
     @classmethod
@@ -272,6 +274,9 @@ class PowerConfig:
             isinstance(c, str) and c for c in raw_sleep_cmd
         ):
             raise ValueError("sleep_command must be a non-empty list of strings")
+        raw_pre_warm = data.get("pre_warm_paths", ref.pre_warm_paths)
+        if not isinstance(raw_pre_warm, list) or not all(isinstance(p, str) for p in raw_pre_warm):
+            raise ValueError("pre_warm_paths must be a list of file or directory paths")
 
         cfg = cls(
             idle_timeout_s=int(data.get("idle_timeout_s", ref.idle_timeout_s)),
@@ -286,6 +291,7 @@ class PowerConfig:
             stop_services_before_sleep=[s.strip() for s in raw_services if s.strip()],
             pre_sleep_settle_s=float(data.get("pre_sleep_settle_s", ref.pre_sleep_settle_s)),
             post_resume_settle_s=float(data.get("post_resume_settle_s", ref.post_resume_settle_s)),
+            pre_warm_paths=[p.strip() for p in raw_pre_warm if p.strip()],
         )
         validate_power_config(cfg)
         return cfg
@@ -322,6 +328,9 @@ def validate_power_config(config: PowerConfig) -> None:
         raise ValueError("pre_sleep_settle_s must be >= 0.0")
     if config.post_resume_settle_s < 0.0:
         raise ValueError("post_resume_settle_s must be >= 0.0")
+    for p in config.pre_warm_paths:
+        if not isinstance(p, str) or not p.strip():
+            raise ValueError(f"invalid pre_warm_paths entry: {p!r}")
 
 
 def save_power_config(
@@ -405,6 +414,63 @@ def set_sleep_daemon(
     }
 
 
+def apply_amd_dpm_compute(root: Path = Path("/")) -> list[str]:
+    """Directly apply AMD COMPUTE power profile (5) with DPM=auto via sysfs (<10ms)."""
+    drm_dir = root / "sys/class/drm"
+    if not drm_dir.is_dir():
+        return []
+    applied: list[str] = []
+    for card in sorted(drm_dir.glob("card[0-9]*")):
+        if "-" in card.name:
+            continue
+        dev_dir = card / "device"
+        if _read_text(dev_dir / "vendor") != "0x1002":
+            continue
+        dpm_file = dev_dir / "power_dpm_force_performance_level"
+        profile_file = dev_dir / "pp_power_profile_mode"
+        if not dpm_file.exists():
+            continue
+        try:
+            profile_text = _read_text(profile_file) or ""
+            if re.search(r"^\s*5\s+COMPUTE\b", profile_text, re.MULTILINE):
+                dpm_file.write_text("manual\n", encoding="utf-8")
+                profile_file.write_text("5\n", encoding="utf-8")
+            dpm_file.write_text("auto\n", encoding="utf-8")
+            applied.append(card.name)
+        except OSError:
+            continue
+    return applied
+
+
+def pre_warm_page_cache(paths: list[str]) -> list[str]:
+    """Issue non-blocking POSIX_FADV_WILLNEED hints to pull model files into RAM page cache."""
+    if not paths or not hasattr(os, "posix_fadvise") or not hasattr(os, "POSIX_FADV_WILLNEED"):
+        return []
+    targets: list[Path] = []
+    for raw in paths:
+        p = Path(raw)
+        if p.is_file():
+            targets.append(p)
+        elif p.is_dir():
+            for child in sorted(p.iterdir()):
+                if child.is_file() and not child.name.startswith("."):
+                    targets.append(child)
+    warmed: list[str] = []
+    for target in targets:
+        try:
+            fd = os.open(str(target), os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_WILLNEED)
+            warmed.append(str(target))
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return warmed
+
+
 def execute_suspend_with_hooks(
     config: PowerConfig,
     dry_run: bool = False,
@@ -430,7 +496,10 @@ def execute_suspend_with_hooks(
     restarted_services: list[str] = []
     restart_errors: dict[str, str] = {}
     tuned_reapplied: str | None = None
+    amd_dpm_applied: list[str] = []
+    pre_warmed_files: list[str] = []
     sleep_rc: int | None = None
+    resume_timings_s: dict[str, float] = {}
 
     try:
         # Re-arm MagicPacket WoL on all physical Ethernet NICs immediately before
@@ -454,16 +523,49 @@ def execute_suspend_with_hooks(
         proc = subprocess.run(config.sleep_command, check=False)
         sleep_rc = proc.returncode
     finally:
-        # Re-arm WoL after resume so NICs remain ready for the next sleep cycle.
+        resume_t0 = time.monotonic()
+
+        # 1. Fast critical path: apply AMD COMPUTE + DPM=auto directly via sysfs (<10ms)
+        #    and kick off async kernel page-cache readahead before starting inference.
+        t_step = time.monotonic()
+        amd_dpm_applied = apply_amd_dpm_compute()
+        resume_timings_s["amd_dpm_s"] = round(time.monotonic() - t_step, 3)
+
+        t_step = time.monotonic()
+        if config.pre_warm_paths:
+            pre_warmed_files = pre_warm_page_cache(config.pre_warm_paths)
+        resume_timings_s["pre_warm_s"] = round(time.monotonic() - t_step, 3)
+
+        # 2. Respect post_resume_settle_s measured from actual S3 resume timestamp
+        #    so we never double-sleep after other resume work.
+        t_step = time.monotonic()
+        if stopped_services and config.post_resume_settle_s > 0:
+            remaining_settle = config.post_resume_settle_s - (time.monotonic() - resume_t0)
+            if remaining_settle > 0:
+                time.sleep(remaining_settle)
+        resume_timings_s["settle_s"] = round(time.monotonic() - t_step, 3)
+
+        # 3. Start stopped services immediately (--no-block) so model loading begins
+        #    without waiting for WoL re-arm or slow tuned-adm D-Bus reloads.
+        t_step = time.monotonic()
+        for svc in reversed(stopped_services):
+            rc, out, err = _run_cmd(["systemctl", "start", "--no-block", svc], timeout=60.0)
+            if rc == 0:
+                restarted_services.append(svc)
+            else:
+                restart_errors[svc] = err or out or f"exit code {rc}"
+        resume_timings_s["service_start_s"] = round(time.monotonic() - t_step, 3)
+
+        # 4. Off-critical-path maintenance (runs concurrently with inference startup):
+        #    re-arm WoL for the next sleep cycle and force full TuneD profile re-apply.
+        t_step = time.monotonic()
         try:
             enable_wol()
         except (ValueError, RuntimeError, OSError):
             pass
+        resume_timings_s["wol_rearm_s"] = round(time.monotonic() - t_step, 3)
 
-        # Force re-application of the active TuneD profile after S3 resume so
-        # amdgpu power profile / DPM hooks (which reset across kernel suspend)
-        # actually execute; `tuned-adm profile <active>` alone is a no-op when
-        # the profile is already active.
+        t_step = time.monotonic()
         rc_t, out_t, _ = _run_cmd(["tuned-adm", "active"], timeout=10.0)
         if rc_t == 0 and ":" in out_t:
             active_prof = out_t.split(":", 1)[1].strip()
@@ -472,25 +574,19 @@ def execute_suspend_with_hooks(
                 rc_p, _, _ = _run_cmd(["tuned-adm", "profile", active_prof], timeout=30.0)
                 if rc_p == 0:
                     tuned_reapplied = active_prof
-
-        # Give amdgpu SMU/DPM and NIC carrier a brief settle window after S3 resume.
-        if stopped_services and config.post_resume_settle_s > 0:
-            time.sleep(config.post_resume_settle_s)
-
-        for svc in reversed(stopped_services):
-            rc, out, err = _run_cmd(["systemctl", "start", svc], timeout=60.0)
-            if rc == 0:
-                restarted_services.append(svc)
-            else:
-                restart_errors[svc] = err or out or f"exit code {rc}"
+        resume_timings_s["tuned_reapply_s"] = round(time.monotonic() - t_step, 3)
+        resume_timings_s["total_post_resume_s"] = round(time.monotonic() - resume_t0, 3)
 
     return {
         "dry_run": False,
         "stopped_services": stopped_services,
         "sleep_returncode": sleep_rc,
+        "amd_dpm_applied": amd_dpm_applied,
+        "pre_warmed_files": pre_warmed_files,
         "tuned_reapplied": tuned_reapplied,
         "restarted_services": restarted_services,
         "restart_errors": restart_errors,
+        "resume_timings_s": resume_timings_s,
     }
 
 

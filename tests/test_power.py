@@ -11,12 +11,14 @@ from unittest import mock
 from smoothllm.power import (
     IdleSleepTracker,
     PowerConfig,
+    apply_amd_dpm_compute,
     count_active_tcp_connections,
     evaluate_sleep_eligibility,
     execute_suspend_with_hooks,
     inspect_sleep_daemon,
     parse_ethtool_wol,
     parse_proc_net_tcp_established,
+    pre_warm_page_cache,
     probe_gpu_busy_percent,
     probe_nvidia_suspend_ready,
     save_power_config,
@@ -158,6 +160,38 @@ class TestPowerManagement(unittest.TestCase):
                 PowerConfig.from_dict({"pre_sleep_settle_s": -1.0})
             with self.assertRaises(ValueError):
                 PowerConfig.from_dict({"post_resume_settle_s": -0.5})
+            with self.assertRaises(ValueError):
+                PowerConfig.from_dict({"pre_warm_paths": "not-a-list"})
+
+    def test_apply_amd_dpm_compute_and_pre_warm_page_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev = root / "sys/class/drm/card0/device"
+            dev.mkdir(parents=True)
+            (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dev / "power_dpm_force_performance_level").write_text("auto\n", encoding="utf-8")
+            (dev / "pp_power_profile_mode").write_text(
+                "NUM NAME\n 0 BOOTUP_DEFAULT\n 5 COMPUTE\n", encoding="utf-8"
+            )
+            # Non-AMD card should be skipped
+            dev1 = root / "sys/class/drm/card1/device"
+            dev1.mkdir(parents=True)
+            (dev1 / "vendor").write_text("0x10de\n", encoding="utf-8")
+
+            applied = apply_amd_dpm_compute(root=root)
+            self.assertEqual(applied, ["card0"])
+            self.assertEqual((dev / "pp_power_profile_mode").read_text(encoding="utf-8").strip(), "5")
+            self.assertEqual(
+                (dev / "power_dpm_force_performance_level").read_text(encoding="utf-8").strip(),
+                "auto",
+            )
+
+            model_dir = root / "models"
+            model_dir.mkdir()
+            m1 = model_dir / "weights.gguf"
+            m1.write_bytes(b"0" * 4096)
+            warmed = pre_warm_page_cache([str(model_dir), str(root / "nonexistent")])
+            self.assertEqual(warmed, [str(m1)])
 
     def test_execute_suspend_with_hooks_stops_active_and_always_restarts(self) -> None:
         cfg = PowerConfig(
@@ -177,6 +211,8 @@ class TestPowerManagement(unittest.TestCase):
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
             "smoothllm.power.enable_wol", return_value={"actions": []}
         ) as wol_mock, mock.patch(
+            "smoothllm.power.apply_amd_dpm_compute", return_value=["card0", "card1"]
+        ) as dpm_mock, mock.patch(
             "smoothllm.power.time.sleep"
         ) as sleep_mock, mock.patch(
             "smoothllm.power.subprocess.run", return_value=mock.Mock(returncode=0)
@@ -185,10 +221,16 @@ class TestPowerManagement(unittest.TestCase):
 
         self.assertEqual(res["stopped_services"], ["radiance.service"])
         self.assertEqual(res["restarted_services"], ["radiance.service"])
+        self.assertEqual(res["amd_dpm_applied"], ["card0", "card1"])
         self.assertEqual(res["tuned_reapplied"], "smoothllm-performance")
         self.assertEqual(res["sleep_returncode"], 0)
         self.assertEqual(wol_mock.call_count, 2)
-        self.assertEqual(sleep_mock.call_args_list, [mock.call(3.0), mock.call(3.0)])
+        dpm_mock.assert_called_once()
+        # Pre-sleep settle (3.0s) and post-resume settle (<= 1.0s)
+        self.assertEqual(sleep_mock.call_count, 2)
+        self.assertEqual(sleep_mock.call_args_list[0], mock.call(3.0))
+        self.assertGreater(sleep_mock.call_args_list[1].args[0], 0.0)
+        self.assertLessEqual(sleep_mock.call_args_list[1].args[0], 1.0)
         suspend_mock.assert_called_once_with(["systemctl", "suspend"], check=False)
         self.assertIn(["systemctl", "stop", "radiance.service"], calls)
         self.assertIn(["sync"], calls)
@@ -196,18 +238,35 @@ class TestPowerManagement(unittest.TestCase):
             calls.index(["systemctl", "stop", "radiance.service"]),
             calls.index(["sync"]),
         )
+        # Critical-path optimization: start service with --no-block BEFORE tuned-adm reload
+        self.assertIn(["systemctl", "start", "--no-block", "radiance.service"], calls)
         self.assertIn(["tuned-adm", "off"], calls)
         self.assertIn(["tuned-adm", "profile", "smoothllm-performance"], calls)
+        self.assertLess(
+            calls.index(["systemctl", "start", "--no-block", "radiance.service"]),
+            calls.index(["tuned-adm", "off"]),
+        )
         self.assertLess(
             calls.index(["tuned-adm", "off"]),
             calls.index(["tuned-adm", "profile", "smoothllm-performance"]),
         )
-        self.assertIn(["systemctl", "start", "radiance.service"], calls)
+        for key in (
+            "amd_dpm_s",
+            "pre_warm_s",
+            "settle_s",
+            "service_start_s",
+            "wol_rearm_s",
+            "tuned_reapply_s",
+            "total_post_resume_s",
+        ):
+            self.assertIn(key, res["resume_timings_s"])
 
         # Even if suspend raises, finally block must restart stopped services
         calls.clear()
         with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
             "smoothllm.power.enable_wol", return_value={"actions": []}
+        ), mock.patch(
+            "smoothllm.power.apply_amd_dpm_compute", return_value=[]
         ), mock.patch(
             "smoothllm.power.time.sleep"
         ), mock.patch(
@@ -215,7 +274,7 @@ class TestPowerManagement(unittest.TestCase):
         ):
             with self.assertRaises(OSError):
                 execute_suspend_with_hooks(cfg, dry_run=False)
-        self.assertIn(["systemctl", "start", "radiance.service"], calls)
+        self.assertIn(["systemctl", "start", "--no-block", "radiance.service"], calls)
 
     def test_sleep_daemon_inspect_and_toggle_dry_run(self) -> None:
         with mock.patch("smoothllm.power._run_cmd", return_value=(0, "enabled", "")):

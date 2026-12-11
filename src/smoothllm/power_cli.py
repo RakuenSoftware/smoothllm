@@ -140,10 +140,12 @@ def _cmd_sleep_daemon(args: argparse.Namespace) -> int:
                 tracker.reset()
                 try:
                     res = execute_suspend_with_hooks(cfg, dry_run=False)
+                    timings = res.get("resume_timings_s") or {}
+                    timing_str = ", ".join(f"{k}={v}s" for k, v in timings.items())
                     print(
                         f"Resumed from suspend (rc={res['sleep_returncode']}, "
                         f"stopped={res['stopped_services']}, restarted={res['restarted_services']}, "
-                        f"errors={res['restart_errors']})",
+                        f"errors={res['restart_errors']}, timings=[{timing_str}])",
                         file=sys.stderr,
                         flush=True,
                     )
