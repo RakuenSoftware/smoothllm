@@ -78,12 +78,17 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(plain_sum["power_w"]["amdgpu#1.PPT"]["mean"], 300.0)
 
     def test_run_monitor_flags_sampling_truncation(self) -> None:
-        res = run_monitor(
-            interval_s=0.01,
-            max_samples=1,
-            max_temp_c=110.0,
-            command=[sys.executable, "-c", "import time; time.sleep(0.35)"],
-        )
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_monitor(
+                interval_s=0.01,
+                max_samples=1,
+                max_temp_c=110.0,
+                command=[sys.executable, "-c", "import time; time.sleep(0.5)"],
+                root=Path(tmp),
+            )
         self.assertEqual(res["command_returncode"], 0)
         self.assertTrue(res["sampling_truncated"])
         self.assertEqual(res["summary"]["sample_count"], 1)
