@@ -125,6 +125,226 @@ class TestWakeOnLAN(unittest.TestCase):
             self.assertIs(sock, fake_sock)
             self.assertEqual(proxy.wake_count, 1)
             self.assertEqual(connect_attempts, 2)
+            fake_sock.settimeout.assert_called_with(cfg.stream_timeout_s)
+        finally:
+            proxy.server_close()
+
+    def test_wake_proxy_preserves_delayed_first_byte_and_chunk_gaps(self) -> None:
+        """A short connect_timeout_s must not cut off slow first bytes or gaps between chunks."""
+        stop_event = threading.Event()
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server_sock.bind(("127.0.0.1", 0))
+        target_port = server_sock.getsockname()[1]
+        server_sock.listen(5)
+        server_sock.settimeout(0.2)
+
+        def _serve() -> None:
+            while not stop_event.is_set():
+                try:
+                    conn, _ = server_sock.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    req = conn.recv(64)
+                    if req == b"slow-first":
+                        time.sleep(0.25)
+                        conn.sendall(b"FIRST_OK")
+                    elif req == b"gapped":
+                        conn.sendall(b"A")
+                        time.sleep(0.25)
+                        conn.sendall(b"B")
+
+        srv_thread = threading.Thread(target=_serve, daemon=True)
+        srv_thread.start()
+
+        cfg = WakeProxyConfig(
+            listen_host="127.0.0.1",
+            listen_port=0,
+            target_host="127.0.0.1",
+            target_port=target_port,
+            connect_timeout_s=0.1,
+            stream_timeout_s=2.0,
+        )
+        proxy = create_wake_proxy(cfg)
+        proxy_port = proxy.server_address[1]
+        proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        proxy_thread.start()
+
+        def _recv_all(sock: socket.socket) -> bytes:
+            chunks: list[bytes] = []
+            while True:
+                data = sock.recv(1024)
+                if not data:
+                    break
+                chunks.append(data)
+            return b"".join(chunks)
+
+        try:
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=3.0) as client:
+                client.sendall(b"slow-first")
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(_recv_all(client), b"FIRST_OK")
+
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=3.0) as client:
+                client.sendall(b"gapped")
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(_recv_all(client), b"AB")
+        finally:
+            stop_event.set()
+            proxy.shutdown()
+            proxy.server_close()
+            server_sock.close()
+            proxy_thread.join(timeout=2)
+            srv_thread.join(timeout=2)
+
+    def test_wake_proxy_cleans_up_stalled_target_and_disconnected_client(self) -> None:
+        """Stalled targets must hit stream_timeout_s and release worker threads cleanly."""
+        stop_event = threading.Event()
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server_sock.bind(("127.0.0.1", 0))
+        target_port = server_sock.getsockname()[1]
+        server_sock.listen(5)
+        server_sock.settimeout(0.2)
+
+        def _serve() -> None:
+            while not stop_event.is_set():
+                try:
+                    conn, _ = server_sock.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    req = conn.recv(64)
+                    if req == b"stall":
+                        # Never send anything; wait until stop_event
+                        stop_event.wait(timeout=2.0)
+                    elif req == b"stream":
+                        for _ in range(50):
+                            if stop_event.is_set():
+                                break
+                            try:
+                                conn.sendall(b"x" * 1024)
+                                time.sleep(0.01)
+                            except OSError:
+                                break
+
+        srv_thread = threading.Thread(target=_serve, daemon=True)
+        srv_thread.start()
+
+        cfg = WakeProxyConfig(
+            listen_host="127.0.0.1",
+            listen_port=0,
+            target_host="127.0.0.1",
+            target_port=target_port,
+            connect_timeout_s=0.1,
+            stream_timeout_s=0.2,
+        )
+        proxy = create_wake_proxy(cfg)
+        proxy_port = proxy.server_address[1]
+        proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        proxy_thread.start()
+
+        try:
+            baseline_threads = threading.active_count()
+
+            # 1. Stalled target should EOF after ~stream_timeout_s rather than hanging forever
+            t0 = time.monotonic()
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=2.0) as client:
+                client.sendall(b"stall")
+                client.shutdown(socket.SHUT_WR)
+                data = client.recv(1024)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(data, b"")
+            self.assertLess(elapsed, 1.0)
+
+            # 2. Disconnected client during streaming should tear down proxy workers promptly
+            client2 = socket.create_connection(("127.0.0.1", proxy_port), timeout=2.0)
+            client2.sendall(b"stream")
+            _ = client2.recv(64)
+            client2.close()
+
+            # Wait briefly for proxy worker threads to exit
+            deadline = time.monotonic() + 1.0
+            while threading.active_count() > baseline_threads and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertLessEqual(threading.active_count(), baseline_threads)
+        finally:
+            stop_event.set()
+            proxy.shutdown()
+            proxy.server_close()
+            server_sock.close()
+            proxy_thread.join(timeout=2)
+            srv_thread.join(timeout=2)
+
+    def test_wake_proxy_concurrent_burst_does_not_serialize_retries(self) -> None:
+        """Eight simultaneous callers should send one wake packet and not serialize retries."""
+        n_callers = 8
+        barrier = threading.Barrier(n_callers)
+        lock = threading.Lock()
+        initial_attempts = 0
+        poll_attempts = 0
+        woke_event = threading.Event()
+
+        def fake_create_connection(_addr: tuple[str, int], timeout: float = 1.0) -> socket.socket:
+            nonlocal initial_attempts
+            # First attempt per caller fails after connect_timeout_s
+            barrier.wait(timeout=2.0)
+            with lock:
+                initial_attempts += 1
+            time.sleep(0.1)
+            raise OSError("host asleep")
+
+        def fake_wait_and_connect(*_args: object, **_kwargs: object) -> socket.socket:
+            nonlocal poll_attempts
+            with lock:
+                poll_attempts += 1
+            woke_event.wait(timeout=1.0)
+            return mock.Mock(spec=socket.socket)
+
+        def fake_wake() -> None:
+            woke_event.set()
+
+        cfg = WakeProxyConfig(
+            listen_host="127.0.0.1",
+            listen_port=0,
+            target_host="192.0.2.1",
+            target_port=8000,
+            connect_timeout_s=0.1,
+            stream_timeout_s=120.0,
+            wake_timeout_s=5.0,
+            poll_interval_s=0.05,
+            wake_fn=fake_wake,
+        )
+        proxy = create_wake_proxy(cfg)
+        errors: list[Exception] = []
+
+        def _caller() -> None:
+            try:
+                sock = proxy.ensure_target_connected()
+                sock.settimeout.assert_called_with(120.0)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        try:
+            with (
+                mock.patch("smoothllm.wake.socket.create_connection", side_effect=fake_create_connection),
+                mock.patch("smoothllm.wake._wait_and_connect_tcp", side_effect=fake_wait_and_connect),
+            ):
+                t0 = time.monotonic()
+                threads = [threading.Thread(target=_caller) for _ in range(n_callers)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=3.0)
+                elapsed = time.monotonic() - t0
+
+            self.assertEqual(errors, [])
+            self.assertEqual(proxy.wake_count, 1)
+            self.assertEqual(initial_attempts, n_callers)
+            self.assertEqual(poll_attempts, n_callers)
+            # If retries serialized under _wake_lock, 8 * 0.1s = 0.8s; parallel should be ~0.1s
+            self.assertLess(elapsed, 0.35)
         finally:
             proxy.server_close()
 

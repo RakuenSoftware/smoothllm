@@ -60,7 +60,8 @@ def synthetic_streams():
         rows = [record] * 100
         summary = serving.summarize_serving_results(rows, elapsed_s=100 * record["total_ms"] / 1000)
         output[f"last_gap_{gap}_ms"] = {
-            "pooled_gap_p99_ms": summary["inter_token_latency_ms"]["p99"],
+            "pooled_gap_p99_ms": summary["inter_chunk_latency_ms"]["p99"],
+            "max_gap_per_request_p99_ms": summary["max_gap_per_request_ms"]["p99"],
             "request_p99_ms": summary["request_latency_ms"]["p99"],
             "requests_with_gap_over_250_ms": sum(max(r["itl_ms"]) > 250 for r in rows),
         }

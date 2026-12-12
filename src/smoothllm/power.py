@@ -414,12 +414,27 @@ def set_sleep_daemon(
     }
 
 
-def apply_amd_dpm_compute(root: Path = Path("/")) -> list[str]:
-    """Directly apply AMD COMPUTE power profile (5) with DPM=auto via sysfs (<10ms)."""
+AMD_DPM_POLICIES: dict[str, dict[str, Any]] = {
+    "compute_auto": {"profile_index": "5", "profile_name": "COMPUTE", "dpm_level": "auto"},
+    "layer_split_high": {"profile_index": "5", "profile_name": "COMPUTE", "dpm_level": "high"},
+}
+
+
+def parse_amd_active_power_profile(profile_text: str) -> str | None:
+    """Parse the active profile index (marked with `*`) from sysfs pp_power_profile_mode."""
+    for line in profile_text.splitlines():
+        match = re.match(r"^\s*(\d+)\s+[A-Z0-9_]+\s*\*", line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def read_amd_dpm_state(root: Path = Path("/")) -> dict[str, dict[str, str | None]]:
+    """Read current DPM level and active power profile per AMD GPU card."""
     drm_dir = root / "sys/class/drm"
     if not drm_dir.is_dir():
-        return []
-    applied: list[str] = []
+        return {}
+    state: dict[str, dict[str, str | None]] = {}
     for card in sorted(drm_dir.glob("card[0-9]*")):
         if "-" in card.name:
             continue
@@ -430,16 +445,134 @@ def apply_amd_dpm_compute(root: Path = Path("/")) -> list[str]:
         profile_file = dev_dir / "pp_power_profile_mode"
         if not dpm_file.exists():
             continue
+        profile_text = _read_text(profile_file) or ""
+        state[card.name] = {
+            "dpm_level": _read_text(dpm_file),
+            "active_profile": parse_amd_active_power_profile(profile_text),
+        }
+    return state
+
+
+def restore_amd_dpm_state(
+    saved_state: dict[str, dict[str, str | None]] | None = None,
+    root: Path = Path("/"),
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Restore saved AMD GPU DPM level and power profile per card and verify readback."""
+    state = saved_state
+    if state is None and state_path is not None and state_path.is_file():
+        try:
+            loaded = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = loaded
+        except (OSError, ValueError):
+            state = None
+
+    drm_dir = root / "sys/class/drm"
+    restored: list[str] = []
+    errors: dict[str, str] = {}
+    if not state or not drm_dir.is_dir():
+        return {"ok": True, "restored_cards": restored, "errors": errors}
+
+    for card_name, card_state in sorted(state.items()):
+        dev_dir = drm_dir / card_name / "device"
+        dpm_file = dev_dir / "power_dpm_force_performance_level"
+        profile_file = dev_dir / "pp_power_profile_mode"
+        if not dpm_file.exists():
+            continue
+        target_dpm = card_state.get("dpm_level") or "auto"
+        target_profile = card_state.get("active_profile")
+        try:
+            if target_profile is not None and profile_file.exists():
+                dpm_file.write_text("manual\n", encoding="utf-8")
+                profile_file.write_text(f"{target_profile}\n", encoding="utf-8")
+            dpm_file.write_text(f"{target_dpm}\n", encoding="utf-8")
+            readback = _read_text(dpm_file)
+            if readback != target_dpm:
+                errors[card_name] = f"readback mismatch: expected {target_dpm!r}, got {readback!r}"
+                continue
+            restored.append(card_name)
+        except OSError as exc:
+            errors[card_name] = str(exc)
+
+    if not errors and state_path is not None:
+        try:
+            state_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"ok": len(errors) == 0, "restored_cards": restored, "errors": errors}
+
+
+def apply_amd_dpm_policy(
+    policy: str = "compute_auto",
+    root: Path = Path("/"),
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Apply a named AMD GPU DPM/profile policy with state capture, readback, and rollback."""
+    if policy not in AMD_DPM_POLICIES:
+        raise ValueError(
+            f"Unsupported AMD DPM policy: {policy!r} (expected one of {sorted(AMD_DPM_POLICIES)})"
+        )
+    spec = AMD_DPM_POLICIES[policy]
+    saved_state = read_amd_dpm_state(root=root)
+    if state_path is not None and saved_state:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(saved_state, indent=2) + "\n", encoding="utf-8")
+
+    drm_dir = root / "sys/class/drm"
+    applied: list[str] = []
+    errors: dict[str, str] = {}
+    target_dpm = str(spec["dpm_level"])
+    profile_idx = str(spec["profile_index"])
+    profile_name = str(spec["profile_name"])
+
+    for card_name in sorted(saved_state):
+        dev_dir = drm_dir / card_name / "device"
+        dpm_file = dev_dir / "power_dpm_force_performance_level"
+        profile_file = dev_dir / "pp_power_profile_mode"
         try:
             profile_text = _read_text(profile_file) or ""
-            if re.search(r"^\s*5\s+COMPUTE\b", profile_text, re.MULTILINE):
+            if re.search(rf"^\s*{re.escape(profile_idx)}\s+{re.escape(profile_name)}\b", profile_text, re.MULTILINE):
                 dpm_file.write_text("manual\n", encoding="utf-8")
-                profile_file.write_text("5\n", encoding="utf-8")
-            dpm_file.write_text("auto\n", encoding="utf-8")
-            applied.append(card.name)
-        except OSError:
-            continue
-    return applied
+                profile_file.write_text(f"{profile_idx}\n", encoding="utf-8")
+            dpm_file.write_text(f"{target_dpm}\n", encoding="utf-8")
+            readback = _read_text(dpm_file)
+            if readback != target_dpm:
+                raise OSError(f"DPM readback mismatch: expected {target_dpm!r}, got {readback!r}")
+            applied.append(card_name)
+        except OSError as exc:
+            errors[card_name] = str(exc)
+            # Roll back already-modified cards so multi-GPU hosts never stay split-policy
+            rollback_subset = {c: saved_state[c] for c in applied if c in saved_state}
+            rollback_res = restore_amd_dpm_state(
+                saved_state=rollback_subset,
+                root=root,
+                state_path=state_path,
+            )
+            return {
+                "ok": False,
+                "policy": policy,
+                "applied_cards": [],
+                "saved_state": saved_state,
+                "errors": errors,
+                "rolled_back": True,
+                "rollback_result": rollback_res,
+            }
+
+    return {
+        "ok": True,
+        "policy": policy,
+        "applied_cards": applied,
+        "saved_state": saved_state,
+        "errors": errors,
+        "rolled_back": False,
+    }
+
+
+def apply_amd_dpm_compute(root: Path = Path("/")) -> list[str]:
+    """Directly apply AMD COMPUTE power profile (5) with DPM=auto via sysfs (<10ms)."""
+    res = apply_amd_dpm_policy(policy="compute_auto", root=root)
+    return list(res["applied_cards"])
 
 
 def pre_warm_page_cache(paths: list[str]) -> list[str]:

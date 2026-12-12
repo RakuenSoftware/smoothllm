@@ -18,6 +18,101 @@ from smoothllm import __version__
 from smoothllm.system import check_host_idle, collect_system_report
 
 
+_SHARD_RE = re.compile(r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})(?P<ext>\.[^.]+)$")
+
+
+def resolve_model_shards(model_path: Path) -> list[Path]:
+    """Return ordered shard paths if model_path is a multi-shard GGUF, else [model_path]."""
+    resolved = model_path.resolve()
+    match = _SHARD_RE.match(resolved.name)
+    if not match:
+        return [resolved]
+    prefix = match.group("prefix")
+    total = int(match.group("total"))
+    ext = match.group("ext")
+    shards: list[Path] = []
+    for idx in range(1, total + 1):
+        cand = resolved.parent / f"{prefix}-{idx:05d}-of-{total:05d}{ext}"
+        if cand.is_file():
+            shards.append(cand)
+    return shards if shards else [resolved]
+
+
+def hash_model_files(model_path: Path) -> dict[str, Any]:
+    """Compute ordered per-shard and aggregate SHA-256 digests for a model file or shard set."""
+    shards = resolve_model_shards(model_path)
+    shard_records: list[dict[str, Any]] = []
+    total_bytes = 0
+    agg = hashlib.sha256()
+    for shard in shards:
+        size = shard.stat().st_size
+        digest = sha256_file(shard)
+        total_bytes += size
+        agg.update(f"{shard.name}:{digest}\n".encode("utf-8"))
+        shard_records.append(
+            {
+                "path": str(shard),
+                "size_bytes": size,
+                "sha256": digest,
+            }
+        )
+    primary_sha = shard_records[0]["sha256"] if len(shard_records) == 1 else agg.hexdigest()
+    return {
+        "path": str(model_path.resolve()),
+        "size_bytes": total_bytes,
+        "sha256": primary_sha,
+        "shard_count": len(shard_records),
+        "shards": shard_records,
+    }
+
+
+def translate_bench_extra_to_cli_args(extra_args: list[str] | None) -> list[str]:
+    """Map llama-bench device/placement flags to compatible llama-cli flags for the greedy gate."""
+    if not extra_args:
+        return []
+    value_flags = {
+        "-ngl": "-ngl",
+        "--n-gpu-layers": "-ngl",
+        "-dev": "-dev",
+        "--device": "-dev",
+        "-sm": "-sm",
+        "--split-mode": "-sm",
+        "-ts": "-ts",
+        "--tensor-split": "-ts",
+        "-mg": "-mg",
+        "--main-gpu": "-mg",
+        "-t": "-t",
+        "--threads": "-t",
+    }
+    out: list[str] = []
+    i = 0
+    while i < len(extra_args):
+        tok = extra_args[i]
+        if tok in value_flags and i + 1 < len(extra_args):
+            out.extend([value_flags[tok], extra_args[i + 1]])
+            i += 2
+            continue
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in value_flags:
+                out.extend([value_flags[flag], val])
+                i += 1
+                continue
+            if flag in ("-mmp", "--mmap") and val in ("0", "false", "False"):
+                out.append("--no-mmap")
+                i += 1
+                continue
+        if tok in ("-mmp", "--mmap") and i + 1 < len(extra_args):
+            if extra_args[i + 1] in ("0", "false", "False"):
+                out.append("--no-mmap")
+            i += 2
+            continue
+        if tok in ("--no-mmap", "--mlock"):
+            out.append(tok)
+        i += 1
+    return out
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -158,6 +253,8 @@ def run_llama_bench(
     extra_args: list[str] | None = None,
     require_idle: bool = False,
     timeout: float = 600.0,
+    precomputed_model_info: dict[str, Any] | None = None,
+    precomputed_binary_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute llama-bench with full system manifest and idle verification."""
     bench_bin = shutil.which(llama_bench) or llama_bench
@@ -201,22 +298,20 @@ def run_llama_bench(
         )
 
     results = parse_llama_bench_json(proc.stdout)
+    binary_info = precomputed_binary_info or {
+        "path": str(bench_path.resolve()),
+        "sha256": sha256_file(bench_path),
+    }
+    model_info = precomputed_model_info or hash_model_files(model_path)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "tool_version": __version__,
         "timestamp_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "host_idle": is_idle,
         "idle_warnings": idle_reasons,
         "command": cmd,
-        "binary": {
-            "path": str(bench_path.resolve()),
-            "sha256": sha256_file(bench_path),
-        },
-        "model": {
-            "path": str(model_path.resolve()),
-            "size_bytes": model_path.stat().st_size,
-            "sha256": sha256_file(model_path),
-        },
+        "binary": binary_info,
+        "model": model_info,
         "system": system_report,
         "results": results,
     }
@@ -243,6 +338,20 @@ def run_benchmark_suite(
     default_repeats = repeats_override or int(suite.get("repeats", 5))
     case_summaries: list[dict[str, Any]] = []
 
+    bench_bin = shutil.which(llama_bench) or llama_bench
+    bench_path = Path(bench_bin)
+    if not bench_path.is_file():
+        raise FileNotFoundError(f"llama-bench binary not found: {llama_bench}")
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Model file not found: {model_path}")
+
+    # Hash binary and all model shards once up front so hashing never runs between cases
+    precomputed_binary_info = {
+        "path": str(bench_path.resolve()),
+        "sha256": sha256_file(bench_path),
+    }
+    precomputed_model_info = hash_model_files(model_path)
+
     for case in suite["cases"]:
         case_id = case["id"]
         report = run_llama_bench(
@@ -253,6 +362,8 @@ def run_benchmark_suite(
             repeats=int(case.get("repeats", default_repeats)),
             extra_args=list(case.get("extra_args", [])),
             require_idle=require_idle,
+            precomputed_model_info=precomputed_model_info,
+            precomputed_binary_info=precomputed_binary_info,
         )
         case_file = output_dir / f"{case_id}.json"
         case_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -266,10 +377,11 @@ def run_benchmark_suite(
         )
 
     summary = {
-        "schema_version": 1,
+        "schema_version": 2,
         "suite_id": suite["suite_id"],
         "timestamp_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "model_path": str(model_path.resolve()),
+        "model": precomputed_model_info,
         "cases": case_summaries,
     }
     (output_dir / "suite-summary.json").write_text(
@@ -289,9 +401,14 @@ class MetricComparison:
     delta_pct: float
     combined_sd: float
     verdict: str  # "improved", "regressed", "within_noise"
+    n_threads: int = 0
+    n_batch: int = 0
+    n_gpu_layers: int = 0
+    backends: str = ""
+    gpu_info: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "test": self.test,
             "baseline_avg_ts": round(self.baseline_avg_ts, 3),
             "baseline_sd": round(self.baseline_sd, 3),
@@ -302,6 +419,42 @@ class MetricComparison:
             "combined_sd": round(self.combined_sd, 3),
             "verdict": self.verdict,
         }
+        if self.n_threads or self.n_batch or self.n_gpu_layers or self.backends or self.gpu_info:
+            out["config"] = {
+                "backends": self.backends,
+                "gpu_info": self.gpu_info,
+                "n_gpu_layers": self.n_gpu_layers,
+                "n_batch": self.n_batch,
+                "n_threads": self.n_threads,
+            }
+        return out
+
+
+def _row_match_key(row: dict[str, Any]) -> tuple[str, str, str, int, int, int]:
+    return (
+        str(row.get("test", "")),
+        str(row.get("backends", "")),
+        str(row.get("gpu_info", "")),
+        int(row.get("n_gpu_layers", 0)),
+        int(row.get("n_batch", 0)),
+        int(row.get("n_threads", 0)),
+    )
+
+
+def _format_row_key(key: tuple[str, str, str, int, int, int]) -> str:
+    test_name, backends, gpu_info, ngl, n_batch, n_threads = key
+    parts = [test_name]
+    if backends:
+        parts.append(f"backends={backends}")
+    if gpu_info:
+        parts.append(f"gpu={gpu_info}")
+    if ngl:
+        parts.append(f"ngl={ngl}")
+    if n_batch:
+        parts.append(f"batch={n_batch}")
+    if n_threads:
+        parts.append(f"threads={n_threads}")
+    return " ".join(parts)
 
 
 def compare_runs(
@@ -326,13 +479,36 @@ def compare_runs(
     if not candidate.get("host_idle", True):
         warnings.append("candidate run was recorded on a non-idle host")
 
-    b_map = {r["test"]: r for r in baseline.get("results", [])}
-    c_map = {r["test"]: r for r in candidate.get("results", [])}
+    b_groups: dict[tuple[str, str, str, int, int, int], list[dict[str, Any]]] = {}
+    for row in baseline.get("results", []):
+        b_groups.setdefault(_row_match_key(row), []).append(row)
 
+    c_groups: dict[tuple[str, str, str, int, int, int], list[dict[str, Any]]] = {}
+    for row in candidate.get("results", []):
+        c_groups.setdefault(_row_match_key(row), []).append(row)
+
+    all_keys = sorted(set(b_groups) | set(c_groups))
     comparisons: list[MetricComparison] = []
-    for test_name in sorted(set(b_map) & set(c_map)):
-        br = b_map[test_name]
-        cr = c_map[test_name]
+    for key in all_keys:
+        b_rows = b_groups.get(key, [])
+        c_rows = c_groups.get(key, [])
+        label = _format_row_key(key)
+        if len(b_rows) > 1 or len(c_rows) > 1:
+            warnings.append(
+                f"ambiguous duplicate rows for {label}: "
+                f"baseline={len(b_rows)}, candidate={len(c_rows)}"
+            )
+            continue
+        if not b_rows:
+            warnings.append(f"missing baseline row for {label}")
+            continue
+        if not c_rows:
+            warnings.append(f"missing candidate row for {label}")
+            continue
+
+        br = b_rows[0]
+        cr = c_rows[0]
+        test_name, backends, gpu_info, ngl, n_batch, n_threads = key
         b_avg = float(br["avg_ts"])
         c_avg = float(cr["avg_ts"])
         b_sd = float(br.get("stddev_ts", 0.0))
@@ -367,11 +543,16 @@ def compare_runs(
                 delta_pct=delta_pct,
                 combined_sd=combined_sd,
                 verdict=verdict,
+                n_threads=n_threads,
+                n_batch=n_batch,
+                n_gpu_layers=ngl,
+                backends=backends,
+                gpu_info=gpu_info,
             )
         )
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "sigma_threshold": sigma_threshold,
         "valid_controlled_comparison": len(warnings) == 0,
         "warnings": warnings,

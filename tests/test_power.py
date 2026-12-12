@@ -12,15 +12,18 @@ from smoothllm.power import (
     IdleSleepTracker,
     PowerConfig,
     apply_amd_dpm_compute,
+    apply_amd_dpm_policy,
     count_active_tcp_connections,
     evaluate_sleep_eligibility,
     execute_suspend_with_hooks,
     inspect_sleep_daemon,
+    parse_amd_active_power_profile,
     parse_ethtool_wol,
     parse_proc_net_tcp_established,
     pre_warm_page_cache,
     probe_gpu_busy_percent,
     probe_nvidia_suspend_ready,
+    restore_amd_dpm_state,
     save_power_config,
     set_sleep_daemon,
 )
@@ -310,6 +313,70 @@ class TestPowerManagement(unittest.TestCase):
 
         journald_sync = (REPO_ROOT / "packaging/systemd/10-smoothllm-sync.conf").read_text(encoding="utf-8")
         self.assertIn("SyncIntervalSec=15s", journald_sync)
+
+    def test_amd_dpm_policy_save_restore_and_partial_failure_rollback(self) -> None:
+        profile_table = (
+            "NUM        MODE_NAME\n"
+            "  0   BOOTUP_DEFAULT*:\n"
+            "  5          COMPUTE :\n"
+        )
+        self.assertEqual(parse_amd_active_power_profile(profile_table), "0")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for card in ("card0", "card1"):
+                dev = root / "sys/class/drm" / card / "device"
+                dev.mkdir(parents=True)
+                (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+                (dev / "power_dpm_force_performance_level").write_text("auto\n", encoding="utf-8")
+                (dev / "pp_power_profile_mode").write_text(profile_table, encoding="utf-8")
+
+            state_file = root / "run/dpm-state.json"
+            res = apply_amd_dpm_policy("layer_split_high", root=root, state_path=state_file)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["applied_cards"], ["card0", "card1"])
+            self.assertTrue(state_file.is_file())
+            self.assertEqual(
+                (root / "sys/class/drm/card0/device/power_dpm_force_performance_level").read_text().strip(),
+                "high",
+            )
+            self.assertEqual(
+                (root / "sys/class/drm/card0/device/pp_power_profile_mode").read_text().strip(),
+                "5",
+            )
+
+            restored = restore_amd_dpm_state(root=root, state_path=state_file)
+            self.assertTrue(restored["ok"])
+            self.assertEqual(restored["restored_cards"], ["card0", "card1"])
+            self.assertFalse(state_file.exists())
+            self.assertEqual(
+                (root / "sys/class/drm/card0/device/power_dpm_force_performance_level").read_text().strip(),
+                "auto",
+            )
+            self.assertEqual(
+                (root / "sys/class/drm/card0/device/pp_power_profile_mode").read_text().strip(),
+                "0",
+            )
+
+            # Simulate partial failure on card1: make card1's DPM file a directory so write_text raises OSError
+            (root / "sys/class/drm/card0/device/pp_power_profile_mode").write_text(profile_table, encoding="utf-8")
+            card1_dpm = root / "sys/class/drm/card1/device/power_dpm_force_performance_level"
+            card1_dpm.unlink()
+            card1_dpm.mkdir()
+
+            fail_res = apply_amd_dpm_policy("layer_split_high", root=root)
+            self.assertFalse(fail_res["ok"])
+            self.assertTrue(fail_res["rolled_back"])
+            self.assertIn("card1", fail_res["errors"])
+            # card0 must have been rolled back to its original 'auto' and profile '0'
+            self.assertEqual(
+                (root / "sys/class/drm/card0/device/power_dpm_force_performance_level").read_text().strip(),
+                "auto",
+            )
+            self.assertEqual(
+                (root / "sys/class/drm/card0/device/pp_power_profile_mode").read_text().strip(),
+                "0",
+            )
 
 
 if __name__ == "__main__":

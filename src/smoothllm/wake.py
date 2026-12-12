@@ -96,7 +96,14 @@ def _wait_and_connect_tcp(
     return None
 
 
+def _configure_stream_socket(sock: socket.socket, timeout_s: float | None) -> socket.socket:
+    """Apply the streaming I/O timeout to a connected socket."""
+    sock.settimeout(timeout_s)
+    return sock
+
+
 def _pipe_socket(src: socket.socket, dst: socket.socket) -> None:
+    aborted = False
     try:
         while True:
             data = src.recv(65536)
@@ -104,12 +111,19 @@ def _pipe_socket(src: socket.socket, dst: socket.socket) -> None:
                 break
             dst.sendall(data)
     except OSError:
-        pass
+        aborted = True
     finally:
-        try:
-            dst.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
+        if aborted:
+            for sock in (src, dst):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        else:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
 
 
 @dataclass
@@ -122,6 +136,7 @@ class WakeProxyConfig:
     broadcast: str = "255.255.255.255"
     wol_port: int = 9
     connect_timeout_s: float = 0.35
+    stream_timeout_s: float | None = 300.0
     wake_timeout_s: float = 90.0
     poll_interval_s: float = 0.25
     wake_cooldown_s: float = 5.0
@@ -141,27 +156,19 @@ class WakeOnDemandServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
     def ensure_target_connected(self) -> socket.socket:
         cfg = self.config
-        wake_epoch = self.wake_count
         try:
-            return socket.create_connection(
+            sock = socket.create_connection(
                 (cfg.target_host, cfg.target_port),
                 timeout=cfg.connect_timeout_s,
             )
+            return _configure_stream_socket(sock, cfg.stream_timeout_s)
         except OSError:
             pass
 
-        # Target appears asleep/unreachable; single-flight wake without paying a
-        # redundant connect timeout unless another thread already triggered wake.
+        # Target appears asleep/unreachable; single-flight wake decision under the
+        # lock, keeping all network retries outside the lock so concurrent callers
+        # do not serialize on connect timeouts.
         with self._wake_lock:
-            if self.wake_count != wake_epoch:
-                try:
-                    return socket.create_connection(
-                        (cfg.target_host, cfg.target_port),
-                        timeout=cfg.connect_timeout_s,
-                    )
-                except OSError:
-                    pass
-
             now = time.monotonic()
             if (now - self._last_wake_ts) >= cfg.wake_cooldown_s:
                 if cfg.wake_fn is not None:
@@ -186,7 +193,7 @@ class WakeOnDemandServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             raise TimeoutError(
                 f"Target {cfg.target_host}:{cfg.target_port} did not wake within {cfg.wake_timeout_s}s"
             )
-        return sock
+        return _configure_stream_socket(sock, cfg.stream_timeout_s)
 
 
 class _WakeProxyHandler(socketserver.BaseRequestHandler):
@@ -194,6 +201,7 @@ class _WakeProxyHandler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         client_sock: socket.socket = self.request
+        client_sock.settimeout(self.server.config.stream_timeout_s)
         try:
             upstream = self.server.ensure_target_connected()
         except (OSError, TimeoutError):

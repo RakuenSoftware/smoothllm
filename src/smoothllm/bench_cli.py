@@ -18,6 +18,7 @@ from smoothllm.bench import (
     run_benchmark_suite,
     run_correctness_gate,
     run_llama_bench,
+    translate_bench_extra_to_cli_args,
 )
 from smoothllm.load_bench import run_load_benchmark
 from smoothllm.monitor import run_monitor
@@ -40,10 +41,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     if args.llama_cli:
+        cli_placement = translate_bench_extra_to_cli_args(args.extra)
         report["correctness_gate"] = run_correctness_gate(
             llama_cli=args.llama_cli,
             model_path=Path(args.model),
+            extra_args=cli_placement,
         )
+        report["correctness_gate"]["forwarded_placement_args"] = cli_placement
 
     text = json.dumps(report, indent=2)
     if args.output:
@@ -155,6 +159,15 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    prompts: list[str] | None = None
+    if args.prompts_file:
+        raw_lines = Path(args.prompts_file).read_text(encoding="utf-8").splitlines()
+        prompts = [line.strip() for line in raw_lines if line.strip()]
+    server_manifest = (
+        json.loads(Path(args.server_manifest).read_text(encoding="utf-8"))
+        if args.server_manifest
+        else None
+    )
     res = run_serving_benchmark(
         url=args.url,
         model=args.model,
@@ -164,6 +177,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         concurrency=args.concurrency,
         warmup=args.warmup,
         seed=args.seed,
+        include_usage=not args.no_usage,
+        prompts=prompts,
+        arrival_rate_rps=args.arrival_rate,
+        arrival_mode=args.arrival_mode,
+        ttft_deadline_ms=args.ttft_deadline_ms,
+        total_deadline_ms=args.total_deadline_ms,
+        server_manifest=server_manifest,
     )
     out = json.dumps(res, indent=2) + "\n"
     if args.output:
@@ -186,13 +206,25 @@ def _cmd_compare_serve(args: argparse.Namespace) -> int:
         )
         for warn in diff["warnings"]:
             print(f"  [WARN] {warn}")
-        for metric in ("ttft_ms", "inter_token_latency_ms"):
-            p50 = diff[metric]["p50"]
-            p99 = diff[metric]["p99"]
+        for metric in ("ttft_ms", "inter_chunk_latency_ms", "max_gap_per_request_ms"):
+            mdata = diff.get(metric) or {}
+            p50 = mdata.get("p50") or {}
+            p99 = mdata.get("p99") or {}
+            if p50.get("baseline") is None and p50.get("candidate") is None:
+                continue
+            p50_d = f"{p50['delta_pct']:+}%" if p50.get("delta_pct") is not None else "n/a"
+            p99_d = f"{p99['delta_pct']:+}%" if p99.get("delta_pct") is not None else "n/a"
             print(
                 f"  {metric:22s}: "
-                f"p50 {p50['baseline']} -> {p50['candidate']} ms ({p50['delta_pct']:+}%), "
-                f"p99 {p99['baseline']} -> {p99['candidate']} ms ({p99['delta_pct']:+}%)"
+                f"p50 {p50.get('baseline')} -> {p50.get('candidate')} ms ({p50_d}), "
+                f"p99 {p99.get('baseline')} -> {p99.get('candidate')} ms ({p99_d})"
+            )
+        tps = diff.get("completion_tokens_per_sec") or {}
+        if tps.get("baseline") is not None or tps.get("candidate") is not None:
+            tps_d = f"{tps['delta_pct']:+}%" if tps.get("delta_pct") is not None else "n/a"
+            print(
+                f"  {'completion_tokens/s':22s}: "
+                f"{tps.get('baseline')} -> {tps.get('candidate')} tok/s ({tps_d})"
             )
         rps = diff["requests_per_sec"]
         print(
@@ -339,7 +371,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mon = sub.add_parser("monitor", help="Sample thermal and GPU power telemetry (standalone or wrapping a command)")
     p_mon.add_argument("--interval", type=float, default=1.0, help="Sampling interval in seconds (default: 1.0)")
-    p_mon.add_argument("--samples", type=int, default=10, help="Max sample count (default: 10)")
+    p_mon.add_argument(
+        "--samples",
+        type=int,
+        default=None,
+        help="Max sample count (default: 10 standalone, unlimited while wrapping a command)",
+    )
     p_mon.add_argument("--max-temp-c", type=float, default=95.0, help="Thermal excursion threshold in C (default: 95.0)")
     p_mon.add_argument("--output", "-o", help="Write JSON telemetry to file instead of stdout")
     p_mon.add_argument("command_args", nargs=argparse.REMAINDER, help="Optional command to wrap (after --)")
@@ -349,11 +386,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--url", default="http://127.0.0.1:8080/v1/chat/completions", help="Streaming chat completions URL")
     p_srv.add_argument("--model", required=True, help="Model name expected by server")
     p_srv.add_argument("--prompt", default="Explain NUMA locality in two sentences.")
+    p_srv.add_argument("--prompts-file", help="Optional file with one prompt per line for unique-prompt replay")
     p_srv.add_argument("--max-tokens", type=int, default=64)
     p_srv.add_argument("--requests", type=int, default=10)
     p_srv.add_argument("--concurrency", type=int, default=1)
     p_srv.add_argument("--warmup", type=int, default=1)
     p_srv.add_argument("--seed", type=int, default=42)
+    p_srv.add_argument("--no-usage", action="store_true", help="Do not send stream_options.include_usage")
+    p_srv.add_argument("--arrival-rate", type=float, default=None, help="Open-loop arrival rate in req/s (default: closed-loop)")
+    p_srv.add_argument("--arrival-mode", choices=("poisson", "constant"), default="poisson")
+    p_srv.add_argument("--ttft-deadline-ms", type=float, default=None, help="First-text latency budget in ms")
+    p_srv.add_argument("--total-deadline-ms", type=float, default=None, help="Completion latency budget in ms")
+    p_srv.add_argument("--server-manifest", help="Optional JSON manifest captured on the inference host")
     p_srv.add_argument("--output", "-o", help="Write JSON results to file instead of stdout")
     p_srv.set_defaults(func=_cmd_serve)
 
