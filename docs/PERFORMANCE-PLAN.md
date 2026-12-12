@@ -2,7 +2,7 @@
 
 Start with token accounting. Then test two independent opportunities on the Threadripper 3970X with dual RX 7900 XTX cards. Select GPU power policy by workload and establish how much the downgraded PCIe link costs during real inference. Keep the current defaults while collecting evidence.
 
-This is a proposed work sequence for the [roadmap](ROADMAP.md). All measurements below come from the [December 2026 results, sections 6–8](BENCHMARK-RESULTS-0.1.md). No new hardware results are claimed.
+This is a proposed work sequence for the [roadmap](ROADMAP.md). Historical measurements come from the [December 2026 results, sections 6–8](BENCHMARK-RESULTS-0.1.md) and [model I/O study](ACCELERATOR-IO-RESEARCH.md). No new hardware results are claimed.
 
 ## 1. Make serving results reproducible
 
@@ -14,6 +14,35 @@ Radiance produced 2.34–2.50 tokens per streamed chunk with speculative decodin
 - [ ] Test two streams with four reported tokens delivered in two versus four chunks over equal elapsed time. Require identical token rates and distinct chunk rates. Cover missing usage, reasoning-only output, interrupted streams and failed requests.
 
 **First deliverable** — Publish raw reports for a fixed set of unique prompts, 512 requested output tokens and concurrency 1, 4 and 8. Reconcile counts with server totals. Keep the [short vLLM suite](../bench/suites/0.2-vllm-serving.json) for smoke testing.
+
+### Establish a baseline with today's CLI
+
+Use the [operator smoke test](OPERATOR-GUIDE.md) to check transport and output before changing the client. The following example assumes a running local endpoint. Run once per condition with a distinct output directory.
+
+```bash
+out=results/auto-run-01
+mkdir -p "$out"
+for c in 1 4 8; do
+    smoothllm-bench serve --url http://127.0.0.1:8000/v1/chat/completions \
+        --model qwen4-iq6r --concurrency "$c" --requests 64 \
+        --warmup 2 --seed 42 --max-tokens 512 --output "$out/c$c.json"
+done
+```
+
+The client reuses one prompt for warmup and measurement. Label this run **repeated prompt**. Check failures and consult server logs for output lengths before interpreting requests per second. A server closing the stream after one text event can currently count as success. Add a truncated-stream fixture and require the endpoint's documented completion signal for a verified result.
+
+### Measure capacity under realistic arrivals
+
+The following tests require a workload driver beyond the current CLI.
+
+| Question | Paired workloads | Decision metric |
+|---|---|---|
+| Is prompt reuse hiding prefill cost? | Replay distinct prompts, then prompts sharing a long prefix. Match input lengths and output limits. Use separate warmup prompts and record cache hits when exposed. | First-text p50/p95 by prompt class |
+| When does queueing dominate? | Replay the same scheduled arrivals at increasing requests/s, independent of completions. Repeat with a short burst at the same mean rate. | Successful requests meeting both latency budgets per second |
+| Does prefill interrupt decode? | Start short interactive streams, then inject an 8K or 32K prompt at a fixed offset. Compare with an uninterrupted control. | Longest chunk gap per existing stream and recovery time |
+| Is the client the bottleneck? | Replay against a warm server from loopback and a dedicated LAN host. Compare direct and wake-proxy paths from the same client separately. | Client dispatch lag, server completion rate and client-visible latency |
+
+Choose first-text and total-latency budgets before testing. Count from scheduled arrival, retain timeouts and report offered, dispatched, failed and on-time requests. If dispatch itself falls behind, repeat with more client capacity. Report sample counts alongside tails. A 64-request smoke run cannot establish a stable p99.
 
 ## 2. Test an opt-in layer-split GPU profile
 
@@ -37,7 +66,7 @@ GPU 0 negotiated Gen4 x8 despite x16 capability. Pinned host transfers reached 1
 2. Measure both peer directions separately and simultaneously from 4 KiB to 512 MiB. Record p50/p95/p99 transfer latency and bandwidth. Include pinned host transfers as a control.
 3. If x16 is available, repeat with identical software, clock policy and workload. Compare small-transfer latency, first-token latency and completion throughput at concurrency 1, 4 and 8. Keep ACS and IOMMU enabled.
 
-If only bulk copies improve, document the loading benefit separately and investigate synchronization before recommending a slot change for decode.
+If slot changes also alter the upstream bridge or GPU ordering, identify cards by PCI address and stable device ID and report the full topology change. Do not attribute the result to lane width alone. If only bulk copies improve, time actual model loading before claiming a startup gain. Investigate synchronization before recommending a slot change for decode.
 
 ## 4. Choose the next experiment from the trace
 
@@ -52,9 +81,29 @@ Capture a short decode timeline with [ROCprofiler-SDK](https://rocm.docs.amd.com
 | Wake-to-first-token is slow | Compare no hint, the [existing prefetch hint](../src/smoothllm/power.py) and bounded reads of missing regions. Verify residency because [WILLNEED](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html) may read only part of a file. | Client wake request to first content, cold and warm |
 | Startup repeats compilation | Isolate per-service caches by hardware, runtime and engine build. Test invalidation and fallback after upgrades. | Cold and warm service readiness |
 
+### Separate wake time from model loading
+
+The [I/O study](ACCELERATOR-IO-RESEARCH.md) measured 2.53 GiB/s on a cold GGUF shard and a 64.4 s Radiance startup with CPU-side unpacking. These are different workloads. Time the same model through each stage before changing storage policy.
+
+1. Compare a warm request, an awake service restart with cached files, a cold service start and S3 resume. Keep the model, client and network path fixed.
+2. Measure request to first text on the client. On the host, correlate [resume timings](../src/smoothllm/power.py) with file residency, physical reads, CPU unpacking, host-to-device copies, readiness and the first completed generation. Record overlapping stages on a timeline to avoid double counting.
+3. If files are resident and startup is still slow, skip prefetch trials. Test CPU contention during unpacking or runtime cache reuse. If the delay precedes service startup, inspect wake and device readiness before changing the settle interval.
+
+### Additional candidates by hardware
+
+| Candidate | Experiment | Stop condition |
+|---|---|---|
+| Power efficiency on dual GPUs | Sweep supported power limits within factory specifications at fixed load. Integrate both boards' power over the same timed interval and divide by successful completion tokens. Repeat at the wall when metering is available. | Discard points that miss the latency budget or sacrifice reliability. Restore the original limit after each trial. |
+| Shared-memory accelerators | On [qualified physical UMA hardware when available](UMA-RELEASE-RESEARCH.md), sweep context occupancy at fixed concurrency. Track memory pressure, refaults, allocation failures and GPU activity against a single shared RAM budget. | Stop before exhausting OS headroom. Report the last stable workload size separately from throughput. |
+| Runtime upgrade regressions | On a disposable installation, replay the last qualified workload before and after a runtime update with cold and warm compilation caches. Check the actual mapped libraries and compare generated output. | Roll back on ABI or correctness failures. If only cold startup regresses, investigate cache rebuilding before retuning decode. |
+
 ## 5. Decide what ships
 
-Apply the [benchmark protocol](BENCHMARKS.md) and [scope guardrails](SCOPE.md) to each candidate.
+Apply the [benchmark protocol](BENCHMARKS.md) and [scope guardrails](SCOPE.md) to each candidate. Keep application tuning, hardware changes and OS policy in separate comparisons.
+
+**Proposed serving comparison.** Pick one primary metric per workload before collecting data. Run three A/B/B/A blocks as a starting point, with identical warmup and starting thermal conditions. Use one observation per complete run per metric. Preserve the block order to expose drift. Repeat on a fresh boot before promotion.
+
+The current [compare-serve implementation](../src/smoothllm/serving_bench.py) reports percentage changes only. For repeated serving runs, apply the [existing throughput convention](../src/smoothllm/bench.py) to the run summaries. Compute the threshold as `2 × sqrt(sd_A² + sd_B²)` using the sample standard deviations across runs. For throughput require `mean_B − mean_A` to exceed it. Reverse the sign for latency. Treat missing repetitions or differences below measurement resolution as inconclusive. This project decision rule does not estimate a confidence interval.
 
 - Hold everything except the tested variable fixed. Publish raw paired runs, dispersion, failures and resolved runtime state. Require improvement beyond the project's 2σ threshold on bare metal.
 - Test short prompts, populated 8K and 32K contexts, then 128K where supported. Record actual context occupancy. Run mixed prefill and decode for 30–60 minutes and report latency tails, throughput, peak memory and energy per completion token. Label GPU-only power separately from wall power.

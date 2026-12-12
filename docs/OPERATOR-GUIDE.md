@@ -87,7 +87,7 @@ Stop active containers and inference servers first so `--require-idle` passes on
      --markdown \
      -o ./results/comparison.md
    ```
-4. **Measure streaming serving latency (`TTFT`, `ITL` `p50`/`p95`/`p99`):**
+4. **Measure first streamed text and gaps between chunks.** The current report labels chunk gaps `inter_token_latency_ms`. Reasoning text counts toward first text, and one chunk can contain multiple tokens. Use this short run as a smoke test. See the [serving measurement plan](PERFORMANCE-PLAN.md#1-make-serving-results-reproducible) before comparing throughput.
    ```bash
    smoothllm-bench serve \
      --url http://127.0.0.1:8000/v1/chat/completions \
