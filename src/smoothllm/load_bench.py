@@ -74,6 +74,7 @@ def run_load_benchmark(
     path: Path,
     mode: str = "both",
     repeats: int = 3,
+    order: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Benchmark sequential read and/or mmap page-touching on a model file."""
     if not path.is_file():
@@ -81,14 +82,35 @@ def run_load_benchmark(
     if mode not in ("read", "mmap", "both"):
         raise ValueError(f"Invalid mode '{mode}' (expected read, mmap, or both)")
 
+    if order is not None:
+        active_modes = tuple(order)
+    elif mode == "both":
+        active_modes = ("read", "mmap")
+    else:
+        active_modes = (mode,)
+
+    warnings: list[str] = []
+    if len(active_modes) > 1:
+        warnings.append(
+            f"running {active_modes[0]} before {active_modes[1]} warms the OS page cache for "
+            f"{active_modes[1]}; compare modes in separate cold/warm runs and note that "
+            "'read' transfers every byte while 'mmap' touches 1 byte per 4 KiB page"
+        )
+
+    work_labels = {
+        "read": "full_sequential_read",
+        "mmap": "one_byte_per_4k_page_touch",
+    }
+
     size_bytes = path.stat().st_size
     results: dict[str, Any] = {}
 
-    for active_mode in ("read", "mmap") if mode == "both" else (mode,):
+    for active_mode in active_modes:
         fn = _measure_sequential_read if active_mode == "read" else _measure_mmap_touch
         runs = [fn(path) for _ in range(max(1, repeats))]
         speeds = [r["mib_per_sec"] for r in runs]
         results[active_mode] = {
+            "work": work_labels.get(active_mode, active_mode),
             "repeats": len(runs),
             "avg_mib_per_sec": round(statistics.mean(speeds), 2),
             "stddev_mib_per_sec": round(statistics.stdev(speeds), 2) if len(speeds) > 1 else 0.0,
@@ -99,9 +121,11 @@ def run_load_benchmark(
         }
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "tool_version": __version__,
         "timestamp_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "execution_order": list(active_modes),
+        "warnings": warnings,
         "file": {
             "path": str(path.resolve()),
             "size_bytes": size_bytes,

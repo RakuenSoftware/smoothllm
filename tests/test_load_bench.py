@@ -23,6 +23,14 @@ class TestLoadBench(unittest.TestCase):
             self.assertGreater(res["results"]["read"]["avg_mib_per_sec"], 0.0)
             self.assertGreater(res["results"]["mmap"]["avg_mib_per_sec"], 0.0)
             self.assertIn("minor_faults", res["results"]["mmap"]["runs"][0])
+            self.assertEqual(res["execution_order"], ["read", "mmap"])
+            self.assertEqual(len(res["warnings"]), 1)
+            self.assertEqual(res["results"]["read"]["work"], "full_sequential_read")
+            self.assertEqual(res["results"]["mmap"]["work"], "one_byte_per_4k_page_touch")
+
+            single = run_load_benchmark(model, mode="read", repeats=1)
+            self.assertEqual(single["warnings"], [])
+            self.assertEqual(single["execution_order"], ["read"])
 
 
 if __name__ == "__main__":
