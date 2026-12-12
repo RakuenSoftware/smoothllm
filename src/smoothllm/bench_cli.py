@@ -22,7 +22,11 @@ from smoothllm.bench import (
 )
 from smoothllm.load_bench import run_load_benchmark
 from smoothllm.monitor import run_monitor
-from smoothllm.serving_bench import compare_serving_runs, run_serving_benchmark
+from smoothllm.serving_bench import (
+    compare_serving_repeats,
+    compare_serving_runs,
+    run_serving_benchmark,
+)
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -234,6 +238,31 @@ def _cmd_compare_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_compare_serve_repeats(args: argparse.Namespace) -> int:
+    base_runs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.baseline]
+    cand_runs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.candidate]
+    diff = compare_serving_repeats(base_runs, cand_runs, sigma_threshold=args.sigma)
+    if args.json:
+        print(json.dumps(diff, indent=2))
+    else:
+        print(
+            f"SmoothLLM Serving Repeat Comparison "
+            f"(n_base={diff['baseline_repeats']}, n_cand={diff['candidate_repeats']}, "
+            f"threshold={diff['sigma_threshold']} sigma)"
+        )
+        for warn in diff["warnings"]:
+            print(f"  [WARN] {warn}")
+        for name, row in diff["metrics"].items():
+            delta_s = f"{row['delta_pct']:+}%" if row.get("delta_pct") is not None else "n/a"
+            print(
+                f"  {name:28s}: "
+                f"{row['baseline_mean']:.3f} ± {row['baseline_sd']:.3f} -> "
+                f"{row['candidate_mean']:.3f} ± {row['candidate_sd']:.3f} "
+                f"({delta_s}, {row['verdict']})"
+            )
+    return 0 if diff["valid_controlled_comparison"] else 1
+
+
 def _cmd_load_time(args: argparse.Namespace) -> int:
     try:
         res = run_load_benchmark(
@@ -406,6 +435,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_csrv.add_argument("candidate", help="Path to candidate serving JSON")
     p_csrv.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     p_csrv.set_defaults(func=_cmd_compare_serve)
+
+    p_csrv_rep = sub.add_parser(
+        "compare-serve-repeats",
+        help="Compare repeated `smoothllm-bench serve` A/B runs using the 2*sqrt(sd_A^2 + sd_B^2) variance rule",
+    )
+    p_csrv_rep.add_argument("--baseline", nargs="+", required=True, help="Baseline serving JSON files (>=2)")
+    p_csrv_rep.add_argument("--candidate", nargs="+", required=True, help="Candidate serving JSON files (>=2)")
+    p_csrv_rep.add_argument("--sigma", type=float, default=2.0, help="Combined-sigma threshold (default: 2.0)")
+    p_csrv_rep.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    p_csrv_rep.set_defaults(func=_cmd_compare_serve_repeats)
 
     p_lt = sub.add_parser("load-time", help="Measure model file sequential/mmap read speed and page faults")
     p_lt.add_argument("file", help="Path to model file")
