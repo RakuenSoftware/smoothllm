@@ -1,13 +1,15 @@
 # Accelerator memory, PCIe peer DMA, and model I/O
 
-Multi-GPU tensor parallelism moves small activation buffers across PCIe on every transformer layer. The binding constraint is per-layer DMA latency and translation overhead, not just peak sequential disk speed.
+Multi-GPU tensor parallelism moves small activation buffers across PCIe on every transformer layer. Use the [PCIe experiment](PERFORMANCE-PLAN.md#3-quantify-the-pcie-penalty) to separate per-layer synchronization delays from bulk transfer limits.
 
 ```mermaid
 flowchart LR
     NVMe["Optane 960 GB NVMe (2.53 GiB/s)"] --> RAM["256 GiB DDR4 (NPS1, 4-ch interleaved)"]
-    RAM -->|"H2D: 13.06 -> 14.01 GB/s (+7.3% with iommu=pt)"| G0["RX 7900 XTX #0 (24 GiB VRAM, PCIe 4.0 x16)"]
+    RAM -->|"H2D: 13.06 -> 14.01 GB/s (+7.3% with iommu=pt)"| G0["RX 7900 XTX #0 (24 GiB VRAM, Gen4 x8 negotiated, x16 capable)"]
     G0 <-->|"P2P D2D: 13.25 -> 14.22 GB/s (+7.3% with iommu=pt)"| G1["RX 7900 XTX #1 (24 GiB VRAM, PCIe 4.0 x16)"]
 ```
+
+The diagram shows the IOMMU comparison rates. A separate [link audit, section 6](BENCHMARK-RESULTS-0.1.md) found GPU 0 at x8 and GPU 1 at x16. The throughput effect of restoring x16 is still unknown.
 
 ## Settled measurements (2026-12-10, `.252`)
 
