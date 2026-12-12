@@ -332,7 +332,15 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
    - *Arm B's `20 req/s` run hit a one-time cold-batching/compile spike (`max_gap` p99 390.4 ms) that cleared before `45 req/s`. Per-replica `TTFT` p99 in Arm C stayed balanced (`8101`: 30.0 ms, `8102`: 33.4 ms at `45 req/s`).
    - **Decision:** For models that fit on one 24 GiB card, **2x single-card replicas** deliver the best multi-user tail latency, highest on-time answers/s (**23.41 req/s**), and zero cross-GPU synchronization stalls; **TP=2** is justified only when single-user latency (**304.3 vs 228.1 tok/s**, +33.4%) or model VRAM size (>24 GiB, e.g. `qwen4-unbound-iq6r`) requires both cards.
 
-### Next steps (prioritized from `.252` findings)
+9. **Section 5 — Mixed 8K-prompt + short-reply + cancellation endurance soak on `.252` (`Radiance qwen4-unbound-iq6r`, 90.5 s, 91 rounds / 364 requests):**
+   - **Completion & cancellation hygiene:** **91/91** 8K-prompt requests ok (TTFT p50 **115.7 ms**), **182/182** concurrent short replies ok (`max_gap` p99 **118.6 ms** during 8K prefill), and **91/91** mid-stream cancellations (`cancel_after_chunks=8`) released cleanly.
+   - **Pre- vs post-soak fixed `c=4` probe:** **523.98 -> 526.28 tok/s** (`+0.44%`), `max_gap` p99 **52.32 -> 52.34 ms** (`+0.05%`), VRAM **22.45 -> 22.59 GiB/card** (zero throughput drift, zero slot/VRAM leak).
+   - **Per-GPU sustained power & thermals:** `thermal_stable: true` (<95 °C), averaging **297.9 W** (`hwmon3`, GPU 0) and **285.8 W** (`hwmon4`, GPU 1). GPU 0 junction peaked at **92.0 °C** (mean 86.6 °C) vs GPU 1 at **72.0 °C** (mean 67.5 °C) — a **20 °C spread** leaving only 3 °C headroom on GPU 0 under sustained ~584 W dual-GPU load.
 
-1. **Evaluate HIP graph capture / Vulkan RADV tuning toward the `100 t/s` decode target (Sections 4 & 5):** With `llama.cpp` Vulkan already at **92.03 t/s** under `layer_split_high` and HIP dominated by >75k tiny kernel launches (`mul_mat_vec_q`), track upstream `llama.cpp` HIP graph / fused MoE kernels and Mesa RADV updates.
-2. **Endurance & upgrade checks (Section 5):** Run a 30–60 minute mixed prefill/decode endurance soak on `.252` with populated 8K/32K contexts and hourly probes, and replay the qualified suite on a clean disposable install before cutting the next release.
+10. **Operational controls shipped (`src/smoothllm/power_cli.py`, `src/smoothllm/admin_api.py`, `docs/OPERATOR-GUIDE.md`):**
+    - Exposed `smoothllm-power dpm-policy {status,compute_auto,layer_split_high,restore}` and `POST /api/v1/power/dpm` (with `amd_dpm_state` and `amd_dpm_policies` in `GET /api/v1/power`, which also now uses `collect_sleep_eligibility_report()`).
+
+### Next steps (release & ongoing tracking)
+
+1. **Multi-hour endurance & clean-install upgrade check (Section 5):** Extend the mixed-context soak to 30–60 min (watching GPU 0's 92 °C junction headroom) and replay the qualified suite on a clean disposable install before cutting the next release.
+2. **Track upstream engines & drivers:** Monitor Radiance, `llama.cpp` HIP graph capture / fused MoE kernels, and Mesa RADV toward the `100 t/s` Vulkan decode target using the schema-v2 harness.

@@ -12,13 +12,17 @@ from pathlib import Path
 
 from smoothllm import __version__
 from smoothllm.power import (
+    AMD_DPM_POLICIES,
     DEFAULT_POWER_CONFIG_PATH,
     IdleSleepTracker,
     PowerConfig,
+    apply_amd_dpm_policy,
     enable_wol,
     evaluate_sleep_eligibility,
     execute_suspend_with_hooks,
     probe_power_status,
+    read_amd_dpm_state,
+    restore_amd_dpm_state,
 )
 from smoothllm.system import collect_sleep_eligibility_report
 
@@ -167,6 +171,28 @@ def _cmd_sleep_daemon(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dpm_policy(args: argparse.Namespace) -> int:
+    state_path = Path(args.state_file) if args.state_file else None
+    if args.action == "status":
+        res = {
+            "amd_dpm_state": read_amd_dpm_state(),
+            "supported_policies": sorted(AMD_DPM_POLICIES),
+        }
+        print(json.dumps(res, indent=2))
+        return 0
+    if args.action == "restore":
+        res = restore_amd_dpm_state(state_path=state_path)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    try:
+        res = apply_amd_dpm_policy(policy=args.action, state_path=state_path)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-power",
@@ -198,6 +224,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_dm.add_argument("--once", action="store_true", help="Run a single poll iteration and exit")
     p_dm.add_argument("--verbose", action="store_true", help="Log sleep blockers on each poll")
     p_dm.set_defaults(func=_cmd_sleep_daemon)
+
+    p_dpm = sub.add_parser(
+        "dpm-policy",
+        help="Inspect, apply, or restore AMD GPU DPM/profile policy (compute_auto default, layer_split_high opt-in for Vulkan)",
+    )
+    p_dpm.add_argument(
+        "action",
+        choices=("status", "compute_auto", "layer_split_high", "restore"),
+        help="Policy to apply, 'status' to inspect, or 'restore' to revert saved card state",
+    )
+    p_dpm.add_argument(
+        "--state-file",
+        default="/run/smoothllm-amd-dpm-state.json",
+        help="Path to persist/read saved per-card DPM state (default: /run/smoothllm-amd-dpm-state.json)",
+    )
+    p_dpm.set_defaults(func=_cmd_dpm_policy)
 
     return parser
 
