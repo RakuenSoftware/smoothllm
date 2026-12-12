@@ -262,11 +262,48 @@ If both machines finish every request on time, the extra hardware has bought no 
 
 - **Unit test suite:** `PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py"` — **100/100 passing**.
 
-### Next steps
+### Bare-metal `.252` verification results (2026-12-12)
 
-1. **Bare-metal inference experiments (requires the dual RX 7900 XTX host):**
-   - Re-run Radiance (`c=1, 4, 8`) with the updated schema-v2 serving client directly and through the fixed wake proxy (attaching `--server-manifest`) to verify `completion_tokens_per_sec`, `usage_coverage`, `max_gap_per_request_ms`, and open-loop on-time answers/s.
-   - Run Section 2 (opt-in `layer_split_high` profile with per-GPU power/temp telemetry after idle and S3 resume), Section 3 (PCIe Gen4 x8 vs x16 and single-card vs split vs replica placement), and Section 4 (ROCprofiler-SDK trace, memory traffic, and sleep-daemon/dashboard probe interference checks).
-2. **Optional follow-up tooling (as driven by hardware traces):**
-   - Trim or share in-flight `collect_system_report()` scans in `power_cli.py` / `admin_api.py` if timestamped probes show interference on the reference host.
-   - Wire `compare_serving_repeats` into a `smoothllm-bench compare-serve-repeats` CLI subcommand once multi-block A/B/B/A serving runs are collected.
+Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6-94-smoothkernel-exp-rc6-upstream`, `iommu=pt`, TuneD `smoothllm-performance`). Client: LAN host running schema-v2 `smoothllm-bench serve` with `--server-manifest`, 24 unique prompts, `max_tokens=256`, `seed=42`, `include_usage=True`. Model: Radiance `qwen4-unbound-iq6r` (`tp=2`, 22.01 GiB/card).
+
+1. **S3 wake & Radiance startup breakdown (Section 4):**
+   - WoL to SSH ready (`net2`, `a8:a1:59:3f:08:3f`): **14.36 s**.
+   - Radiance total cold/resume load: **65.8 s** — dominated by **18.1 s** copying the 38.15 GiB n-gram table into pinned host RAM (2.11 GiB/s) plus ~**40 s** reading 28.45 GiB of model weights at 0.7–0.8 GB/s.
+
+2. **Direct vs fixed wake-proxy Radiance baseline (`usage_coverage = 1.0`, 0 failed, 0 interrupted):**
+
+| Condition | Verified tok/s | Chunks/s | First reasoning p50 | First content p50 | TTFT p99 | Max gap/req p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct `c=1` | **195.76** | 82.52 | 31.57 ms | 885.31 ms | 35.67 ms | 15.21 ms |
+| Proxy `c=1` | **195.24** (-0.27%) | — | 32.17 ms | — | 35.45 ms | 15.08 ms |
+| Direct `c=4` | **522.67** | 221.17 | 54.08 ms | 1,262.14 ms | 84.52 ms | 50.29 ms |
+| Direct `c=8` | **709.70** | 301.44 | 69.75 ms | 1,841.97 ms | 95.78 ms | 61.68 ms |
+| Proxy `c=8` | **703.69** (-0.85%) | — | 70.32 ms | — | 98.38 ms | 62.24 ms |
+
+   - Verified token rates match ~2.35–2.37 tokens/chunk, confirming the earlier `194.1` (`c=1`) and `686.7` (`c=8`) baselines and exceeding `c=8` at **709.70 tok/s**.
+   - Separating reasoning from visible content exposed a 26–28x gap (`first_reasoning` p50 31.6–69.8 ms vs `first_content` p50 885–1,842 ms).
+   - The fixed wake proxy delivered 24/24 complete streams at both `c=1` and `c=8` within 0.6 ms TTFT p50 and <1% throughput of direct connections.
+
+3. **Open-loop Poisson arrivals & deadline attainment (`concurrency=16`, budget `TTFT <= 250 ms`, `total <= 4000 ms`, `dispatch_lag p99 <= 2.5 ms`):**
+
+| Offered rate | Verified tok/s | On-time answers | On-time req/s | TTFT p50 / p99 | Total p99 | Max gap/req p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| `2.0 req/s` | 606.17 | 18 / 24 (75.0%) | **1.804** | 58.7 / 1,042.3 ms | 3,938.5 ms | 46.53 ms |
+| `3.0 req/s` | 640.54 | 8 / 24 (33.3%) | **0.849** | 822.7 / 2,113.1 ms | 4,835.0 ms | 46.13 ms |
+
+   - Above Radiance's ~2.8 req/s capacity, raw token throughput rises slightly (+5.7%) while on-time answers/s drops **-53%** due to pre-admission queueing; active decode cadence (`max_gap` p99 ~46 ms) remains unaffected.
+
+4. **Per-GPU telemetry & PCIe path audit (Sections 2 & 3):**
+   - During the `3.0 req/s` run, `amdgpu[hwmon3]` (GPU 0) averaged **185.9 W** (peak **320.0 W**) and reached **83.0 °C** junction (`61.0 °C` edge), while `amdgpu[hwmon4]` (GPU 1) averaged **182.3 W** (peak **308.0 W**) and reached **66.0 °C** junction (`48.0 °C` edge) — a **17 °C** junction spread hidden by single-average aggregation.
+   - PCIe audit confirmed both GPU endpoints (`03:00.0`, `23:00.0`) report `16GT/s x16`, while GPU 0's upstream root port (`00:01.1`) is downgraded to **`16GT/s x8`** (GPU 1's `20:03.1` is `16GT/s x16`). Endpoint-only checks miss this bottleneck.
+
+5. **System probe overhead & active-serving interference (Section 4):**
+   - On `.252` (`tuned-adm`, `dpkg-query`, and `vulkaninfo` all installed): `collect_system_report()` median is **167.39 ms**, omitting `vulkaninfo` is **114.86 ms**, and `eligibility_fields` (`cpu`, `gpus`, `load`) is **3.08 ms** (**54x faster**).
+   - Running **91 consecutive `collect_system_report()` calls in 15 s** during Radiance `c=4` serving caused **no measurable interference**: **522.67 vs 521.77 tok/s** (`-0.17%`), TTFT p99 **84.52 vs 83.83 ms** (`-0.82%`), `max_gap` p99 **50.29 vs 48.12 ms**. Trimming `smoothllm-sleepd` probes is therefore an idle-power/cleanliness optimization rather than an active-stall fix.
+
+### Next steps (prioritized from `.252` findings)
+
+1. **Resolve GPU 0 upstream PCIe x8 link (`00:01.1`, Section 3):** Investigate slot/BIOS bifurcation on `.252` (physical slot or BIOS check), then re-measure H2D/D2D bandwidth and Radiance `c=1, 4, 8` (`target: 210 / 750 tok/s`).
+2. **Qualify `layer_split_high` DPM policy & per-GPU power sweep (Section 2):** Run controlled A/B/B/A `llama.cpp` HIP/Vulkan layer-split sweeps on `.252` using `apply_amd_dpm_policy("layer_split_high")` and verify rollback + post-S3 persistence.
+3. **ROCprofiler-SDK decode trace & replica placement (Sections 3 & 4):** Capture a short `rocprofv3` decode trace on `.252` to identify dominant kernels / host gaps, and compare single-card vs TP=2 vs 2x single-card replicas on a model that fits on one 24 GiB card.
+4. **Optional idle-power cleanup:** Switch `smoothllm-sleepd` polling from full `collect_system_report()` (167 ms, spawns `vulkaninfo`/`tuned-adm`/`dpkg-query`) to the 3.1 ms `eligibility_fields` subset so deep idle states are not disturbed every 30 s.
