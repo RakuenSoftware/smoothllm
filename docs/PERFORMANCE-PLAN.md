@@ -299,11 +299,29 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 
 5. **System probe overhead & active-serving interference (Section 4):**
    - On `.252` (`tuned-adm`, `dpkg-query`, and `vulkaninfo` all installed): `collect_system_report()` median is **167.39 ms**, omitting `vulkaninfo` is **114.86 ms**, and `eligibility_fields` (`cpu`, `gpus`, `load`) is **3.08 ms** (**54x faster**).
-   - Running **91 consecutive `collect_system_report()` calls in 15 s** during Radiance `c=4` serving caused **no measurable interference**: **522.67 vs 521.77 tok/s** (`-0.17%`), TTFT p99 **84.52 vs 83.83 ms** (`-0.82%`), `max_gap` p99 **50.29 vs 48.12 ms**. Trimming `smoothllm-sleepd` probes is therefore an idle-power/cleanliness optimization rather than an active-stall fix.
+   - Running **91 consecutive `collect_system_report()` calls in 15 s** during Radiance `c=4` serving caused **no measurable interference**: **522.67 vs 521.77 tok/s** (`-0.17%`), TTFT p99 **84.52 vs 83.83 ms** (`-0.82%`), `max_gap` p99 **50.29 vs 48.12 ms**.
+   - Switched `smoothllm-power check-idle` and `sleep-daemon` (`src/smoothllm/power_cli.py`) to `collect_sleep_eligibility_report()` (`src/smoothllm/system.py`) so idle polling avoids spawning `vulkaninfo`/`tuned-adm`/`dpkg-query` every 30 s (cutting poll cost 54x while preserving all live CPU/GPU/load/TCP/inhibitor checks).
+
+6. **Section 2 — Controlled A/B/B/A layer-split DPM qualification on `.252` (`Qwen4-35B-A3B-Unbound-Q6_K`, `-ngl 99 -sm layer -fa 1 -p 512 -n 128 -r 3`, `7.4.0-rc6-94`):**
+
+| Backend | `compute_auto` (blocks 1 & 4) | `layer_split_high` (blocks 2 & 3) | Delta (`tg128`) | Decision |
+|---|---|---|---|---|
+| **llama.cpp HIP** | `tg128` **74.92 / 74.78** (mean **74.85 t/s**), `pp512` 2,539 t/s | `tg128` **73.99 / 73.99** (mean **73.99 t/s**), `pp512` 2,505 t/s | **-1.15%** | Keep **`compute_auto`** for HIP on `7.4-rc6` |
+| **llama.cpp Vulkan (RADV)** | `tg128` **57.70 / 58.02** (mean **57.86 t/s**), `pp512` 2,852 t/s | `tg128` **92.13 / 91.93** (mean **92.03 t/s**), `pp512` 3,177 t/s | **+59.06%** | Opt-in **`layer_split_high`** for Vulkan layer-split |
+
+   - **Key finding:** On `7.4.0-rc6-94` with the `COMPUTE` profile, `compute_auto` is now optimal for **both** Radiance (`tp=2`) and `llama.cpp` HIP layer-split (`74.85` vs `73.99 t/s`). Opt-in `layer_split_high` is specifically a **Vulkan/RADV layer-split** win (**+59.1%**, reaching **92.03 t/s** vs the earlier `91.29` record). DPM readback and automatic restore to `auto` verified cleanly on both cards.
+
+7. **Section 4 — `rocprofv3` HIP decode trace on `.252` (`Qwen4-35B-A3B-Unbound-Q6_K`, `-ngl 99 -sm layer -fa 1 -p 0 -n 64 -r 1`):**
+   - Captured `decode_results.db` (39.1 MB) with `--kernel-trace --memory-copy-trace`.
+   - Total GPU kernel time across the 64-token decode + warmup was **718.28 ms** across >75,000 tiny kernel dispatches (~800 launches/token):
+     - `mul_mat_vec_q<(ggml_type)8>` (Q8_0): **50.6%** (`363.29 ms`, 21,125x)
+     - `quantize_q8_1<float>`: **6.4%** (`45.99 ms`, 28,080x)
+     - `mul_mat_vec_q<(ggml_type)14>` (Q6_K, two variants): **9.7%** (`69.20 ms`, 4,355x)
+     - `mul_mat_vec_f<float>`: **3.3%** (`23.39 ms`), `topk_moe_cuda`: **2.8%** (`19.93 ms`)
+   - Memory copies: **30,540 MB H2D** in **1,657.18 ms** (18.43 GB/s aggregate during model load) and only **64.56 MB D2H** in **3.46 ms** (65x) during decode — confirming 1-stream layer-split decode is **not** PCIe-copy bound, and pointing to tiny-kernel dispatch overhead (~800 launches/token) + `mul_mat_vec_q` memory bandwidth as the dominant HIP bottlenecks.
 
 ### Next steps (prioritized from `.252` findings)
 
 1. **Resolve GPU 0 upstream PCIe x8 link (`00:01.1`, Section 3):** Investigate slot/BIOS bifurcation on `.252` (physical slot or BIOS check), then re-measure H2D/D2D bandwidth and Radiance `c=1, 4, 8` (`target: 210 / 750 tok/s`).
-2. **Qualify `layer_split_high` DPM policy & per-GPU power sweep (Section 2):** Run controlled A/B/B/A `llama.cpp` HIP/Vulkan layer-split sweeps on `.252` using `apply_amd_dpm_policy("layer_split_high")` and verify rollback + post-S3 persistence.
-3. **ROCprofiler-SDK decode trace & replica placement (Sections 3 & 4):** Capture a short `rocprofv3` decode trace on `.252` to identify dominant kernels / host gaps, and compare single-card vs TP=2 vs 2x single-card replicas on a model that fits on one 24 GiB card.
-4. **Optional idle-power cleanup:** Switch `smoothllm-sleepd` polling from full `collect_system_report()` (167 ms, spawns `vulkaninfo`/`tuned-adm`/`dpkg-query`) to the 3.1 ms `eligibility_fields` subset so deep idle states are not disturbed every 30 s.
+2. **Test single-card vs TP=2 vs 2x single-card replicas (Section 3):** Run the open-loop arrival trace across all three placements on a model that fits inside one 24 GiB RX 7900 XTX.
+3. **Evaluate HIP graph capture / Vulkan RADV 100 tok/s target (Sections 4 & 5):** With `llama.cpp` Vulkan already at **92.03 t/s** under `layer_split_high` and HIP dominated by >75k tiny kernel launches (`mul_mat_vec_q`), test upstream HIP graph / fused MoE kernel updates and Vulkan RADV tuning toward the `100 t/s` target.

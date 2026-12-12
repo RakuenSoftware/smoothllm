@@ -20,7 +20,7 @@ from smoothllm.power import (
     execute_suspend_with_hooks,
     probe_power_status,
 )
-from smoothllm.system import collect_system_report
+from smoothllm.system import collect_sleep_eligibility_report
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -77,7 +77,7 @@ def _cmd_enable_wol(args: argparse.Namespace) -> int:
 
 def _cmd_check_idle(args: argparse.Namespace) -> int:
     cfg = PowerConfig.from_file(Path(args.config))
-    report = collect_system_report()
+    report = collect_sleep_eligibility_report()
     pstatus = probe_power_status()
     res = evaluate_sleep_eligibility(cfg, report, pstatus)
     if args.json:
@@ -115,7 +115,7 @@ def _cmd_sleep_daemon(args: argparse.Namespace) -> int:
     )
 
     while running:
-        report = collect_system_report()
+        report = collect_sleep_eligibility_report()
         pstatus = probe_power_status()
         elig = evaluate_sleep_eligibility(cfg, report, pstatus)
         should_sleep, idle_s = tracker.update(elig["eligible"])
