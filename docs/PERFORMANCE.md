@@ -32,6 +32,8 @@ SmoothKernel supplies BORE, dynamic preemption, `HZ=1000`, NUMA, THP, HMM, KFD, 
 
 ## Open research levers
 
+See the [inference performance experiment plan](PERFORMANCE-PLAN.md) for the next benchmark, GPU power and PCIe tests.
+
 - **Intel hybrid P-core vs. E-core scheduling:** Test whether restricting `ggml` CPU threads to P-cores on Intel i7-14700K eliminates E-core barrier stalls.
 - **Multi-OS controlled baseline (`compare-os`):** Measure SmoothLLM against Ubuntu 24.04 LTS and CachyOS on identical bare metal.
 - **Kernel PGO (AutoFDO / Propeller):** Requires a Zen 4/5 or Intel profiling host with branch sampling ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)).
