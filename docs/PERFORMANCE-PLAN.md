@@ -345,6 +345,21 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
     - **S3 auto-sleep & WoL roundtrip:** Lightweight `smoothllm-sleepd` cleanly suspended `.252` after idle; WoL restored Radiance port 8000 in **76.23 s** end-to-end.
     - **KV-cache prefix sharing (`c=1`, ~2K-token prompts, 12 reqs):** Unique prompts TTFT p50 **261.5 ms** (p99 **268.4 ms**) vs equal-length shared-prefix prompts TTFT p50 **56.0 ms** (p99 **64.2 ms**) — **-78.6% TTFT** (**4.67x faster**).
     - **Direct vs proxied cancellation follow-up (`cancel_after_chunks=8`, 10 repeats):** Immediate short-request follow-up TTFT p50/p99 was **38.91 / 39.40 ms** direct (vs 27.19 ms baseline, +11.7 ms slot release) and **38.87 / 39.42 ms** through the fixed wake proxy — **zero proxy cancellation penalty**.
+    - Updated production LXC 123 (`smoothllm-wake` on `.253`) to the fixed `wake.py` (`stream_timeout_s = 300.0`) and verified all three proxy units (`:80`, `:443`, `:8000`) active.
+
+12. **Section 4 — Intel Core i7-14700K hybrid P-core vs mixed-core A/B on `.253` (`gemma-4-E4B-it-Q6_K.gguf`, 6.6 GiB, `llama-bench` `x86-64-v3`, `-ngl 0 -p 128 -n 64 -r 3`, kernel `7.0.14-30-pve`):**
+
+| Configuration | `taskset` mask | Threads (`-t`) | `pp128` (t/s) | `tg64` (t/s) |
+|---|---|---:|---:|---:|
+| P-cores physical only | `0,2..14` | 8 | 69.93 ± 0.31 | 8.39 ± 0.10 |
+| P-cores + SMT | `0-15` | 16 | 147.32 ± 3.56 | 8.59 ± 0.19 |
+| Mixed physical (P8+E12) | `0,2..14,16-27` | 20 | 108.34 ± 6.54 | 7.45 ± 0.05 |
+| Unpinned | none | 8 | 141.12 ± 13.60 | **9.08 ± 0.25** |
+| **Unpinned (recommended)** | none | **16** | **212.96 ± 0.91** | **8.95 ± 0.12** |
+| Unpinned | none | 20 | 162.43 ± 1.92 | 8.09 ± 0.12 |
+| Unpinned | none | 28 | 157.62 ± 2.72 | 7.83 ± 0.05 |
+
+    - **Decision:** Do **not** ship static P-core `taskset` pinning on Intel hybrid CPUs; Linux 7.x's hybrid scheduler with **unpinned `-t 16`** beat pinned P-cores+SMT by **+44.6%** on `pp128` (`212.96` vs `147.32 t/s`) and **+4.2%** on `tg64` (`8.95` vs `8.59 t/s`), while pushing `-t` to 20–28 regresses both metrics due to memory bandwidth and E-core barrier overhead.
 
 ### Next steps (release & ongoing tracking)
 

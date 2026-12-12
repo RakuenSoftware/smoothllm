@@ -31,7 +31,7 @@ Hardware ordering follows what we can physically qualify. A vendor moves earlier
 
 - **Secure Boot signing:** Release signing keys and `smooth-secureboot` integration are not yet wired into CI ([BUILD-PACKAGING-RESEARCH](BUILD-PACKAGING-RESEARCH.md)).
 - **BTF and `sched_ext`:** Evaluated in Milestone 0.3 and kept disabled in production SmoothKernel. BORE (`sched_bore=1`) already delivers the measured `+1.95%` Vulkan scheduling gain without BTF or BPF LSM overhead.
-- **Intel hybrid P-core vs. E-core scheduling:** Pending controlled A/B on `.253` (i7-14700K) to test whether P-core-only thread affinity avoids E-core barrier stalls in `ggml`.
+- **Intel hybrid P-core vs. E-core scheduling (settled 2026-12-12):** Controlled A/B on `.253` (i7-14700K, `gemma-4-E4B-it-Q6_K.gguf`) showed unpinned `-t 16` (`212.96 t/s` `pp128`, `8.95 t/s` `tg64`) beats static P-core `taskset` pinning (`147.32 t/s` `pp128`, `8.59 t/s` `tg64`) by **+44.6%**, while `-t 20`/`28` regresses both. Do not force P-core affinity; cap `-t` at 8–16 and let Linux 7.x's hybrid scheduler place threads ([PERFORMANCE-PLAN](PERFORMANCE-PLAN.md#6-execution-status-and-verified-results-2026-12-12)).
 
 ## Open decisions
 
