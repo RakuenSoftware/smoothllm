@@ -175,9 +175,37 @@
     },
     "/api/v1/power": {
       "get": {
-        "summary": "Wake-on-LAN NIC state, suspend capabilities, power.json policy, sleep daemon status, and current idle-sleep eligibility",
+        "summary": "Wake-on-LAN NIC state, suspend capabilities, power.json policy, sleep daemon status, AMD GPU DPM state/policies, and current idle-sleep eligibility",
         "responses": {
-          "200": { "description": "Power management and WoL status" }
+          "200": { "description": "Power management, AMD DPM, and WoL status" }
+        }
+      }
+    },
+    "/api/v1/power/dpm": {
+      "post": {
+        "summary": "Apply or restore AMD GPU DPM/profile policy with readback verification and partial-failure rollback (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["policy"],
+                "properties": {
+                  "policy": {
+                    "type": "string",
+                    "enum": ["compute_auto", "layer_split_high", "restore"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "AMD GPU DPM policy applied or restored" },
+          "400": { "description": "Unsupported policy or invalid request payload" },
+          "403": { "description": "Mutations disabled or invalid token" },
+          "500": { "description": "Sysfs write or readback failed (already-modified cards rolled back)" }
         }
       }
     },

@@ -90,6 +90,33 @@ class TestBenchCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("**improved**", md)
 
+    def test_compare_serve_repeats_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b_paths = []
+            c_paths = []
+            for idx, (rps_b, rps_c) in enumerate(((10.0, 12.0), (10.2, 12.2))):
+                pb = root / f"b{idx}.json"
+                pc = root / f"c{idx}.json"
+                pb.write_text(
+                    json.dumps({"summary": {"requests_failed": 0, "requests_per_sec": rps_b}}),
+                    encoding="utf-8",
+                )
+                pc.write_text(
+                    json.dumps({"summary": {"requests_failed": 0, "requests_per_sec": rps_c}}),
+                    encoding="utf-8",
+                )
+                b_paths.append(str(pb))
+                c_paths.append(str(pc))
+
+            rc, out = self._run_bench(
+                ["compare-serve-repeats", "--baseline", *b_paths, "--candidate", *c_paths, "--json"]
+            )
+            self.assertEqual(rc, 0)
+            diff = json.loads(out)
+            self.assertTrue(diff["valid_controlled_comparison"])
+            self.assertEqual(diff["metrics"]["requests_per_sec"]["verdict"], "improved")
+
 
 class TestPowerCLI(unittest.TestCase):
     def test_power_status_json(self) -> None:
