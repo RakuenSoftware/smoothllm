@@ -146,6 +146,17 @@ export function App() {
 
   const mutationsEnabled = Boolean(health?.mutations_enabled);
   const sleepDaemon = (powerStatus?.sleep_daemon ?? {}) as { enabled?: boolean; active?: boolean; active_state?: string };
+  const amdDpmState = (powerStatus?.amd_dpm_state ?? {}) as Record<
+    string,
+    { dpm_level?: string | null; active_profile?: string | null }
+  >;
+  const amdSensors = ((diagnostics?.sensors as Array<{
+    device?: string;
+    name?: string;
+    pci_address?: string;
+    temps_c?: Record<string, number>;
+    power_w?: Record<string, number>;
+  }>) ?? []).filter((s) => s.name === "amdgpu");
   const sections = ["Overview", "Inference", "Hardware", "System"];
 
   return (
@@ -480,6 +491,107 @@ export function App() {
                         Arm Wake-on-LAN
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <div className="sg-panel">
+                  <h3>AMD GPU DPM Policy &amp; Per-Card Telemetry</h3>
+                  <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
+                    Keep <strong>compute_auto</strong> for Radiance (TP=2) and llama.cpp HIP. Use opt-in <strong>layer_split_high</strong> for llama.cpp Vulkan (RADV) layer-split workloads (+59% decode on dual RX 7900 XTX).
+                  </p>
+                  {Object.keys(amdDpmState).length > 0 && (
+                    <table className="data-table" style={{ marginBottom: 14 }}>
+                      <thead>
+                        <tr>
+                          <th>Card</th>
+                          <th>DPM Level</th>
+                          <th>Power Profile</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(amdDpmState).map(([card, st]) => (
+                          <tr key={card}>
+                            <td className="mono">{card}</td>
+                            <td><span className="badge info">{st.dpm_level ?? "unknown"}</span></td>
+                            <td className="mono">{st.active_profile ?? "default"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  {amdSensors.length > 0 && (
+                    <table className="data-table" style={{ marginBottom: 14 }}>
+                      <thead>
+                        <tr>
+                          <th>PCI Address</th>
+                          <th>hwmon</th>
+                          <th>Power (PPT)</th>
+                          <th>Edge</th>
+                          <th>Junction</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {amdSensors.map((s) => (
+                          <tr key={s.pci_address ?? s.device ?? "amdgpu"}>
+                            <td className="mono">{s.pci_address ?? "—"}</td>
+                            <td className="mono">{s.device ?? "—"}</td>
+                            <td className="mono">{s.power_w?.PPT != null ? `${s.power_w.PPT} W` : "—"}</td>
+                            <td className="mono">{s.temps_c?.edge != null ? `${s.temps_c.edge} °C` : "—"}</td>
+                            <td className="mono">{s.temps_c?.junction != null ? `${s.temps_c.junction} °C` : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={!mutationsEnabled}
+                      onClick={() =>
+                        void client
+                          .setAmdDpmPolicy("compute_auto")
+                          .then(() => {
+                            setNotice("Applied AMD GPU DPM policy: compute_auto (COMPUTE + auto)");
+                            return refresh();
+                          })
+                          .catch((e) => setError(String(e)))
+                      }
+                    >
+                      COMPUTE + Auto (Default)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={!mutationsEnabled}
+                      onClick={() =>
+                        void client
+                          .setAmdDpmPolicy("layer_split_high")
+                          .then(() => {
+                            setNotice("Applied AMD GPU DPM policy: layer_split_high (Vulkan layer-split)");
+                            return refresh();
+                          })
+                          .catch((e) => setError(String(e)))
+                      }
+                    >
+                      Layer-Split High (Vulkan)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={!mutationsEnabled}
+                      onClick={() =>
+                        void client
+                          .setAmdDpmPolicy("restore")
+                          .then(() => {
+                            setNotice("Restored saved AMD GPU DPM state");
+                            return refresh();
+                          })
+                          .catch((e) => setError(String(e)))
+                      }
+                    >
+                      Restore Saved State
+                    </button>
                   </div>
                 </div>
 
