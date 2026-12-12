@@ -339,6 +339,12 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 
 10. **Operational controls shipped (`src/smoothllm/power_cli.py`, `src/smoothllm/admin_api.py`, `docs/OPERATOR-GUIDE.md`):**
     - Exposed `smoothllm-power dpm-policy {status,compute_auto,layer_split_high,restore}` and `POST /api/v1/power/dpm` (with `amd_dpm_state` and `amd_dpm_policies` in `GET /api/v1/power`, which also now uses `collect_sleep_eligibility_report()`).
+    - Added `smoothllm-bench compare-serve-repeats` CLI, SmoothGUI AMD DPM policy + per-GPU PCI BDF telemetry panel, and `load_bench.py` `both`-mode cache-warming warnings + explicit `execution_order` / `work` labels.
+
+11. **Section 1 — Prefix sharing, direct vs proxied cancellation, and S3 auto-sleep roundtrip on `.252` (`Radiance qwen4-unbound-iq6r`):**
+    - **S3 auto-sleep & WoL roundtrip:** Lightweight `smoothllm-sleepd` cleanly suspended `.252` after idle; WoL restored Radiance port 8000 in **76.23 s** end-to-end.
+    - **KV-cache prefix sharing (`c=1`, ~2K-token prompts, 12 reqs):** Unique prompts TTFT p50 **261.5 ms** (p99 **268.4 ms**) vs equal-length shared-prefix prompts TTFT p50 **56.0 ms** (p99 **64.2 ms**) — **-78.6% TTFT** (**4.67x faster**).
+    - **Direct vs proxied cancellation follow-up (`cancel_after_chunks=8`, 10 repeats):** Immediate short-request follow-up TTFT p50/p99 was **38.91 / 39.40 ms** direct (vs 27.19 ms baseline, +11.7 ms slot release) and **38.87 / 39.42 ms** through the fixed wake proxy — **zero proxy cancellation penalty**.
 
 ### Next steps (release & ongoing tracking)
 
