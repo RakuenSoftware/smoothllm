@@ -164,6 +164,12 @@ That rules out charging the whole allocation to each token. It leaves the actual
 
 The read test reached 83.47 GB/s with eight threads, 83.12 with sixteen and 82.48 with thirty-two. Start the decode sweep there. Keep prompt workers fixed where the engine allows it. If eight threads sustain the same decode rate, add concurrent prompt work and check whether first text arrives sooner. Test SMT separately. On the i7-14700K, compare P-cores alone with mixed cores.
 
+### Two requests ready at once
+
+In a [local CPU experiment](CPU-WEIGHT-REUSE.md), four cores produced two outputs from a 128 MiB matrix in 3.02 ms when they read each row once. Reading the matrix twice with the same worker team took 5.94 ms. The inputs were synthetic and both were ready. Test an engine with two active streams before introducing any wait for a second request. Charge that wait to the first user.
+
+The [two-request follow-up](CPU-REQUESTS.md) found a setting worth checking on an eight-core CPU. With `-t 8` fixed, changing `-tb 4` to `-tb 8` cut the median time for two simultaneous Q8 replies from 36.87 to 25.65 ms on the Ryzen host. Test both thread counts with the deployed model before assigning spare cores to other services. The apparent benefit of passive OpenMP waiting in the matrix test disappeared when the runs alternated policies.
+
 ### What runs while the server is busy
 
 The [sleep daemon](../src/smoothllm/power_cli.py) requests a [full system report](../src/smoothllm/system.py) every 30 seconds by default. That report runs `vulkaninfo` and `tuned-adm`. The [sleep decision](../src/smoothllm/power.py) uses neither result. One [dashboard refresh](../ui-smoothgui/src/App.tsx) also asks for diagnostics, power status and a rollback plan. Each [handler](../src/smoothllm/admin_api.py) collects a report.
