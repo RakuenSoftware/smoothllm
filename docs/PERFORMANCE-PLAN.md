@@ -36,6 +36,21 @@ This measures serialized retries. A machine that takes a minute to resume can hi
 - **Count tokens once.** Request usage where supported. Sum successful requests' final `completion_tokens` and divide by elapsed time for the whole concurrent run, excluding warmup. Publish usage coverage. Leave the token rate blank if any successful request lacks a count.
 - **Keep both clocks.** Record first reasoning text and first visible answer separately. Version the report and label gaps as inter-chunk intervals. Replay four tokens in two chunks and in four over equal times. The token rates must agree and the chunk rates must differ.
 
+### Every reply stalled. The 99th percentile stayed at 10 ms.
+
+The [serving summary](../src/smoothllm/serving_bench.py) pools the gaps between chunks. Give it 100 replies with 128 gaps of 10 ms apiece. Now make the last gap in every reply 500 ms. Fewer than 1% of the gaps changed. Every reader waited.
+
+| Synthetic workload | Pooled p99 gap | Replies with a gap over 250 ms | p99 time to finish |
+|---|---:|---:|---:|
+| Even delivery | 10 ms | 0 of 100 | 1,300 ms |
+| One pause per reply | 10 ms | 100 of 100 | 1,790 ms |
+
+Keep the pooled figure for delivery cadence. For interactive use, take the longest gap in each reply first, then report the distribution across replies. Count replies too short to have a gap separately. The 250 ms cutoff here distinguishes the fixtures. Pick the actual budget with the operator.
+
+A second fixture lost the slow half of the replies to timeouts. First-text p99 fell from 200 to 20 ms. The summary kept the errors and the [CLI](../src/smoothllm/bench_cli.py) would exit unsuccessfully on that run. Compare the saved reports, though, and `compare-serve` calls the comparison valid without a warning. Check success counts before accepting the latency figure. Keep every scheduled request in the denominator when reporting the fraction that met its deadline.
+
+The [raw results](../bench/experiments/serving-observations-2026-12-12.json) separate these synthetic records from the local inventory timings below. To [repeat both tests](../bench/experiments/serving_observations.py) from the repository root, run `PYTHONPATH=src python3 bench/experiments/serving_observations.py`. No model is required.
+
 ### A smoke test you can run today
 
 Use a fresh output directory for each condition. This example assumes a running local endpoint.
@@ -53,6 +68,8 @@ done
 The client repeats the warmup prompt. Check failures and server logs for actual output lengths. Keep the [short vLLM suite](../bench/suites/0.2-vllm-serving.json) for the same purpose. Neither run establishes a stable 99th percentile.
 
 For the first token comparison, replay unique prompts with the same concurrency and output limits. Reconcile client totals with server counts. Save the prompt-set hash, seed, cache state, engine build, model hash and actual lengths.
+
+**Record both machines.** With a LAN client, `serve` takes its system report on the machine sending the requests. The kernel versions printed by `compare-serve` therefore belong to the clients. Save a separate [server manifest](OPERATOR-GUIDE.md) with the same run ID. Otherwise you can reboot the inference host into a different kernel and see the same version on both sides of the comparison.
 
 ### Keep each thread count in its own file
 
@@ -74,7 +91,13 @@ Set first-text and completion deadlines before testing. Count successful answers
 | Cancel a long reply after a fixed number of chunks. Send a short request immediately. | Time until the server frees the slot, tokens generated after cancellation and the next request's wait |
 | Move the client from loopback to a dedicated LAN host. Then compare direct and proxied requests from that host. | Dispatch lag and the gap between server completions and client receipts |
 
-Cancellation is worth testing first on a coding assistant. If the editor discards a suggestion while the server keeps generating it, a higher token rate can leave the next suggestion waiting just as long. Compare direct and proxied cancellation before deciding where to fix it.
+For a coding assistant, measure the wait for the next suggestion after the editor discards the last one. Compare direct and proxied cancellation before deciding where to fix it.
+
+### Leave room for the next short request
+
+Suppose the trace shows that a long prompt stalls every active reply. On an engine that already supports splitting prompt work into smaller batches, try one smaller prefill budget against the default. Keep the tokenized arrival trace, context limits and GPU placement fixed. A shorter pause for existing readers can cost the new reader a longer wait for first text. Report both by request class.
+
+Then restore the original budget and repeat with one fewer active sequence. Time requests from arrival so that moving a wait into the queue cannot improve the score. Prefer the setting that finishes more answers on time without starving long requests. Keep both controls in the operator's engine configuration.
 
 ## 2. Test an opt-in layer-split GPU profile
 
@@ -145,7 +168,11 @@ The read test reached 83.47 GB/s with eight threads, 83.12 with sixteen and 82.4
 
 The [sleep daemon](../src/smoothllm/power_cli.py) requests a [full system report](../src/smoothllm/system.py) every 30 seconds by default. That report runs `vulkaninfo` and `tuned-adm`. The [sleep decision](../src/smoothllm/power.py) uses neither result. One [dashboard refresh](../ui-smoothgui/src/App.tsx) also asks for diagnostics, power status and a rollback plan. Each [handler](../src/smoothllm/admin_api.py) collects a report.
 
-Time those probes against chunk gaps, CPU use and GPU clocks. Compare a closed dashboard with scripted refreshes. If the probes interfere, share one inventory scan across concurrent requests. Test a separate sleep check that reads only current activity and eligibility inputs. Verify missing sensors, active inference and resume before trusting it. Measure idle power separately.
+On 12 December 2026 the full report took **49.86 ms** on a Ryzen 7 7840HS running CachyOS. Skipping the `vulkaninfo` call brought that to 12.06 ms. Reading only the CPU, GPU and load sections took 0.84 ms. These are [medians of twelve calls](../bench/experiments/serving-observations-2026-12-12.json) per path after warmup, reversing the order on alternate passes. This host had neither `tuned-adm` nor `dpkg-query`. The timing excludes the separate checks for live activity, wake readiness and sleep inhibitors.
+
+One 50 ms call every 30 seconds occupies about 0.17% of the polling interval. The case for changing it depends on what happens during those 50 ms. On the reference host, timestamp each probe and compare the longest gap per reply during and between probes. Repeat with the dashboard closed and with scripted refreshes. Look for changes in GPU clocks and idle wall power as well.
+
+If refreshes interfere, share an in-flight inventory scan. If the daemon interferes, trim its report to the fields it reads. Keep the live checks and test active inference, missing sensors and resume before enabling sleep.
 
 If a maintenance timer explains the stalls, lower one job's I/O weight or defer it within a fixed window. Check that the job still finishes on time. Keep security updates on schedule.
 
@@ -170,6 +197,8 @@ Choose the primary metric and latency budget before testing. Keep application tu
 [`compare-serve`](../src/smoothllm/serving_bench.py) reports percentage changes only. Apply the [project's variance rule](../src/smoothllm/bench.py) across runs. The gain must exceed `2 × sqrt(sd_A² + sd_B²)` using each condition's sample standard deviation. Subtract A from B for throughput and B from A for latency. Missing repeats or differences below measurement resolution leave the result open.
 
 **Check endurance.** Mix prefill and decode for 30 to 60 minutes with short prompts and populated 8K, 32K and, where supported, 128K contexts. Then replay changing concurrency and cancellations for 8 to 24 hours. Repeat a fixed probe hourly, after draining and after restart. Track per-card residency, host memory, allocation failures and latency. A restart that recovers throughput warrants investigation. Diagnosing fragmentation takes allocator or eviction evidence.
+
+**Verify the device that ran the test.** The [benchmark command](../src/smoothllm/bench_cli.py) forwards `--extra` to `llama-bench`. The optional [greedy check](../src/smoothllm/bench.py) gets the model path but none of those placement flags. A CPU fallback benchmark can therefore carry a passing check from a different execution path. Record resolved device and offload choices for both programs. Match the options each binary supports and compare output with the qualified reference. Three identical answers establish repeatability even if all three are wrong.
 
 **Check upgrades.** Replay the last qualified workload on a disposable install with cold and warm caches. Verify mapped libraries. Compare portable and architecture-specific builds at the same revision separately. Publish failures and raw runs alongside the manifest and [rollback record](../src/smoothllm/rollback.py). Require three deterministic greedy runs, clean ABI resolution, thermal stability, resume and tested recovery. Stop on device resets, thermal limits or loss of OS headroom. Reject security and reliability regressions.
 
