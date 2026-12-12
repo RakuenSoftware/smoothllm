@@ -526,6 +526,23 @@ def probe_load(root: Path = Path("/")) -> dict[str, Any]:
     }
 
 
+_PCI_BDF_RE = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$")
+
+
+def _hwmon_pci_address(dev: Path) -> str | None:
+    """Resolve the PCI BDF address backing a /sys/class/hwmon/hwmon* device, if any."""
+    dev_link = dev / "device"
+    if not dev_link.exists():
+        return None
+    try:
+        resolved = dev_link.resolve()
+    except OSError:
+        return None
+    if _PCI_BDF_RE.match(resolved.name):
+        return resolved.name
+    return None
+
+
 def probe_sensors(root: Path = Path("/")) -> list[dict[str, Any]]:
     """Read CPU/GPU temperature (°C) and power (W) telemetry from /sys/class/hwmon."""
     hwmon_dir = root / "sys/class/hwmon"
@@ -536,6 +553,7 @@ def probe_sensors(root: Path = Path("/")) -> list[dict[str, Any]]:
         name = _read_text(dev / "name")
         if not name:
             continue
+        pci_address = _hwmon_pci_address(dev)
         temps: dict[str, float] = {}
         for tfile in sorted(dev.glob("temp*_input")):
             raw = _read_text(tfile)
@@ -557,7 +575,15 @@ def probe_sensors(root: Path = Path("/")) -> list[dict[str, Any]]:
                     powers[label] = round(int(raw) / 1_000_000.0, 2)
 
         if temps or powers:
-            sensors.append({"device": dev.name, "name": name, "temps_c": temps, "power_w": powers})
+            entry: dict[str, Any] = {
+                "device": dev.name,
+                "name": name,
+                "temps_c": temps,
+                "power_w": powers,
+            }
+            if pci_address:
+                entry["pci_address"] = pci_address
+            sensors.append(entry)
     return sensors
 
 

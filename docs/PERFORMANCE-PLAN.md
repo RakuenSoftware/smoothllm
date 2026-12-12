@@ -217,3 +217,56 @@ The [experimental results](BENCHMARK-RESULTS-0.1.md) give three starting points 
 | llama.cpp Vulkan decode | 91.29 | 100 |
 
 If both machines finish every request on time, the extra hardware has bought no additional completions at that load. Compare energy per answer. For a capacity purchase, raise the load until one machine misses its deadline and price the extra on-time answers per second.
+
+## 6. Execution status and verified results (2026-12-12)
+
+### Completed measurement and proxy fixes
+
+1. **Wake proxy streaming timeout and concurrent burst retries (`src/smoothllm/wake.py`, `tests/test_wake.py`)**
+   - Separated `stream_timeout_s` (default 300 s) from `connect_timeout_s` (0.35 s) on every connected socket path (direct connect, post-wake polling, and client socket), with socket shutdown on I/O errors/timeouts so stalled targets and disconnected clients clean up worker threads promptly.
+   - Moved network retries out of `_wake_lock`, keeping only the single-flight wake decision under the lock.
+   - **Verified loopback results (2026-12-12):**
+
+| Scenario | Before | After |
+|---|---|---|
+| Reply after 100 ms | Reply at 101 ms | Reply at 102.8 ms |
+| Reply after 600 ms | EOF at 352 ms | Reply (`OK`) at 600.9 ms |
+| Send A, wait 600 ms, send B | A, then EOF at 350 ms | Both `A` and `B` at 601.4 ms |
+| Concurrent wake burst (`n=1 / 4 / 8`, 350 ms connect timeout) | 0.351 s / 1.402 s / 2.804 s (1 wake) | **0.351 s / 0.352 s / 0.354 s** (1 wake) |
+
+2. **Serving benchmark completion, usage accounting, per-reply max gap, and comparison checks (`src/smoothllm/serving_bench.py`, `src/smoothllm/bench_cli.py`, `tests/test_serving_bench.py`)**
+   - Required an explicit completion signal (`data: [DONE]` or choice `finish_reason`); streams truncated after text chunks now fail with `status: "interrupted"` instead of counting as successes. Added distinct `requests_error`, `requests_interrupted`, and `requests_cancelled` counters.
+   - Requested `stream_options.include_usage` by default, parsed `usage.completion_tokens` even on empty-`choices` final events, published `usage_coverage`, and computed `completion_tokens_per_sec` (set to `None` if any successful request lacks a token count).
+   - Recorded `first_reasoning_ms` and `first_content_ms` separately alongside `ttft_ms`, bumped report `schema_version` to 2, added `inter_chunk_latency_ms` (retaining `inter_token_latency_ms` for backwards compatibility), and added `max_gap_per_request_ms` plus `short_replies_without_gap`.
+   - Updated `compare_serving_runs` to reject comparisons with failed/interrupted requests or mismatched `requests_ok` counts. Re-running `PYTHONPATH=src python3 bench/experiments/serving_observations.py` now yields `valid_controlled_comparison: false` on the half-timeout fixture and `max_gap_per_request_p99_ms: 500.0` on the single-pause fixture.
+
+3. **Benchmark row matching (`src/smoothllm/bench.py`, `tests/test_bench.py`)**
+   - Keyed `compare_runs` by `(test, backends, gpu_info, n_gpu_layers, n_batch, n_threads)` instead of `test` alone, and flagged missing or ambiguous duplicate rows in `warnings`. The reversed 8/16-thread `tg128` fixture now produces two unchanged `within_noise` (0.0%) results instead of a false 16.67% regression.
+
+4. **Per-GPU sensor tracking and monitor duration (`src/smoothllm/system.py`, `src/smoothllm/monitor.py`, `src/smoothllm/bench_cli.py`, `tests/test_monitor.py`)**
+   - Recorded resolved PCI BDF addresses (`pci_address`) in `probe_sensors` and keyed `summarize_samples` per physical device (`amdgpu[0000:03:00.0].PPT` or disambiguated hwmon/index) so dual-GPU readings at 100 W and 300 W are never averaged into 200 W.
+   - Changed `smoothllm-bench monitor --samples` default to `None` (unlimited while wrapping a command; 10 standalone) and added `sampling_truncated` and `last_sample_utc` metadata.
+
+5. **Open-loop arrivals, deadline attainment, server manifest, and repeat variance rule (`src/smoothllm/serving_bench.py`, `src/smoothllm/bench_cli.py`, `tests/test_serving_bench.py`)**
+   - Added `--arrival-rate`, `--arrival-mode` (`poisson` or `constant`), `--ttft-deadline-ms`, `--total-deadline-ms`, `--prompts-file` (with `prompt_set_sha256`), and `--server-manifest` to `smoothllm-bench serve`.
+   - Open-loop requests are timed from their scheduled arrival timestamp with `dispatch_lag_ms` recorded separately; `on_time_fraction` keeps every scheduled request (including failures/interrupted streams) in the denominator.
+   - `compare_serving_runs` prefers the attached inference-host `server_system` kernel over the client kernel; added `compare_serving_repeats` implementing the `2 × sqrt(sd_A² + sd_B²)` variance rule across repeated serving runs.
+
+6. **Greedy-check placement forwarding and up-front multi-shard hashing (`src/smoothllm/bench.py`, `src/smoothllm/bench_cli.py`, `tests/test_bench.py`)**
+   - Added `translate_bench_extra_to_cli_args` and forwarded matching placement/offload flags (`-ngl`, `-dev`, `-sm`, `-ts`, `-mg`, `-t`, `--no-mmap`, `--mlock`) into `run_correctness_gate` so a CPU-fallback benchmark cannot silently pass on a different GPU path.
+   - Added `resolve_model_shards` and `hash_model_files` to compute ordered multi-shard digests once up front in `run_benchmark_suite` instead of re-hashing between cases.
+
+7. **Unified AMD GPU DPM/COMPUTE policy with state save, readback, and rollback (`src/smoothllm/power.py`, `packaging/tuned/profiles/smoothllm-performance/script.sh`, `tests/test_power.py`)**
+   - Unified resume and TuneD start/stop on `apply_amd_dpm_policy` (`compute_auto` and opt-in `layer_split_high`) and `restore_amd_dpm_state`.
+   - Each card's pre-change DPM level and active power profile (`*`-marked index) are saved before modification, verified via sysfs readback after writes, restored on TuneD stop, and automatically rolled back across already-modified cards on partial failure.
+
+- **Unit test suite:** `PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py"` — **100/100 passing**.
+
+### Next steps
+
+1. **Bare-metal inference experiments (requires the dual RX 7900 XTX host):**
+   - Re-run Radiance (`c=1, 4, 8`) with the updated schema-v2 serving client directly and through the fixed wake proxy (attaching `--server-manifest`) to verify `completion_tokens_per_sec`, `usage_coverage`, `max_gap_per_request_ms`, and open-loop on-time answers/s.
+   - Run Section 2 (opt-in `layer_split_high` profile with per-GPU power/temp telemetry after idle and S3 resume), Section 3 (PCIe Gen4 x8 vs x16 and single-card vs split vs replica placement), and Section 4 (ROCprofiler-SDK trace, memory traffic, and sleep-daemon/dashboard probe interference checks).
+2. **Optional follow-up tooling (as driven by hardware traces):**
+   - Trim or share in-flight `collect_system_report()` scans in `power_cli.py` / `admin_api.py` if timestamped probes show interference on the reference host.
+   - Wire `compare_serving_repeats` into a `smoothllm-bench compare-serve-repeats` CLI subcommand once multi-block A/B/B/A serving runs are collected.

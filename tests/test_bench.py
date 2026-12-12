@@ -13,12 +13,15 @@ from smoothllm.bench import (
     compare_os_matrix,
     compare_runs,
     compare_suites,
+    hash_model_files,
     load_suite,
     parse_llama_bench_json,
     render_comparison_markdown,
     render_os_matrix_markdown,
     render_suite_comparison_markdown,
+    resolve_model_shards,
     run_benchmark_suite,
+    translate_bench_extra_to_cli_args,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -107,6 +110,51 @@ class TestBench(unittest.TestCase):
         diff = compare_runs(base, cand)
         self.assertFalse(diff["valid_controlled_comparison"])
         self.assertEqual(len(diff["warnings"]), 2)
+
+    def test_compare_runs_matches_by_config_and_flags_ambiguous_or_missing(self) -> None:
+        base = {
+            "host_idle": True,
+            "model": {"sha256": "abc123"},
+            "binary": {"sha256": "bin1"},
+            "system": {"kernel": {"release": "6.12"}},
+            "results": [
+                {"test": "tg128", "n_threads": 8, "avg_ts": 50.0, "stddev_ts": 1.0},
+                {"test": "tg128", "n_threads": 16, "avg_ts": 60.0, "stddev_ts": 1.0},
+            ],
+        }
+        cand_reversed = {
+            "host_idle": True,
+            "model": {"sha256": "abc123"},
+            "binary": {"sha256": "bin1"},
+            "system": {"kernel": {"release": "6.12"}},
+            "results": [
+                {"test": "tg128", "n_threads": 16, "avg_ts": 60.0, "stddev_ts": 1.0},
+                {"test": "tg128", "n_threads": 8, "avg_ts": 50.0, "stddev_ts": 1.0},
+            ],
+        }
+        diff = compare_runs(base, cand_reversed)
+        self.assertTrue(diff["valid_controlled_comparison"])
+        self.assertEqual(len(diff["comparisons"]), 2)
+        for row in diff["comparisons"]:
+            self.assertEqual(row["delta_pct"], 0.0)
+            self.assertEqual(row["verdict"], "within_noise")
+
+        # Ambiguous duplicate identical key + missing key
+        cand_bad = {
+            "host_idle": True,
+            "model": {"sha256": "abc123"},
+            "binary": {"sha256": "bin1"},
+            "system": {"kernel": {"release": "6.12"}},
+            "results": [
+                {"test": "tg128", "n_threads": 8, "avg_ts": 50.0, "stddev_ts": 1.0},
+                {"test": "tg128", "n_threads": 8, "avg_ts": 52.0, "stddev_ts": 1.0},
+            ],
+        }
+        diff_bad = compare_runs(base, cand_bad)
+        self.assertFalse(diff_bad["valid_controlled_comparison"])
+        self.assertEqual(diff_bad["comparisons"], [])
+        self.assertTrue(any("ambiguous" in w for w in diff_bad["warnings"]))
+        self.assertTrue(any("missing candidate" in w for w in diff_bad["warnings"]))
 
     def test_render_comparison_markdown_includes_table_and_metadata(self) -> None:
         base = {
@@ -254,6 +302,28 @@ class TestBench(unittest.TestCase):
             self.assertIn("cachyos (t/s, Δ%)", md)
             self.assertIn("smoothllm (t/s, Δ%)", md)
             self.assertIn("ubuntu (t/s, Δ%)", md)
+
+    def test_translate_bench_extra_to_cli_args_preserves_placement(self) -> None:
+        args = translate_bench_extra_to_cli_args(
+            ["-ngl", "0", "-t", "16", "-sm", "layer", "-mmp", "0", "-fa", "1", "--mlock"]
+        )
+        self.assertEqual(args, ["-ngl", "0", "-t", "16", "-sm", "layer", "--no-mmap", "--mlock"])
+
+    def test_resolve_and_hash_multi_shard_gguf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s1 = root / "model-00001-of-00002.gguf"
+            s2 = root / "model-00002-of-00002.gguf"
+            s1.write_bytes(b"shard-one")
+            s2.write_bytes(b"shard-two-longer")
+
+            shards = resolve_model_shards(s1)
+            self.assertEqual([p.name for p in shards], [s1.name, s2.name])
+
+            info = hash_model_files(s1)
+            self.assertEqual(info["shard_count"], 2)
+            self.assertEqual(info["size_bytes"], len(b"shard-one") + len(b"shard-two-longer"))
+            self.assertEqual(len(info["shards"]), 2)
 
 
 if __name__ == "__main__":
