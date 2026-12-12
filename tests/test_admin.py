@@ -285,6 +285,14 @@ class TestAdminAPI(unittest.TestCase):
             (iface / "address").write_text("a8:a1:59:3f:08:41\n", encoding="utf-8")
             (iface / "operstate").write_text("up\n", encoding="utf-8")
 
+            gpu0 = root / "sys/class/drm/card0/device"
+            gpu0.mkdir(parents=True)
+            (gpu0 / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (gpu0 / "power_dpm_force_performance_level").write_text("auto\n", encoding="utf-8")
+            (gpu0 / "pp_power_profile_mode").write_text(
+                "NUM MODE_NAME\n  0 BOOTUP_DEFAULT*:\n  5 COMPUTE :\n", encoding="utf-8"
+            )
+
             power_cfg_path = Path(tmp) / "power.json"
             rad_cfg_path = Path(tmp) / "radiance.yaml"
             rad_cfg_path.write_text("tp: 2\nkv-cache-dtype: i8\nmax-num-seqs: 8\n", encoding="utf-8")
@@ -357,6 +365,30 @@ class TestAdminAPI(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 self.assertEqual(res["command"], ["systemctl", "enable", "--now", "smoothllm-sleepd.service"])
+
+                status, pinfo = self._request(f"{base}/api/v1/power")
+                self.assertEqual(status, 200)
+                self.assertIn("compute_auto", pinfo["amd_dpm_policies"])
+                self.assertIn("layer_split_high", pinfo["amd_dpm_policies"])
+                self.assertEqual(pinfo["amd_dpm_state"]["card0"]["dpm_level"], "auto")
+
+                status, dpm_res = self._request(
+                    f"{base}/api/v1/power/dpm",
+                    method="POST",
+                    body={"policy": "layer_split_high"},
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(dpm_res["ok"])
+                self.assertEqual((gpu0 / "power_dpm_force_performance_level").read_text().strip(), "high")
+
+                status, rst_res = self._request(
+                    f"{base}/api/v1/power/dpm",
+                    method="POST",
+                    body={"policy": "restore"},
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(rst_res["ok"])
+                self.assertEqual((gpu0 / "power_dpm_force_performance_level").read_text().strip(), "auto")
             finally:
                 server.shutdown()
                 server.server_close()

@@ -26,12 +26,16 @@ from smoothllm.gate import evaluate_qualification_gate
 from smoothllm.manifest import build_runtime_manifest
 from smoothllm.network import DEFAULT_NETWORKD_DIR, configure_interface, inspect_network
 from smoothllm.power import (
+    AMD_DPM_POLICIES,
     DEFAULT_POWER_CONFIG_PATH,
     PowerConfig,
+    apply_amd_dpm_policy,
     enable_wol,
     evaluate_sleep_eligibility,
     inspect_sleep_daemon,
     probe_power_status,
+    read_amd_dpm_state,
+    restore_amd_dpm_state,
     save_power_config,
     set_sleep_daemon,
 )
@@ -50,7 +54,7 @@ from smoothllm.rollback import (
     inspect_rollback_status,
     load_last_known_good,
 )
-from smoothllm.system import collect_system_report
+from smoothllm.system import collect_sleep_eligibility_report, collect_system_report
 from smoothllm.topology import probe_topology
 from smoothllm.tuples import load_tuple, verify_system_against_tuple
 
@@ -264,7 +268,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1/power":
             pstatus = probe_power_status(root=self.server.config.system_root)
-            report = collect_system_report()
+            report = collect_sleep_eligibility_report(root=self.server.config.system_root)
             cfg = PowerConfig.from_file(self.server.config.power_config_path)
             elig = evaluate_sleep_eligibility(
                 cfg, report, pstatus, root=self.server.config.system_root
@@ -276,6 +280,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "config": cfg.to_dict(),
                     "sleep_daemon": inspect_sleep_daemon(),
                     "sleep_eligibility": elig,
+                    "amd_dpm_state": read_amd_dpm_state(root=self.server.config.system_root),
+                    "amd_dpm_policies": sorted(AMD_DPM_POLICIES),
                 },
             )
             return
@@ -398,6 +404,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             "/api/v1/power/enable-wol",
             "/api/v1/power/config",
             "/api/v1/power/sleep-daemon",
+            "/api/v1/power/dpm",
             "/api/v1/network/configure",
             "/api/v1/radiance/configure",
             "/api/v1/radiance/service",
@@ -444,6 +451,33 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
             self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/power/dpm":
+            policy = body.get("policy")
+            if not isinstance(policy, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'policy' must be a string"})
+                return
+            state_path = self.server.config.system_root / "run/smoothllm-amd-dpm-state.json"
+            if policy == "restore":
+                result = restore_amd_dpm_state(
+                    root=self.server.config.system_root,
+                    state_path=state_path,
+                )
+            elif policy in AMD_DPM_POLICIES:
+                result = apply_amd_dpm_policy(
+                    policy=policy,
+                    root=self.server.config.system_root,
+                    state_path=state_path,
+                )
+            else:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"unsupported policy {policy!r}; expected 'restore' or one of {sorted(AMD_DPM_POLICIES)}"},
+                )
+                return
+            status = HTTPStatus.OK if result.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
+            self._send_json(status, result)
             return
 
         if path == "/api/v1/power/config":

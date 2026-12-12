@@ -87,29 +87,42 @@ Stop active containers and inference servers first so `--require-idle` passes on
      --markdown \
      -o ./results/comparison.md
    ```
-4. **Measure first streamed text and gaps between chunks.** The current report labels chunk gaps `inter_token_latency_ms`. Reasoning text counts toward first text, and one chunk can contain multiple tokens. Use this short run as a smoke test. See the [serving measurement plan](PERFORMANCE-PLAN.md#1-make-serving-results-reproducible) before comparing throughput.
+4. **Measure serving latency, verified token throughput, and per-reply gaps (schema v2):** `smoothllm-bench serve` verifies stream completion (`[DONE]` / `finish_reason`), requests `include_usage` for `completion_tokens_per_sec`, separates `first_reasoning_ms` from `first_content_ms`, and reports both pooled `inter_chunk_latency_ms` and per-reply `max_gap_per_request_ms`. When testing over LAN, attach `--server-manifest` captured on the inference host and replay unique prompts with `--prompts-file`.
    ```bash
    smoothllm-bench serve \
      --url http://127.0.0.1:8000/v1/chat/completions \
-     --model qwen4-iq6r \
+     --model qwen4-unbound-iq6r \
+     --prompts-file ./prompts.txt \
+     --server-manifest ./server-manifest.json \
      --concurrency 8 \
      --requests 24 \
-     --max-tokens 128 \
+     --max-tokens 256 \
      --output ./results/serve-c8.json
    ```
-5. **Monitor sustained thermals and GPU power:**
+   For open-loop capacity testing, add `--arrival-rate <req/s> --ttft-deadline-ms 250 --total-deadline-ms 4000`.
+5. **Monitor sustained per-GPU thermals and power:** `monitor` tracks each GPU separately by PCI address and samples for the full lifetime of a wrapped command when `--samples` is omitted:
    ```bash
-   smoothllm-bench monitor --interval 1.0 --samples 300 --max-temp-c 95 \
+   smoothllm-bench monitor --interval 1.0 --max-temp-c 95 \
      -o ./results/thermal.json -- \
      /usr/local/bin/llama-bench -m /path/to/model.gguf -p 512 -n 128 -r 20
    ```
 
-## 5. Manage TuneD profiles and the local admin UI
+## 5. Manage TuneD profiles, AMD GPU DPM policy, and the local admin UI
 
 ```bash
 smoothllm-diag profile list
 sudo smoothllm-diag profile select smoothllm-performance --dry-run
 ```
+
+For AMD multi-GPU hosts, keep the default `compute_auto` policy for Radiance (`tp=2`) and `llama.cpp` HIP. For `llama.cpp` Vulkan (RADV) layer-split workloads, opt into `layer_split_high` (+59% decode on dual RX 7900 XTX) and restore afterward:
+
+```bash
+smoothllm-power dpm-policy status
+sudo smoothllm-power dpm-policy layer_split_high
+sudo smoothllm-power dpm-policy restore
+```
+
+For models that fit on a single 24 GiB GPU, prefer running **one replica per card** for multi-user serving (lowest tail latency and highest on-time req/s); reserve `tp=2` for models >24 GiB or single-user latency priority.
 
 Start the loopback admin API (`127.0.0.1:8420`, read-only by default):
 
