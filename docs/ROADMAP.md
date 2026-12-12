@@ -21,8 +21,8 @@ Hardware ordering follows what we can physically qualify. A vendor moves earlier
 
 ## Next work
 
-1. **Publish updated `.deb` packages (`0.2.15`) to `smoothapt`:** Cut the next package release containing PRs #40–#45 (schema-v2 harness, fixed wake proxy, lightweight `smoothllm-sleepd`, unified AMD DPM policy CLI/API/SmoothGUI).
-2. **End-to-end ISO install verification:** Build the hybrid BIOS/UEFI `.iso` via `iso/build-iso.sh` and run an unattended VM install test on `.253` to verify `configure.sh`, `firstboot.sh`, and LKG snapshot creation from scratch.
+1. **Publish the `smoothllm` suite on `smoothapt`:** `v0.2.66-3371e28` `.deb` packages and `smoothllm-0.2.66-amd64.iso` are published on GitHub Releases and installed on `.252`, but `https://updates.rakuensoftware.com/public smoothllm Release` currently returns no `Release` file — trigger/verify `smoothapt` ingestion for the `smoothllm` suite so `apt upgrade` picks up releases automatically.
+2. **First-boot SSH verification of the installed ISO VM:** Unattended KVM install of `smoothllm-0.2.66-amd64.iso` (`smoothiso.disks=/dev/sda`) completed cleanly from scratch in **143.8 s** on `.253`; follow up by booting the installed disk with an `SSH-2.0-` banner wait to verify `firstboot.sh`, LKG snapshot creation, and `smoothllm-admin` inside the guest.
 3. **Multi-OS controlled baseline (`compare-os`):** Run matched bare-metal comparisons against Ubuntu 24.04 LTS and CachyOS on `.252` using the [BENCHMARKS.md](BENCHMARKS.md) protocol.
 4. **Linux `7.4` final promotion:** Once Linux `7.4` final ships, replace the experimental `cachyos-7.4-rc6` lane in `smoothkernel` with `cachyos-7.4.0`, run full cross-flavor checks (SmoothNAS, SmoothRouter, SmoothHTPC, SmoothDesktop), and promote `0.1-gfx1100.json`.
 5. **Bare-metal NVIDIA and Intel qualification:** Move `0.3-rtx5080-cuda.json` and `0.4-intel-sycl-vulkan.json` from `experimental` to `qualified` once bare-metal SmoothKernel boot, signed Secure Boot DKMS, and Intel SYCL/Level Zero pass.
