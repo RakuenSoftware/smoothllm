@@ -1,49 +1,44 @@
 # Inference performance experiment plan
 
-First prevent silent stream truncation. Use direct connections for serving baselines until the proxy passes the checks below. Measure monitoring overhead and validate token accounting before comparing GPU power policies or PCIe links on the dual RX 7900 XTX host. Follow up with endurance and upgrade tests before recommending new defaults.
+The server sent two bytes, 600 ms apart. The client got both over a direct connection. Through the [wake proxy](../src/smoothllm/wake.py) it got the first byte and an end-of-file at **350 ms**. The [serving benchmark](../src/smoothllm/serving_bench.py) can count a stream that ends after one text chunk as a success. By that measure, losing the rest of the answer can improve the result.
 
-This is a proposed work sequence for the [roadmap](ROADMAP.md). Historical measurements come from the [December 2026 results, sections 6–8](BENCHMARK-RESULTS-0.1.md) and [model I/O study](ACCELERATOR-IO-RESEARCH.md). No new hardware results are claimed.
-
-## Before benchmarking
-
-### Fix the wake proxy timeout first
-
-**Reproduced locally on 2026-12-12.** A synthetic TCP server on loopback accepted a request and delayed its reply. A second test sent one byte immediately and delayed the next byte. Both used the default [wake proxy](../src/smoothllm/wake.py) with an already listening target. No GPU or suspend cycle was involved.
-
-| Server behavior | Direct client | Proxied client |
-|---|---|---|
-| Reply after 100 ms | Reply at 100 ms | Reply at 101 ms |
-| Reply after 600 ms | Reply at 601 ms | EOF at 352 ms without a reply |
-| Send A, wait 600 ms, send B | Received both bytes | Received A, then EOF after 350 ms |
-
-The connected upstream socket retains the connection timeout. On the immediate connection path the default is 350 ms. The post-wake polling path can leave a different timeout on the socket. When a read times out, `_pipe_socket` catches the socket error and shuts down the forwarding direction. A partial response can therefore look successful to a client that accepts any text before EOF.
-
-- [ ] Keep short connection attempts and the overall wake deadline. Set the established socket's streaming policy explicitly on every successful connection path. Handle disconnects and cleanup independently of the connection deadline.
-- [ ] Extend [wake tests](../tests/test_wake.py) with delayed first data and a pause between chunks on both immediate and simulated post-wake connections. Require exact payloads, the terminal event and clean worker exit. Retain the unreachable-target and concurrent wake checks.
-- [ ] Replay long prompts directly and through the proxy. Reject incomplete streams even when the first chunk arrived quickly. Report completion rate alongside latency.
-
-### Measure the cost of monitoring
-
-The [sleep daemon](../src/smoothllm/power_cli.py) collects a full [system report](../src/smoothllm/system.py) each poll (default 30 seconds), including runtime probes such as `vulkaninfo --summary` and `tuned-adm active`. A [SmoothGUI refresh](../ui-smoothgui/src/App.tsx) concurrently requests diagnostics, power status and a rollback plan. Each [API handler](../src/smoothllm/admin_api.py) collects another report. The duplicate work is confirmed. Its effect on inference is unmeasured.
-
-1. Timestamp probe starts and finishes. Replay the same sustained load with the dashboard closed, then with scripted refreshes. Compare host CPU time, GPU clock transitions and p99 chunk gaps. Measure idle wall power separately.
-2. Test a lightweight sleep check that reads only live eligibility inputs. Separately test sharing one in-flight inventory scan across concurrent dashboard requests. Refresh static inventory after hardware or package changes.
-3. Keep activity and sleep decisions live. Test active inference, missing sensors and resume. Reject any change that allows sleep during work or hides a failed probe.
+**Run the baseline directly against the server.** Count complete answers before comparing speeds. Then repeat through the proxy to find out what reaches the user.
 
 ## 1. Make serving results reproducible
 
-Radiance produced 2.34–2.50 tokens per streamed chunk with speculative decoding. The [serving client](../src/smoothllm/serving_bench.py) counts content and reasoning chunks, skips usage-only events and labels gaps between chunks as inter-token latency. The published completion-token measurements need a reproducible path through the bundled CLI.
+### Where the reply ends
 
-- [ ] Request streaming usage where supported. Parse final usage independently of content. Record completion counts per request and report the fraction with valid usage. When coverage is incomplete, mark aggregate token throughput unavailable. Keep chunk rate and report failures separately.
-- [ ] Divide total successful completion tokens by the measured wall time for the entire concurrent run, excluding warmup. Keep first-content latency, inter-chunk gaps and total request time separate. Version the report and update comparisons so old chunk intervals cannot be mistaken for token intervals.
-- [ ] Record the prompt-set hash, seed, warmup, cache conditions, engine build, model hash and actual input and output lengths. Reject mismatched workloads for promotion.
-- [ ] Test two streams with four reported tokens delivered in two versus four chunks over equal elapsed time. Require identical token rates and distinct chunk rates. Cover missing usage, reasoning-only output, interrupted streams and failed requests.
+These loopback tests on 12 December 2026 used the default proxy and a synthetic TCP server that was already listening. Neither the GPU nor suspend took part.
 
-**First deliverable** — Publish raw reports for a fixed set of unique prompts, 512 requested output tokens and concurrency 1, 4 and 8. Reconcile counts with server totals. Keep the [short vLLM suite](../bench/suites/0.2-vllm-serving.json) for smoke testing.
+| Server behavior | Direct | Through the proxy |
+|---|---|---|
+| Reply after 100 ms | Reply at 100 ms | Reply at 101 ms |
+| Reply after 600 ms | Reply at 601 ms | EOF at 352 ms |
+| Send A, wait 600 ms, send B | A and B | A, then EOF at 350 ms |
 
-### Establish a baseline with today's CLI
+A short connection timeout gets a sleeping machine its wake packet sooner. The connected socket keeps that timeout. When the server pauses, `_pipe_socket` catches the read error and closes the forwarding direction.
 
-Use the [operator smoke test](OPERATOR-GUIDE.md) to check transport and output before changing the client. The following example assumes a running local endpoint. Run once per condition with a distinct output directory.
+Keep the wake deadline. Set the streaming timeout separately on every successful connection path, including the socket returned by polling after wake. Extend the [proxy tests](../tests/test_wake.py) to check delayed first data, gaps between chunks, exact payloads and worker cleanup. Test a stalled target and a disconnected client as well. A worker that waits forever costs a thread and a socket.
+
+### Eight clients waking one machine
+
+The proxy sends one wake packet for a burst of requests. A client that sees another client has sent it retries the connection while holding `_wake_lock`. The next client has to wait for that retry to finish.
+
+In a local test of `ensure_target_connected()`, the last caller reached the end of the connection checks after **0.351 s** with one caller, **1.402 s** with four and **2.804 s** with eight. To repeat it, synchronize the first attempts with a thread barrier. Have each connection attempt wait its 350 ms timeout and raise `OSError`. Use a no-op wake callback and have `_wait_and_connect_tcp` return immediately. The callback ran once per burst.
+
+This measures serialized retries. A machine that takes a minute to resume can hide the entire delay. Move the network retry outside the lock, keep the wake decision under it and repeat with a target that becomes ready during the burst. Compare time to the last client's first text, connection attempts and wake packets. Keep the change only if it helps clients without flooding the target with polls.
+
+### What the client counts
+
+[The Radiance runs](BENCHMARK-RESULTS-0.1.md) averaged 2.34 to 2.50 tokens per streamed chunk. The client labels the gap between chunks `inter_token_latency_ms`. It also counts reasoning as first text and skips the final usage event when it contains no choices.
+
+- **Verify completion.** Require the endpoint's completion signal. Report interrupted streams, failures and deliberate cancellations separately. A test that cuts a stream after one text event must fail.
+- **Count tokens once.** Request usage where supported. Sum successful requests' final `completion_tokens` and divide by elapsed time for the whole concurrent run, excluding warmup. Publish usage coverage. Leave the token rate blank if any successful request lacks a count.
+- **Keep both clocks.** Record first reasoning text and first visible answer separately. Version the report and label gaps as inter-chunk intervals. Replay four tokens in two chunks and in four over equal times. The token rates must agree and the chunk rates must differ.
+
+### A smoke test you can run today
+
+Use a fresh output directory for each condition. This example assumes a running local endpoint.
 
 ```bash
 out=results/auto-run-01
@@ -55,107 +50,104 @@ for c in 1 4 8; do
 done
 ```
 
-The client reuses one prompt for warmup and measurement. Label this run **repeated prompt**. Check failures and consult server logs for output lengths before interpreting requests per second. A server closing the stream after one text event can currently count as success. Add a truncated-stream fixture and require the endpoint's documented completion signal for a verified result.
+The client repeats the warmup prompt. Check failures and server logs for actual output lengths. Keep the [short vLLM suite](../bench/suites/0.2-vllm-serving.json) for the same purpose. Neither run establishes a stable 99th percentile.
 
-### Measure capacity under realistic arrivals
+For the first token comparison, replay unique prompts with the same concurrency and output limits. Reconcile client totals with server counts. Save the prompt-set hash, seed, cache state, engine build, model hash and actual lengths.
 
-The following tests require a workload driver beyond the current CLI.
+### How much work finishes on time
 
-| Question | Paired workloads | Decision metric |
-|---|---|---|
-| Is prompt reuse hiding prefill cost? | Replay distinct prompts, then prompts sharing a long prefix. Match input lengths and output limits. Use separate warmup prompts and record cache hits when exposed. | First-text p50/p95 by prompt class |
-| When does queueing dominate? | Replay the same scheduled arrivals at increasing requests/s, independent of completions. Repeat with a short burst at the same mean rate. | Successful requests meeting both latency budgets per second |
-| Does prefill interrupt decode? | Start short interactive streams, then inject an 8K or 32K prompt at a fixed offset. Compare with an uninterrupted control. | Longest chunk gap per existing stream and recovery time |
-| Is the client the bottleneck? | Replay against a warm server from loopback and a dedicated LAN host. Compare direct and wake-proxy paths from the same client separately. | Client dispatch lag, server completion rate and client-visible latency |
+Set first-text and completion deadlines before testing. Count successful answers meeting both deadlines per second. The current CLI starts another request when a worker frees up. As the server slows down, so does the client. To find the load the server can sustain, schedule arrivals independently of completions and time each request from its scheduled arrival. Record dispatch lag and timeouts. Repeat with more client capacity if the sender falls behind.
 
-Choose first-text and total-latency budgets before testing. Count from scheduled arrival, retain timeouts and report offered, dispatched, failed and on-time requests. If dispatch itself falls behind, repeat with more client capacity. Report sample counts alongside tails. A 64-request smoke run cannot establish a stable p99.
+| Change one thing | Watch for |
+|---|---|
+| Replace unique prompts with equal-length prompts sharing a long prefix. Keep warmup separate. | First-text latency by prompt class and cache hits where available |
+| Send bursts at the same mean arrival rate. | On-time answers per second and time to clear the queue |
+| Inject an 8K or 32K prompt while short replies stream. | The longest gap in each existing reply |
+| Cancel a long reply after a fixed number of chunks. Send a short request immediately. | Time until the server frees the slot, tokens generated after cancellation and the next request's wait |
+| Move the client from loopback to a dedicated LAN host. Then compare direct and proxied requests from that host. | Dispatch lag and the gap between server completions and client receipts |
+
+Cancellation is worth testing first on a coding assistant. If the editor discards a suggestion while the server keeps generating it, a higher token rate can leave the next suggestion waiting just as long. Compare direct and proxied cancellation before deciding where to fix it.
 
 ## 2. Test an opt-in layer-split GPU profile
 
-| Workload | Recorded comparison | Decision to test |
-|---|---|---|
-| llama.cpp HIP layer split on 7.2.15 | 67.22 → 74.33 tokens/s with high DPM | Can the 10.57% gain survive cold starts and resume? |
-| llama.cpp Vulkan layer split on 7.4-rc6 | 56.68 → 90.78 tokens/s with high DPM | Does the 60.2% gain reproduce on the qualified kernel? |
-| Radiance tensor parallel, two GPUs, concurrency 8 | 323.4 → 296.2 chunks/s with high DPM | Retain COMPUTE with automatic clocks and verify using completion tokens. |
+On the dual RX 7900 XTX host, forcing high clocks helped when the cards took turns. Radiance kept both cards busy and lost core clock boost under the same policy. The [power measurements in section 6](BENCHMARK-RESULTS-0.1.md) give different answers for the two workloads.
 
-- [ ] On one fixed kernel at a time, alternate automatic and high DPM in A/B/B/A order. Capture both cards' memory and core clocks, board power, temperatures, prompt processing and decode. Repeat after idle, sustained load and S3 resume.
-- [ ] Give the [TuneD hook](../packaging/tuned/profiles/smoothllm-performance/script.sh) and [resume path](../src/smoothllm/power.py) one policy implementation. Today resume requests COMPUTE before TuneD reloads, and the stop hook writes auto without restoring the previous profile.
-- [ ] Save each selected GPU's previous state, verify writes, recover after partial failure and test restoration on stop. Leave unrelated devices and administrator overrides alone.
+| Workload | Automatic clocks | High DPM | Next comparison |
+|---|---:|---:|---|
+| llama.cpp HIP, layer split, 7.2.15 | 67.22 tokens/s | 74.33 tokens/s | After idle and S3 resume |
+| llama.cpp Vulkan, layer split, 7.4-rc6 | 56.68 tokens/s | 90.78 tokens/s | Repeat on the qualified kernel |
+| Radiance, two GPUs, eight clients | 323.4 chunks/s | 296.2 chunks/s | Verify with completion tokens |
 
-Ship a selectable layer-split profile only on combinations that pass the gates below. Keep selection explicit until mixed workloads and transitions have been tested.
+Keep COMPUTE with automatic clocks for Radiance. Qualify high DPM separately for each layer-split configuration. The [resume code](../src/smoothllm/power.py) requests COMPUTE before TuneD reloads. The [TuneD stop hook](../packaging/tuned/profiles/smoothllm-performance/script.sh) writes `auto` without restoring the previous profile. Give both paths one policy. Save each card's state, read it back after writes and test rollback after a partial failure.
+
+### Which card is waiting?
+
+The [sensor probe](../src/smoothllm/system.py) records the hardware monitor ID. The [summary](../src/smoothllm/monitor.py) groups readings by driver and label. Pass `summarize_samples` one sample with two devices named `amdgpu` reporting `PPT` at 100 and 300 W. It returns one mean of **200 W**. Neither card drew 200 W.
+
+Keep each card's PCI address with its readings. Sample clocks, board power and temperature throughout the run. The [CLI](../src/smoothllm/bench_cli.py) defaults to ten samples and can stop sampling while the command continues. Check the last sample against the end of the workload. Missing temperatures leave thermal stability unknown.
+
+If one card repeatedly finishes last, reverse the physical cards' roles where the engine supports it. Keep the layer split and workload fixed. A delay that follows the role points to work distribution. A delay that stays with the card warrants checking clocks, cooling and its PCIe path. Record this as a placement experiment.
+
+For energy per token, sum simultaneous board readings and integrate over the timed run. Divide by verified completion tokens. Repeat at the wall where possible. Sweep supported power limits within factory specifications and restore them after each trial. Discard settings that miss the latency budget.
 
 ## 3. Quantify the PCIe penalty
 
-GPU 0 negotiated Gen4 x8 despite x16 capability. Pinned host transfers reached 12.54 GB/s versus 23.95 GB/s on GPU 1. Peer copies reached about 14.1 GB/s in either direction. The earlier IOMMU change improved serving throughput by 6.8–9.4%, but that experiment cannot predict the benefit of x16.
+GPU 0 negotiated Gen4 x8. GPU 1 negotiated x16. The [link audit](BENCHMARK-RESULTS-0.1.md) measured pinned host transfers of 12.54 and 23.95 GB/s respectively. Peer copies reached about 14.1 GB/s in either direction. The earlier 6.8% to 9.4% serving gain came from changing IOMMU policy. The cost of the missing lanes remains open.
 
-1. Save [endpoint and bridge topology](../src/smoothllm/topology.py) under load after cold boot and resume. Check slot wiring, bifurcation, shared lanes and corrected errors before arranging any hardware changes.
-2. Measure both peer directions separately and simultaneously from 4 KiB to 512 MiB. Record p50/p95/p99 transfer latency and bandwidth. Include pinned host transfers as a control.
-3. If x16 is available, repeat with identical software, clock policy and workload. Compare small-transfer latency, first-token latency and completion throughput at concurrency 1, 4 and 8. Keep ACS and IOMMU enabled.
+1. **Record the path.** Save [endpoint and bridge widths](../src/smoothllm/topology.py) under load after cold boot and resume. Check slot wiring, bifurcation, shared lanes and corrected errors. Keep ACS and the IOMMU enabled.
+2. **Measure the transfers the engine uses.** Trace message sizes. Test 4 KiB to 512 MiB in each direction and simultaneously. Record p50, p95 and p99 latency alongside bandwidth. Include pinned host transfers as a control.
+3. **Repeat at x16 if available.** Match software and power policy. Measure first text and completion rate at concurrency 1, 4 and 8. Track card identity across slot changes. If the upstream bridge changes too, report the whole topology change.
 
-If slot changes also alter the upstream bridge or GPU ordering, identify cards by PCI address and stable device ID and report the full topology change. Do not attribute the result to lane width alone. If only bulk copies improve, time actual model loading before claiming a startup gain. Investigate synchronization before recommending a slot change for decode.
+If only large copies improve, time a model load before recommending a motherboard change.
 
 ## 4. Choose the next experiment from the trace
 
-Capture a short decode timeline with [ROCprofiler-SDK](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/develop/how-to/using-rocprofv3.html) where supported. Correlate kernel dispatches and copies with CPU scheduling and engine timestamps. Check coverage for direct AQL submission. Confirm gains with tracing disabled.
+Capture a short decode with [ROCprofiler-SDK](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/develop/how-to/using-rocprofv3.html) where supported. Align dispatches and copies with CPU scheduling and engine timestamps. Check that the trace covers direct AQL submissions before calling a blank interval idle. Repeat without tracing to measure the gain.
 
-| Observed symptom | Controlled experiment | Primary outcome |
+| Observation | Next test | Decision |
 |---|---|---|
-| GPU idle gaps align with host wakeups | Test service CPU weight, then topology-aware placement separately under background load | p99 first-content latency and migrations |
-| A small set of kernels dominates | Repeat upstream Radiance tuning, which previously improved chunk rate by about 6% at concurrency 1 and 4. Test library tuning only for verified calls. | Completion tokens/s and output correctness |
-| Hybrid decode saturates memory bandwidth | Sweep physical cores, then SMT. On the i7-14700K compare P-cores with mixed cores. | Fewest threads within baseline noise of peak decode |
-| File refaults coincide with stalls | Compare bounded service memory protection with defaults under repeatable I/O pressure. Track system memory headroom. | Tail latency, refaults and memory pressure |
-| Wake-to-first-token is slow | Compare no hint, the [existing prefetch hint](../src/smoothllm/power.py) and bounded reads of missing regions. Verify residency because [WILLNEED](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html) may read only part of a file. | Client wake request to first content, cold and warm |
-| Startup repeats compilation | Isolate per-service caches by hardware, runtime and engine build. Test invalidation and fallback after upgrades. | Cold and warm service readiness |
+| GPU gaps coincide with host wakeups | Test service CPU weight, then CPU placement under the same background load. | Fewer migrations accompany lower p99 first-text latency. |
+| A few kernels dominate | Repeat Radiance tuning. [Section 7](BENCHMARK-RESULTS-0.1.md) reports about 6% more chunks/s at one and four clients. Tune libraries only where the trace shows calls. | Verified tokens/s rise with correct output. |
+| Speculation accepts fewer tokens on some tasks | Compare six speculative tokens with speculation off and other supported depths for code, reasoning and structured output at one and eight clients. | More answers meet deadlines without losing quality. |
+| Hybrid decode stalls during transfers | Time CPU work and transfers alone, then together. Compare pinned and pageable memory separately. | Less waiting shortens the same model's decode. |
+| CPU decode stops scaling | Sweep physical cores, then SMT. Compare P-cores with mixed cores on the i7-14700K. | Fewer threads sustain peak throughput within noise. |
+| File refaults coincide with stalls | Test bounded service memory protection under repeatable I/O pressure. | Tail latency falls with enough RAM left for the OS. |
+| Shared memory fills as contexts grow | On [physical UMA hardware](UMA-RELEASE-RESEARCH.md), increase occupied context at fixed concurrency. Count shared RAM once. | Stop before OS headroom runs out and record the last stable size. |
 
-### Separate wake time from model loading
+### What runs while the server is busy
 
-The [I/O study](ACCELERATOR-IO-RESEARCH.md) measured 2.53 GiB/s on a cold GGUF shard and a 64.4 s Radiance startup with CPU-side unpacking. These are different workloads. Time the same model through each stage before changing storage policy.
+The [sleep daemon](../src/smoothllm/power_cli.py) requests a [full system report](../src/smoothllm/system.py) every 30 seconds by default. That report runs `vulkaninfo` and `tuned-adm`. The [sleep decision](../src/smoothllm/power.py) uses neither result. One [dashboard refresh](../ui-smoothgui/src/App.tsx) also asks for diagnostics, power status and a rollback plan. Each [handler](../src/smoothllm/admin_api.py) collects a report.
 
-1. Compare a warm request, an awake service restart with cached files, a cold service start and S3 resume. Keep the model, client and network path fixed.
-2. Measure request to first text on the client. On the host, correlate [resume timings](../src/smoothllm/power.py) with file residency, physical reads, CPU unpacking, host-to-device copies, readiness and the first completed generation. Record overlapping stages on a timeline to avoid double counting.
-3. If files are resident and startup is still slow, skip prefetch trials. Test CPU contention during unpacking or runtime cache reuse. If the delay precedes service startup, inspect wake and device readiness before changing the settle interval.
+Time those probes against chunk gaps, CPU use and GPU clocks. Compare a closed dashboard with scripted refreshes. If the probes interfere, share one inventory scan across concurrent requests. Test a separate sleep check that reads only current activity and eligibility inputs. Verify missing sensors, active inference and resume before trusting it. Measure idle power separately.
 
-### Additional candidates by hardware
+If a maintenance timer explains the stalls, lower one job's I/O weight or defer it within a fixed window. Check that the job still finishes on time. Keep security updates on schedule.
 
-| Candidate | Experiment | Stop condition |
-|---|---|---|
-| Power efficiency on dual GPUs | Sweep supported power limits within factory specifications at fixed load. Integrate both boards' power over the same timed interval and divide by successful completion tokens. Repeat at the wall when metering is available. | Discard points that miss the latency budget or sacrifice reliability. Restore the original limit after each trial. |
-| Shared-memory accelerators | On [qualified physical UMA hardware when available](UMA-RELEASE-RESEARCH.md), sweep context occupancy at fixed concurrency. Track memory pressure, refaults, allocation failures and GPU activity against a single shared RAM budget. | Stop before exhausting OS headroom. Report the last stable workload size separately from throughput. |
-| Runtime upgrade regressions | On a disposable installation, replay the last qualified workload before and after a runtime update with cold and warm compilation caches. Check the actual mapped libraries and compare generated output. | Roll back on ABI or correctness failures. If only cold startup regresses, investigate cache rebuilding before retuning decode. |
+### Where startup spends its time
 
-### Test long-running service stability
+The [I/O study](ACCELERATOR-IO-RESEARCH.md) measured 2.53 GiB/s reading a GGUF shard and 64.4 seconds starting Radiance. They used different workloads. The [file benchmark](../src/smoothllm/load_bench.py) has a second trap. In `both` mode it reads the file before touching one byte per mapped page. The read can warm the cache for the mapping. The two rates describe different amounts of work.
 
-Run an 8–24 hour replay with alternating short and long contexts, concurrency changes and scripted cancellations. Repeat an identical fixed probe at startup, hourly, after draining requests and after a service restart. Compare like-for-like probes at similar temperatures.
+Compare a warm request, 30 minutes idle, a cached service restart, a cold start and S3 resume with the same model. Measure request to first text at the client. Align [resume timings](../src/smoothllm/power.py) with physical reads, unpacking, host copies and service readiness. Count overlapping time once.
 
-Track per-device VRAM, host-backed GPU memory, host RSS, allocation failures, completion rate, first-text latency and throughput. Separate intentional cancellations from failures. If memory grows and performance falls, check whether draining or restarting restores the baseline. Require allocator or eviction evidence before attributing drift to fragmentation. Stop on thermal limits, device resets or loss of OS memory headroom.
-
-### Follow-up tests when the evidence warrants them
-
-| Trigger | Next comparison | What would justify a change? |
-|---|---|---|
-| CPU and GPU wait during hybrid decode | Time CPU work and transfers alone, then together. Compare pinned and pageable buffers at fixed placement in a separate microbenchmark. | A trace shows less waiting and the same hybrid model finishes faster. |
-| Latency spikes coincide with maintenance | Correlate timer logs with stalls. Test lower I/O weight or bounded idle scheduling for one nonurgent job at a time. | Tail latency improves and jobs still meet deadlines. Keep security updates on schedule. |
-| First request slows after idle | Compare boot, 30 minutes idle, service restart and S3. Where supported, test driver persistence separately from model residency. | First-text latency improves within the idle power budget and sleep still works. |
-| Speculative decoding varies by task | In an opt-in engine trial compare the recorded depth of six with disabled and other supported depths across code, reasoning and structured output at concurrency 1 and 8. | Acceptance rate explains a gain in verified completion tokens/s without quality or tail regressions. Keep engine choices user-owned. |
-| A generic runtime misses a fast path | Compare portable and architecture-specific builds from the same revision. Verify the loaded libraries and executed kernels. | A repeatable gain survives correctness and ABI checks. Retain a portable fallback and report build gains separately from OS gains. |
-
-### Carry evidence across upgrades
-
-Save the last qualified workload, hardware topology, runtime manifest, raw runs and power policy with the [rollback record](../src/smoothllm/rollback.py). After a kernel, firmware, driver or runtime update, replay the same probes. Flag mismatched workloads separately from regressions. Confirm regressions on a repeat run before recommending rollback.
-
-Use this history to guide hardware purchases. For example, recommend a lane upgrade only if a matched topology test improved the target workload. Where comparable hardware and pricing are available, report additional on-time completions per second per euro alongside energy per completion. Leave the recommendation open when evidence is missing.
+- **If pages are missing**, compare no hint, the current [prefetch hint](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html) and bounded reads of missing regions. Check residency after each.
+- **If pages are resident**, look for CPU contention during unpacking or repeated compilation. Isolate caches by service, hardware, runtime and engine build. Test invalidation and fallback.
+- **If idle alone adds delay**, test supported driver persistence with the model's residency held fixed. Check idle power and sleep afterwards.
 
 ## 5. Decide what ships
 
-Apply the [benchmark protocol](BENCHMARKS.md) and [scope guardrails](SCOPE.md) to each candidate. Keep application tuning, hardware changes and OS policy in separate comparisons.
+Choose the primary metric and latency budget before testing. Keep application tuning, hardware changes and OS policy in separate comparisons. Use the [benchmark protocol](BENCHMARKS.md) and [scope rules](SCOPE.md).
 
-**Proposed serving comparison.** Pick one primary metric per workload before collecting data. Run three A/B/B/A blocks as a starting point, with identical warmup and starting thermal conditions. Use one observation per complete run per metric. Preserve the block order to expose drift. Repeat on a fresh boot before promotion.
+**Repeat the comparison.** Start with three A/B/B/A blocks under matched thermal conditions and warmup. Keep run order and one observation per run per metric. Repeat after a fresh boot. [Compare-serve](../src/smoothllm/serving_bench.py) reports percentage changes only. Apply the [project's variance rule](../src/smoothllm/bench.py) to repeated runs. The gain must exceed `2 × sqrt(sd_A² + sd_B²)` using each condition's sample standard deviation. Subtract A from B for throughput and B from A for latency. Missing repeats or differences below measurement resolution leave the result open.
 
-The current [compare-serve implementation](../src/smoothllm/serving_bench.py) reports percentage changes only. For repeated serving runs, apply the [existing throughput convention](../src/smoothllm/bench.py) to the run summaries. Compute the threshold as `2 × sqrt(sd_A² + sd_B²)` using the sample standard deviations across runs. For throughput require `mean_B − mean_A` to exceed it. Reverse the sign for latency. Treat missing repetitions or differences below measurement resolution as inconclusive. This project decision rule does not estimate a confidence interval.
+**Check endurance.** Mix prefill and decode for 30 to 60 minutes with short prompts and populated 8K, 32K and, where supported, 128K contexts. Then replay changing concurrency and cancellations for 8 to 24 hours. Repeat a fixed probe hourly, after draining and after restart. Track per-card residency, host memory, allocation failures and latency. A restart that recovers throughput warrants investigation. Diagnosing fragmentation takes allocator or eviction evidence.
 
-- Hold everything except the tested variable fixed. Publish raw paired runs, dispersion, failures and resolved runtime state. Require improvement beyond the project's 2σ threshold on bare metal.
-- Test short prompts, populated 8K and 32K contexts, then 128K where supported. Record actual context occupancy. Run mixed prefill and decode for 30–60 minutes and report latency tails, throughput, peak memory and energy per completion token. Label GPU-only power separately from wall power.
-- Require three-repeat greedy determinism, clean ABI resolution, thermal stability, successful resume and verified rollback. Reject reliability or security regressions. Keep tuning local to the workload and preserve engine configuration.
-- Record a decision for each candidate with its supported hardware, primary metric, trade-offs and rollback steps. Keep the current setting when the effect is within noise.
+**Check upgrades.** Replay the last qualified workload on a disposable install with cold and warm caches. Verify mapped libraries. Compare portable and architecture-specific builds at the same revision separately. Publish failures and raw runs alongside the manifest and [rollback record](../src/smoothllm/rollback.py). Require three deterministic greedy runs, clean ABI resolution, thermal stability, resume and tested recovery. Stop on device resets, thermal limits or loss of OS headroom. Reject security and reliability regressions.
 
-**Stretch goals** — Reproduce the historical baselines before targeting 210 tokens/s for Radiance at concurrency 1 (previously 194.1), 750 aggregate at concurrency 8 (686.7), and 100 tokens/s for Vulkan decode (91.29). These results used experimental builds. Each target requires its own matched comparison and carries no release commitment.
+The [experimental results](BENCHMARK-RESULTS-0.1.md) give three starting points for the [roadmap](ROADMAP.md). Reproduce each on its original workload before pursuing the proposed targets.
+
+| Workload | Recorded tokens/s | Target tokens/s |
+|---|---:|---:|
+| Radiance, one client | 194.1 | 210 |
+| Radiance, eight clients combined | 686.7 | 750 |
+| llama.cpp Vulkan decode | 91.29 | 100 |
+
+For a hardware purchase, compare the extra answers that meet the deadline per second per euro at the same offered load. If both machines already finish every request on time, compare energy per answer or raise the load until one misses its deadline.
