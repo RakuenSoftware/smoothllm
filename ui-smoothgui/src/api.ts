@@ -149,6 +149,10 @@ export class SmoothLLMApiClient {
     return this.request("/api/v1/power/sleep-daemon", "POST", { enabled, dry_run: dryRun });
   }
 
+  setAmdDpmPolicy(policy: "compute_auto" | "layer_split_high" | "restore"): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power/dpm", "POST", { policy });
+  }
+
   network(): Promise<NetworkStatusResponse> {
     return this.request("/api/v1/network");
   }
