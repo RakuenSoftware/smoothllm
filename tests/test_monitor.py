@@ -82,7 +82,7 @@ class TestMonitor(unittest.TestCase):
             interval_s=0.01,
             max_samples=1,
             max_temp_c=110.0,
-            command=[sys.executable, "-c", "import time; time.sleep(0.08)"],
+            command=[sys.executable, "-c", "import time; time.sleep(0.35)"],
         )
         self.assertEqual(res["command_returncode"], 0)
         self.assertTrue(res["sampling_truncated"])
