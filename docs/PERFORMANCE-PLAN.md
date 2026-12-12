@@ -320,8 +320,19 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
      - `mul_mat_vec_f<float>`: **3.3%** (`23.39 ms`), `topk_moe_cuda`: **2.8%** (`19.93 ms`)
    - Memory copies: **30,540 MB H2D** in **1,657.18 ms** (18.43 GB/s aggregate during model load) and only **64.56 MB D2H** in **3.46 ms** (65x) during decode — confirming 1-stream layer-split decode is **not** PCIe-copy bound, and pointing to tiny-kernel dispatch overhead (~800 launches/token) + `mul_mat_vec_q` memory bandwidth as the dominant HIP bottlenecks.
 
+8. **Section 3 — Single-card vs TP=2 vs 2x replicas placement (`vLLM 0.35.0`, `Qwen/Qwen2.5-1.5B-Instruct`, `--gpu-memory-utilization 0.80`, `max_tokens=256`, budget `TTFT <= 200 ms`, `total <= 2500 ms`):**
+   - **Hardware note:** GPU 0's upstream root port (`00:01.1`) `16GT/s x8` downgrade has been investigated and is a fixed hardware/board constraint on `.252`. Comparing isolated single-card `c=1` on GPU 0 (`x8`) vs GPU 1 (`x16`) showed **228.1 vs 227.4 tok/s** (TTFT p50 **13.6 vs 13.6 ms**) — **zero penalty** for VRAM-resident single-card serving.
+
+| Placement | `c=1` tok/s (`total` p99) | `20 req/s` on-time (`TTFT` p99 / `max_gap` p99) | `45 req/s` tok/s | `45 req/s` on-time req/s | `45 req/s` `TTFT` p99 / `total` p99 |
+|---|---:|---|---:|---:|---|
+| **Arm A: 1-GPU (`tp=1`, GPU 0)** | 228.1 (1,126.6 ms) | 48/48 (28.8 / 11.5 ms) | 4,179.2 | 21.53 | 36.4 / 1,986.5 ms |
+| **Arm B: 2-GPU (`tp=2`)** | **304.3** (**838.1 ms**) | 30/48* (733.7 / 390.4 ms) | **4,608.0** | 23.19 | 36.1 / 1,782.8 ms |
+| **Arm C: 2x replicas (1/card)** | 228.1 / 227.4 (1,124–1,128 ms) | **48/48** (**27.5** / 12.6 ms) | 4,583.9 | **23.41** | **32.3** / **1,702.7 ms** |
+
+   - *Arm B's `20 req/s` run hit a one-time cold-batching/compile spike (`max_gap` p99 390.4 ms) that cleared before `45 req/s`. Per-replica `TTFT` p99 in Arm C stayed balanced (`8101`: 30.0 ms, `8102`: 33.4 ms at `45 req/s`).
+   - **Decision:** For models that fit on one 24 GiB card, **2x single-card replicas** deliver the best multi-user tail latency, highest on-time answers/s (**23.41 req/s**), and zero cross-GPU synchronization stalls; **TP=2** is justified only when single-user latency (**304.3 vs 228.1 tok/s**, +33.4%) or model VRAM size (>24 GiB, e.g. `qwen4-unbound-iq6r`) requires both cards.
+
 ### Next steps (prioritized from `.252` findings)
 
-1. **Resolve GPU 0 upstream PCIe x8 link (`00:01.1`, Section 3):** Investigate slot/BIOS bifurcation on `.252` (physical slot or BIOS check), then re-measure H2D/D2D bandwidth and Radiance `c=1, 4, 8` (`target: 210 / 750 tok/s`).
-2. **Test single-card vs TP=2 vs 2x single-card replicas (Section 3):** Run the open-loop arrival trace across all three placements on a model that fits inside one 24 GiB RX 7900 XTX.
-3. **Evaluate HIP graph capture / Vulkan RADV 100 tok/s target (Sections 4 & 5):** With `llama.cpp` Vulkan already at **92.03 t/s** under `layer_split_high` and HIP dominated by >75k tiny kernel launches (`mul_mat_vec_q`), test upstream HIP graph / fused MoE kernel updates and Vulkan RADV tuning toward the `100 t/s` target.
+1. **Evaluate HIP graph capture / Vulkan RADV tuning toward the `100 t/s` decode target (Sections 4 & 5):** With `llama.cpp` Vulkan already at **92.03 t/s** under `layer_split_high` and HIP dominated by >75k tiny kernel launches (`mul_mat_vec_q`), track upstream `llama.cpp` HIP graph / fused MoE kernels and Mesa RADV updates.
+2. **Endurance & upgrade checks (Section 5):** Run a 30–60 minute mixed prefill/decode endurance soak on `.252` with populated 8K/32K contexts and hourly probes, and replay the qualified suite on a clean disposable install before cutting the next release.
