@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from smoothllm.rollback import (
     build_rollback_plan,
@@ -16,6 +17,7 @@ from smoothllm.rollback import (
 )
 from smoothllm.system import (
     check_host_idle,
+    collect_sleep_eligibility_report,
     parse_cpuinfo,
     parse_meminfo,
     parse_os_release,
@@ -171,6 +173,20 @@ class TestSystemProbes(unittest.TestCase):
             self.assertEqual(sensors[0]["name"], "amdgpu")
             self.assertEqual(sensors[0]["temps_c"]["edge"], 54.2)
             self.assertEqual(sensors[0]["power_w"]["PPT"], 42.5)
+
+    def test_collect_sleep_eligibility_report_skips_heavy_subprocesses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "proc").mkdir()
+            (root / "proc/loadavg").write_text("0.15 0.10 0.05 1/200 123\n", encoding="utf-8")
+            with mock.patch("smoothllm.system._run_cmd") as mock_cmd:
+                report = collect_sleep_eligibility_report(root=root)
+            self.assertIn("cpu", report)
+            self.assertIn("gpus", report)
+            self.assertEqual(report["load"]["load_1m"], 0.15)
+            for call in mock_cmd.call_args_list:
+                cmd = call.args[0][0]
+                self.assertNotIn(cmd, ("vulkaninfo", "tuned-adm", "dpkg-query"))
 
 
 class TestRollbackInspection(unittest.TestCase):

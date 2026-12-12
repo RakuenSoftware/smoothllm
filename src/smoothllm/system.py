@@ -587,6 +587,17 @@ def probe_sensors(root: Path = Path("/")) -> list[dict[str, Any]]:
     return sensors
 
 
+def collect_sleep_eligibility_report(root: Path = Path("/")) -> dict[str, Any]:
+    """Collect only the fields needed by evaluate_sleep_eligibility (no vulkaninfo/tuned-adm/dpkg)."""
+    return {
+        "schema_version": 1,
+        "timestamp_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "cpu": probe_cpu(root=root),
+        "gpus": probe_gpus(root=root),
+        "load": probe_load(root=root),
+    }
+
+
 def collect_system_report(root: Path = Path("/")) -> dict[str, Any]:
     return {
         "schema_version": 1,
