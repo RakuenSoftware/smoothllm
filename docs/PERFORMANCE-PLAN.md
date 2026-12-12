@@ -54,6 +54,14 @@ The client repeats the warmup prompt. Check failures and server logs for actual 
 
 For the first token comparison, replay unique prompts with the same concurrency and output limits. Reconcile client totals with server counts. Save the prompt-set hash, seed, cache state, engine build, model hash and actual lengths.
 
+### Keep each thread count in its own file
+
+In a local test on 12 December 2026, [`compare_runs`](../src/smoothllm/bench.py) reported a **16.67% regression** when the only change was the order of two rows.
+
+To repeat it, give both runs two synthetic `tg128` rows. Set `stddev_ts` to 1 in both. Use 50 tokens/s for eight threads and 60 tokens/s for sixteen, in that order. Reverse the candidate rows. The comparator indexes by test name, so the last `tg128` in each file wins. It compares 60 with 50 and marks the comparison valid.
+
+**Use one configuration per file** and check the recorded commands before accepting a verdict. A corrected comparator should match the same backend, placement, batch size and thread count across files. The reversed fixture should produce two unchanged results. Flag missing or ambiguous matches before calculating a percentage.
+
 ### How much work finishes on time
 
 Set first-text and completion deadlines before testing. Count successful answers meeting both deadlines per second. The current CLI starts another request when a worker frees up. As the server slows down, so does the client. To find the load the server can sustain, schedule arrivals independently of completions and time each request from its scheduled arrival. Record dispatch lag and timeouts. Repeat with more client capacity if the sender falls behind.
@@ -80,7 +88,7 @@ On the dual RX 7900 XTX host, forcing high clocks helped when the cards took tur
 
 Keep COMPUTE with automatic clocks for Radiance. Qualify high DPM separately for each layer-split configuration. The [resume code](../src/smoothllm/power.py) requests COMPUTE before TuneD reloads. The [TuneD stop hook](../packaging/tuned/profiles/smoothllm-performance/script.sh) writes `auto` without restoring the previous profile. Give both paths one policy. Save each card's state, read it back after writes and test rollback after a partial failure.
 
-### Which card is waiting?
+### Track each card separately
 
 The [sensor probe](../src/smoothllm/system.py) records the hardware monitor ID. The [summary](../src/smoothllm/monitor.py) groups readings by driver and label. Pass `summarize_samples` one sample with two devices named `amdgpu` reporting `PPT` at 100 and 300 W. It returns one mean of **200 W**. Neither card drew 200 W.
 
@@ -100,6 +108,18 @@ GPU 0 negotiated Gen4 x8. GPU 1 negotiated x16. The [link audit](BENCHMARK-RESUL
 
 If only large copies improve, time a model load before recommending a motherboard change.
 
+### Give each GPU its own requests
+
+The [vLLM qualification](BENCHMARK-RESULTS-0.1.md) ran Qwen2.5-1.5B across both cards. That gives us a small model for a control. If the weights and active contexts fit on one card, run the same arrival trace three ways.
+
+| Placement | What it costs |
+|---|---|
+| One instance on one card | The other card sits idle. This gives the single-request baseline. |
+| One instance split across two cards | Both cards can work on one request. Each synchronization can leave one waiting. |
+| One instance per card | Each card holds a copy of the weights. A long request can leave one queue backed up while the other drains. |
+
+Use the benchmark client to assign whole conversations to replicas. Keep total offered load, prompt mix and output limits fixed. Count on-time replies across both cards and report each queue's wait separately. Repeat with a burst of long prompts. If replicas win only under load, publish the crossover alongside single-user latency and energy per answer. This test cannot settle placement for a model that needs both cards to fit.
+
 ## 4. Choose the next experiment from the trace
 
 Capture a short decode with [ROCprofiler-SDK](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/develop/how-to/using-rocprofv3.html) where supported. Align dispatches and copies with CPU scheduling and engine timestamps. Check that the trace covers direct AQL submissions before calling a blank interval idle. Repeat without tracing to measure the gain.
@@ -110,9 +130,16 @@ Capture a short decode with [ROCprofiler-SDK](https://rocm.docs.amd.com/projects
 | A few kernels dominate | Repeat Radiance tuning. [Section 7](BENCHMARK-RESULTS-0.1.md) reports about 6% more chunks/s at one and four clients. Tune libraries only where the trace shows calls. | Verified tokens/s rise with correct output. |
 | Speculation accepts fewer tokens on some tasks | Compare six speculative tokens with speculation off and other supported depths for code, reasoning and structured output at one and eight clients. | More answers meet deadlines without losing quality. |
 | Hybrid decode stalls during transfers | Time CPU work and transfers alone, then together. Compare pinned and pageable memory separately. | Less waiting shortens the same model's decode. |
-| CPU decode stops scaling | Sweep physical cores, then SMT. Compare P-cores with mixed cores on the i7-14700K. | Fewer threads sustain peak throughput within noise. |
 | File refaults coincide with stalls | Test bounded service memory protection under repeatable I/O pressure. | Tail latency falls with enough RAM left for the OS. |
 | Shared memory fills as contexts grow | On [physical UMA hardware](UMA-RELEASE-RESEARCH.md), increase occupied context at fixed concurrency. Count shared RAM once. | Stop before OS headroom runs out and record the last stable size. |
+
+### How much of the model crosses memory per token?
+
+The [Threadripper 3970X measurements](BUILD-PACKAGING-RESEARCH.md#bare-metal-smoothllm-validation-on-the-reference-workstation-2026-12-10) put 20.2 GiB of one Q8 model's embedding weights in host RAM. The machine generated 46.87 tokens/s. Reading all 20.2 GiB from RAM for every token would have taken **1,017 GB/s** after converting GiB to decimal GB. The same machine managed 83.47 GB/s in a read test.
+
+That rules out charging the whole allocation to each token. It leaves the actual traffic open. Measure memory-controller reads over a fixed decode interval where counters permit. Record background traffic separately. Divide bytes read by completed tokens and repeat with a dense model and the same hybrid model. Keep prompt processing outside that interval.
+
+The read test reached 83.47 GB/s with eight threads, 83.12 with sixteen and 82.48 with thirty-two. Start the decode sweep there. Keep prompt workers fixed where the engine allows it. If eight threads sustain the same decode rate, add concurrent prompt work and check whether first text arrives sooner. Test SMT separately. On the i7-14700K, compare P-cores alone with mixed cores.
 
 ### What runs while the server is busy
 
@@ -126,6 +153,8 @@ If a maintenance timer explains the stalls, lower one job's I/O weight or defer 
 
 The [I/O study](ACCELERATOR-IO-RESEARCH.md) measured 2.53 GiB/s reading a GGUF shard and 64.4 seconds starting Radiance. They used different workloads. The [file benchmark](../src/smoothllm/load_bench.py) has a second trap. In `both` mode it reads the file before touching one byte per mapped page. The read can warm the cache for the mapping. The two rates describe different amounts of work.
 
+There is another read between cases. The [suite runner](../src/smoothllm/bench.py) hashes the supplied model path after each `llama-bench` process exits. That read falls outside the reported token rate and can warm the next case. For a sharded model, the digest covers only the path supplied. Record an ordered digest list for all shards before preparing cache conditions. Run the cases in both orders and time the suite separately from inference.
+
 Compare a warm request, 30 minutes idle, a cached service restart, a cold start and S3 resume with the same model. Measure request to first text at the client. Align [resume timings](../src/smoothllm/power.py) with physical reads, unpacking, host copies and service readiness. Count overlapping time once.
 
 - **If pages are missing**, compare no hint, the current [prefetch hint](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html) and bounded reads of missing regions. Check residency after each.
@@ -136,7 +165,9 @@ Compare a warm request, 30 minutes idle, a cached service restart, a cold start 
 
 Choose the primary metric and latency budget before testing. Keep application tuning, hardware changes and OS policy in separate comparisons. Use the [benchmark protocol](BENCHMARKS.md) and [scope rules](SCOPE.md).
 
-**Repeat the comparison.** Start with three A/B/B/A blocks under matched thermal conditions and warmup. Keep run order and one observation per run per metric. Repeat after a fresh boot. [Compare-serve](../src/smoothllm/serving_bench.py) reports percentage changes only. Apply the [project's variance rule](../src/smoothllm/bench.py) to repeated runs. The gain must exceed `2 × sqrt(sd_A² + sd_B²)` using each condition's sample standard deviation. Subtract A from B for throughput and B from A for latency. Missing repeats or differences below measurement resolution leave the result open.
+**Repeat the comparison.** Start with three A/B/B/A blocks. Match warmup and starting temperatures. Record run order and one value per metric per run. Repeat after a fresh boot.
+
+[`compare-serve`](../src/smoothllm/serving_bench.py) reports percentage changes only. Apply the [project's variance rule](../src/smoothllm/bench.py) across runs. The gain must exceed `2 × sqrt(sd_A² + sd_B²)` using each condition's sample standard deviation. Subtract A from B for throughput and B from A for latency. Missing repeats or differences below measurement resolution leave the result open.
 
 **Check endurance.** Mix prefill and decode for 30 to 60 minutes with short prompts and populated 8K, 32K and, where supported, 128K contexts. Then replay changing concurrency and cancellations for 8 to 24 hours. Repeat a fixed probe hourly, after draining and after restart. Track per-card residency, host memory, allocation failures and latency. A restart that recovers throughput warrants investigation. Diagnosing fragmentation takes allocator or eviction evidence.
 
@@ -150,4 +181,4 @@ The [experimental results](BENCHMARK-RESULTS-0.1.md) give three starting points 
 | Radiance, eight clients combined | 686.7 | 750 |
 | llama.cpp Vulkan decode | 91.29 | 100 |
 
-For a hardware purchase, compare the extra answers that meet the deadline per second per euro at the same offered load. If both machines already finish every request on time, compare energy per answer or raise the load until one misses its deadline.
+If both machines finish every request on time, the extra hardware has bought no additional completions at that load. Compare energy per answer. For a capacity purchase, raise the load until one machine misses its deadline and price the extra on-time answers per second.
