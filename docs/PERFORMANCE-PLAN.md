@@ -365,6 +365,13 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
     - `/proc/<pid>/fdinfo` showed Radiance opens the `.rad` container with **`O_DIRECT`** (`flags: 0140000`), bypassing `POSIX_FADV_WILLNEED` (`pre_warm_paths`).
     - Testing `POST /admin/models/qwen4-unbound-iq6r/park` (`park: ram`, `host-pool-mib: 32768`, `copyless-residents: true`) still dropped 27.15 GiB of static VRAM weights against the container (`41.6–43.6 s` restore), and `radiance.service` must remain stopped across S3 to prevent `amdgpu`/`amdkfd` resume hangs.
     - Staging the 68 GiB `.rad` container onto a 72 GiB `brd` (`/dev/ram0`) `O_DIRECT`-capable RAM block device cut n-gram load from **18.1 s -> 6.9 s** and weight disk time from **11.3 s (2.7 GB/s) -> 2.8 s (10.8 GB/s)**, reducing total Radiance load from **66.0 s -> 54.8 s** (**-11.2 s** per wake). The remaining **44.4 s** is CPU-bound inside Radiance rearranging 82,820 weight planes across 16 workers. **Decision:** Reverted the 72 GiB RAM disk on `.252` (not worth dedicating 72 GiB of RAM as static storage for 11.2 s); kept `idle_timeout_s = 1200` (20 min) and NVMe model storage.
+    - **Hot-patch worker scaling test (Optane NVMe, temporary `/tmp` copies of Radiance `2.9.0`):** Disassembling `rad::Engine::load_weights()` revealed a hardcoded `std::clamp(hardware_concurrency() - 2, 2, 16)` ceiling (no CLI flag or `RADIANCE_*` env var). Patching that 1-byte clamp ceiling from `16` -> `32` -> `48` on temporary copies cut cold load from **66.0 s -> 44.1 s -> 38.8 s** (**-27.2 s / -41.2%** with zero RAM disk, verified with live completions; stock `/opt/radiance/bin/radiance` left untouched):
+
+| Workers | n-gram copy | Read + rearrange | Disk I/O (`O_DIRECT`) | CPU rearrange | Total load | Delta vs stock |
+|---|---:|---:|---:|---:|---:|---:|
+| **16 (stock)** | 18.1 s | 44.7 s | 11.3 s (2.7 GB/s) | ~33.4 s | **66.0 s** | baseline |
+| **32 (hot-patch)** | 18.1 s | 23.8 s | 11.3 s (2.7 GB/s) | ~12.5 s | **44.1 s** | **-21.9 s (-33.2%)** |
+| **48 (hot-patch)** | 18.2 s | 18.4 s | 11.3 s (2.7 GB/s) | ~7.1 s | **38.8 s** | **-27.2 s (-41.2%)** |
 
 ### Next steps (release & ongoing tracking)
 
