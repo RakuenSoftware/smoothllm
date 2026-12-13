@@ -361,6 +361,11 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 
     - **Decision:** Do **not** ship static P-core `taskset` pinning on Intel hybrid CPUs; Linux 7.x's hybrid scheduler with **unpinned `-t 16`** beat pinned P-cores+SMT by **+44.6%** on `pp128` (`212.96` vs `147.32 t/s`) and **+4.2%** on `tg64` (`8.95` vs `8.59 t/s`), while pushing `-t` to 20–28 regresses both metrics due to memory bandwidth and E-core barrier overhead.
 
+13. **Section 4 — Radiance wake-time optimization on `.252` (2026-12-13, `qwen4-unbound-iq6r` 68 GiB `.rad`):**
+    - `/proc/<pid>/fdinfo` showed Radiance opens the `.rad` container with **`O_DIRECT`** (`flags: 0140000`), bypassing `POSIX_FADV_WILLNEED` (`pre_warm_paths`).
+    - Testing `POST /admin/models/qwen4-unbound-iq6r/park` (`park: ram`, `host-pool-mib: 32768`, `copyless-residents: true`) still dropped 27.15 GiB of static VRAM weights against the container (`41.6–43.6 s` restore), and `radiance.service` must remain stopped across S3 to prevent `amdgpu`/`amdkfd` resume hangs.
+    - Staging the 68 GiB `.rad` container onto a 72 GiB **`brd` (`/dev/ram0`) `O_DIRECT`-capable RAM block device** (`smoothllm-ramdisk-models.service`, persists across S3 self-refresh, 132 GiB RAM still free) cut n-gram load from **18.1 s -> 6.9 s** and weight disk time from **11.3 s (2.7 GB/s) -> 2.8 s (10.8 GB/s)**, reducing total Radiance load from **66.0 s -> 54.8 s** (**-11.2 s** per wake). The remaining **44.4 s** is CPU-bound inside Radiance rearranging 82,820 weight planes across 16 workers. Raised `.252` `idle_timeout_s` to **1200 s (20 min)**.
+
 ### Next steps (release & ongoing tracking)
 
 1. **Multi-hour endurance & clean-install upgrade check (Section 5):** Extend the mixed-context soak to 30–60 min (watching GPU 0's 92 °C junction headroom) and replay the qualified suite on a clean disposable install before cutting the next release.
