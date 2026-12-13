@@ -373,6 +373,7 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 | **32 (hot-patch)** | 18.1 s | 23.8 s | 11.3 s (2.7 GB/s) | ~12.5 s | **44.1 s** | **-21.9 s (-33.2%)** |
 | **48 (hot-patch)** | 18.2 s | 18.4 s | 11.3 s (2.7 GB/s) | ~7.1 s | **38.8 s** | **-27.2 s (-41.2%)** |
 | **62 (hot-patch)** | 18.1 s | 18.2 s | 11.4 s (2.7 GB/s) | ~6.8 s | **38.5 s** | **-27.5 s (-41.7%)** |
+    - **Persistent shared n-gram table across S3 (`ngram-placement: ram=/run/radiance-ngram`, zero extra RAM):** Mounted `/run/radiance-ngram` as a dedicated `tmpfs` (`size=48G,huge=within_size`) with a lightweight `radiance-ngram-hold.service` holding `LOCK_SH` on `ngram-*.tab` so `table_share_close()` leaves the 38.15 GiB table in RAM when `radiance.service` stops for S3. On warm restart/wake, Radiance reports `reused (probes match) in 3.0 s` (down from **18.1 s**, **-15.1 s**), cutting stock 16-worker load from **66.0 s -> 51.4 s** (**-14.6 s**) with **zero duplicate RAM** (`201 GiB` available out of `251 GiB`, `38 GiB` shared). Combined with the planned upstream `load-workers` option (`48` workers), projected warm wake load is **~24 s** (**-64%**).
 
 ### Next steps (release & ongoing tracking)
 
