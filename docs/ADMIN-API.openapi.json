@@ -852,16 +852,6 @@
         }
       }
     },
-    "/api/v1/auth/tokens/{token_id}/revoke": {
-      "post": {
-        "summary": "Revoke an API token",
-        "responses": {
-          "200": {
-            "description": "Revoked"
-          }
-        }
-      }
-    },
     "/api/v1/engines": {
       "get": {
         "summary": "List installed P0 engines (llama.cpp, Radiance, Strata), capability matrices, and legacy Radiance status",
@@ -878,16 +868,6 @@
         "responses": {
           "200": {
             "description": "Engine capability matrix"
-          }
-        }
-      }
-    },
-    "/api/v1/engines/packages": {
-      "post": {
-        "summary": "Install, upgrade, or remove allowlisted SmoothAPT backend/UI/Aimee packages via hostctl",
-        "responses": {
-          "200": {
-            "description": "Package operation"
           }
         }
       }
@@ -1000,16 +980,6 @@
         }
       }
     },
-    "/api/v1/artifacts/gc": {
-      "post": {
-        "summary": "Garbage-collect unreferenced derived artifacts",
-        "responses": {
-          "200": {
-            "description": "GC summary"
-          }
-        }
-      }
-    },
     "/api/v1/deployments": {
       "get": {
         "summary": "List managed deployments, runtime status, and active resource reservations",
@@ -1024,16 +994,6 @@
         "responses": {
           "201": {
             "description": "Deployment created"
-          }
-        }
-      }
-    },
-    "/api/v1/deployments/plan": {
-      "post": {
-        "summary": "Non-mutating resource estimation, launch spec rendering, and per-device admission preview",
-        "responses": {
-          "200": {
-            "description": "Dry-run plan"
           }
         }
       }
@@ -1114,36 +1074,6 @@
         }
       }
     },
-    "/api/v1/scheduling": {
-      "get": {
-        "summary": "List active reservations, IANA-timezone schedules, evaluations, and sleep inhibition state",
-        "responses": {
-          "200": {
-            "description": "Scheduling overview"
-          }
-        }
-      }
-    },
-    "/api/v1/scheduling/schedules": {
-      "post": {
-        "summary": "Create or update a deployment schedule",
-        "responses": {
-          "201": {
-            "description": "Schedule saved"
-          }
-        }
-      }
-    },
-    "/api/v1/scheduling/schedules/{schedule_id}": {
-      "delete": {
-        "summary": "Delete a deployment schedule",
-        "responses": {
-          "200": {
-            "description": "Deleted"
-          }
-        }
-      }
-    },
     "/api/v1/scheduling/sleep-inhibit": {
       "get": {
         "summary": "Return unified sleep-inhibition and ordered stop/wake state",
@@ -1170,34 +1100,6 @@
         "responses": {
           "200": {
             "description": "Gate evaluation"
-          }
-        }
-      }
-    },
-    "/api/v1/benchmarks/records": {
-      "get": {
-        "summary": "List persisted benchmark records",
-        "responses": {
-          "200": {
-            "description": "Benchmark records"
-          }
-        }
-      },
-      "post": {
-        "summary": "Persist a measured engine benchmark record",
-        "responses": {
-          "201": {
-            "description": "Benchmark recorded"
-          }
-        }
-      }
-    },
-    "/api/v1/benchmarks/recommend": {
-      "get": {
-        "summary": "Recommend engine from observed capabilities and measured benchmarks with optional override",
-        "responses": {
-          "200": {
-            "description": "Engine recommendation"
           }
         }
       }

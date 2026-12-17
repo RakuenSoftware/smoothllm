@@ -539,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_topo.set_defaults(func=_cmd_topology)
 
     p_inventory = sub.add_parser("inventory", help="Report managed-inference host and PCI devices as JSON")
+    p_inventory.add_argument("--json", action="store_true", help="Output machine-readable JSON (default)")
     p_inventory.set_defaults(func=_cmd_inventory)
 
     p_abi = sub.add_parser("abi", help="Audit an ELF binary or running PID for missing libs or mixed runtimes")

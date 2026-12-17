@@ -27,6 +27,7 @@ from smoothllm import __version__
 from smoothllm.adapters import (
     DeploymentIntent,
     EngineRegistry,
+    HostDevice,
     HostInventory,
     ModelRecord,
     build_host_inventory_from_snapshot,
@@ -50,6 +51,7 @@ from smoothllm.auth import (
 )
 from smoothllm.engine_recommend import recommend_engine_for_model
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.heterogeneous_amd import evaluate_mi50_expansion_gate, plan_heterogeneous_amd
 from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET, HostCtlClient, validate_apt_package
 from smoothllm.inventory import discover_inventory
 from smoothllm.manifest import build_runtime_manifest
@@ -645,6 +647,24 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"models": self.server.store.list_models()})
             return
 
+        if path.startswith("/api/v1/models/") and path.endswith("/compatibility"):
+            model_id = path[len("/api/v1/models/") : -len("/compatibility")].strip("/")
+            if "/" in model_id or not model_id:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+                return
+            model = self.server.store.get_model(model_id)
+            if not model:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{model_id}' not found"})
+                return
+            host = self.server.current_host_inventory()
+            mrec = ModelRecord.from_dict(model)
+            compat: dict[str, Any] = {}
+            for adapter in self.server.registry.all():
+                inst = adapter.probe_installation(host)
+                compat[adapter.engine_id] = adapter.inspect_model(mrec, inst, host).to_dict()
+            self._send_json(HTTPStatus.OK, {"model_id": model_id, "compatibility": compat})
+            return
+
         if path.startswith("/api/v1/models/"):
             model_id = path[len("/api/v1/models/") :].strip("/")
             if "/" in model_id:
@@ -737,6 +757,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "sleep_inhibition": compute_sleep_inhibition(self.server.store),
                 },
             )
+            return
+
+        if path == "/api/v1/scheduling/sleep-inhibit":
+            self._send_json(HTTPStatus.OK, compute_sleep_inhibition(self.server.store))
             return
 
         if path == "/api/v1/schedules":
@@ -892,6 +916,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         is_readonly_post = path in (
             "/api/v1/deployments/preview",
             "/api/v1/recommendations/engine",
+            "/api/v1/hardware/heterogeneous-amd/plan",
+            "/api/v1/hardware/heterogeneous-amd/gate",
             "/api/v1/auth/logout",
         )
         principal = self._authenticate(is_mutation=not is_readonly_post)
@@ -957,6 +983,65 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, res)
             return
 
+        if path == "/api/v1/hardware/heterogeneous-amd/plan":
+            body = self._read_json_body()
+            if body is None:
+                return
+            host = self.server.current_host_inventory()
+            raw_devices = body.get("devices")
+            if isinstance(raw_devices, list) and raw_devices:
+                devices = [
+                    HostDevice(
+                        device_id=str(d.get("device_id") or ""),
+                        vendor=str(d.get("vendor") or "amd"),
+                        arch=d.get("arch"),
+                        name=str(d.get("name") or ""),
+                        total_vram_bytes=d.get("total_vram_bytes"),
+                        free_vram_bytes=d.get("free_vram_bytes", d.get("total_vram_bytes")),
+                    )
+                    for d in raw_devices
+                    if isinstance(d, dict)
+                ]
+            else:
+                pool = body.get("device_pool")
+                if isinstance(pool, list) and pool:
+                    dev_map = host.devices_by_id()
+                    devices = [dev_map[d] for d in pool if d in dev_map]
+                else:
+                    devices = [d for d in host.devices if d.vendor == "amd"]
+            plugins = set(body.get("installed_kernel_plugins") or [])
+            if not plugins:
+                rad = self.server.registry.get("radiance")
+                rad_inst = rad.probe_installation(host)
+                plugins = set(rad_inst.plugins.get("kernels") or [])
+            gib = 1024 ** 3
+            try:
+                plan = plan_heterogeneous_amd(
+                    devices=devices,
+                    installed_kernel_plugins=plugins,
+                    model_id=str(body.get("model_id") or "qwen4-35b-a3b"),
+                    total_experts=int(body.get("total_experts") or 128),
+                    trunk_vram_bytes=int(body.get("trunk_vram_bytes") or int(6 * gib)),
+                    kv_cache_bytes=int(body.get("kv_cache_bytes") or int(24 * gib)),
+                    total_expert_weight_bytes=int(body.get("total_expert_weight_bytes") or int(32 * gib)),
+                    quantization=body.get("quantization", "q8_0"),
+                    kv_cache_dtype=str(body.get("kv_cache_dtype") or "q8_0"),
+                    therock_installed=bool(body.get("therock_installed", self.server.config.therock_root.is_dir())),
+                    requested_ops=tuple(str(x) for x in (body.get("requested_ops") or ())),
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, plan.to_dict())
+            return
+
+        if path == "/api/v1/hardware/heterogeneous-amd/gate":
+            body = self._read_json_body()
+            if body is None:
+                return
+            self._send_json(HTTPStatus.OK, evaluate_mi50_expansion_gate(body))
+            return
+
         # Route existence check before mutation guard (keeps unknown POST -> 404 per test_admin.py)
         known_mutating = self._match_mutating_post(path)
         if not known_mutating:
@@ -984,6 +1069,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor, source="api", action="auth.password.change", target_id=principal.actor
+            )
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -1028,6 +1116,15 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 {"action": "apt", "subaction": subaction, "packages": validated, "dry_run": False}
             )
             self.server.store.invalidate_capabilities_cache(eng_id)
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action=f"engine.{subaction}",
+                target_id=eng_id,
+                dry_run=dry_run,
+                outcome="ok" if res.get("ok") else "failed",
+                detail={"packages": validated},
+            )
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR, res)
             return
 
@@ -1221,6 +1318,14 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="deployment.start",
+                target_id=dep_id,
+                dry_run=bool(body.get("dry_run", False)),
+                outcome="ok" if res.get("ok") else "conflict",
+            )
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT, res)
             return
 
@@ -1241,6 +1346,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="deployment.drain" if is_drain else "deployment.stop",
+                target_id=dep_id,
+                dry_run=bool(body.get("dry_run", False)),
+            )
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -1259,6 +1371,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="deployment.rollback",
+                target_id=dep_id,
+                detail={"revision": dep["revision"]},
+            )
             self._send_json(HTTPStatus.OK, {"deployment": dep})
             return
 
@@ -1279,6 +1398,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="schedule.save",
+                target_id=sched["id"],
+                detail={"deployment_id": sched["deployment_id"], "kind": sched["kind"]},
+            )
             self._send_json(HTTPStatus.CREATED, {"schedule": sched, "evaluation": ev})
             return
 
@@ -1297,6 +1423,40 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 op_id, state=next_state, progress_message="Cancellation requested by operator"
             )
             self._send_json(HTTPStatus.OK, {"operation": updated})
+            return
+
+        # Aimee Server service control via constrained hostctl allowlist (ADR-0007)
+        if path == "/api/v1/aimee/service":
+            action = str(body.get("action") or "")
+            dry_run = bool(body.get("dry_run", False))
+            if action not in ("start", "stop", "restart"):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "field 'action' must be one of: start, stop, restart"},
+                )
+                return
+            unit = "smoothllm-aimee-server.service"
+            if dry_run or not self.server.hostctl.is_available():
+                res = {
+                    "ok": True,
+                    "dry_run": True,
+                    "unit": unit,
+                    "action": action,
+                    "hostctl_available": self.server.hostctl.is_available(),
+                }
+            else:
+                res = self.server.hostctl.call(
+                    {"action": "systemctl", "subaction": action, "unit": unit, "dry_run": False}
+                )
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action=f"aimee.service.{action}",
+                target_id=unit,
+                dry_run=dry_run,
+                outcome="ok" if res.get("ok") else "failed",
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR, res)
             return
 
         # Aimee enrollment (zero-secret boundary)
@@ -1512,6 +1672,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
             return
+        self.server.store.record_audit_event(
+            actor=principal.actor,
+            source="api",
+            action="profile.select",
+            target_id=profile_name,
+            dry_run=dry_run,
+        )
         self._send_json(HTTPStatus.OK, result)
 
     # ------------------------------------------------------------------
@@ -1584,6 +1751,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
+        self.server.store.record_audit_event(
+            actor=principal.actor,
+            source="api",
+            action="deployment.update",
+            target_id=dep_id,
+            detail={"revision": dep["revision"]},
+        )
         self._send_json(HTTPStatus.OK, {"deployment": dep, **preview})
 
     def do_DELETE(self) -> None:  # noqa: N802
@@ -1600,6 +1774,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not revoked:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"token '{tok_id}' not found"})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor, source="api", action="auth.token.revoke", target_id=tok_id
+            )
             self._send_json(HTTPStatus.OK, {"revoked": True, "id": tok_id})
             return
 
@@ -1630,6 +1807,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             self.server.store.delete_deployment(dep_id)
+            self.server.store.record_audit_event(
+                actor=principal.actor, source="api", action="deployment.delete", target_id=dep_id
+            )
             self._send_json(HTTPStatus.OK, {"deleted": True, "deployment_id": dep_id})
             return
 
@@ -1662,6 +1842,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             "/api/v1/deployments/adopt-radiance",
             "/api/v1/schedules",
             "/api/v1/aimee/enrollment",
+            "/api/v1/aimee/service",
             "/api/v1/benchmarks/record",
         }
         if path in exact:

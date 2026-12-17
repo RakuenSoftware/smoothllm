@@ -75,6 +75,7 @@ expected_aimee_models = {
     "qwen4-35b-a3b",
 }
 
+seen_packages: dict[str, str] = {}
 validated = 0
 for path in manifests:
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -90,6 +91,16 @@ for path in manifests:
         raise SystemExit(f"{path.name}: missing pinned upstream tag/commit")
     if not isinstance(data["packages"], list) or not data["packages"]:
         raise SystemExit(f"{path.name}: packages must be a non-empty list")
+
+    for pkg in data["packages"]:
+        pkg_name = pkg.get("name")
+        if not pkg_name:
+            raise SystemExit(f"{path.name}: package entry missing 'name'")
+        if pkg_name in seen_packages:
+            raise SystemExit(
+                f"{path.name}: duplicate Debian package name '{pkg_name}' (already defined in {seen_packages[pkg_name]})"
+            )
+        seen_packages[pkg_name] = path.name
 
     if data["license"] == "AGPL-3.0-only":
         isolated = data.get("agpl_isolated_packages") or data.get("agpl_isolated_package")

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   DataTable,
   EmptyState,
   Field,
@@ -35,6 +36,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
   const [endHHMM, setEndHHMM] = useState("20:00");
   const [missedPolicy, setMissedPolicy] = useState<"skip" | "run_once_if_within_window">("skip");
   const [preemptPolicy, setPreemptPolicy] = useState<"never_preempt" | "drain_lower_priority">("never_preempt");
+  const [deleteTarget, setDeleteTarget] = useState<ScheduleItem | null>(null);
 
   const saveSchedule = async (): Promise<void> => {
     try {
@@ -72,15 +74,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
           size="sm"
           variant="danger"
           disabled={!mutationsEnabled}
-          onClick={() =>
-            void api
-              .deleteSchedule(s.id)
-              .then(() => {
-                toast.success("Deleted schedule");
-                return state.refresh();
-              })
-              .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-          }
+          onClick={() => setDeleteTarget(s)}
         >
           Delete
         </Button>
@@ -183,9 +177,29 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
           columns={columns}
           rows={state.data?.schedules ?? []}
           rowKey={(s) => s.id}
-          empty={<EmptyState title="No schedules configured" description="Create a startup, on-demand, or time-window schedule above." />}
+          empty={<EmptyState inline message="No schedules configured. Create a startup, on-demand, or time-window schedule above." />}
         />
       </Panel>
+
+      <ConfirmDialog
+        visible={deleteTarget !== null}
+        title="Delete Schedule"
+        message={`Delete ${deleteTarget?.kind ?? ""} schedule for deployment "${deleteTarget?.deployment_id ?? ""}"?`}
+        confirmText="Delete"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          const target = deleteTarget;
+          setDeleteTarget(null);
+          if (!target) return;
+          void api
+            .deleteSchedule(target.id)
+            .then(() => {
+              toast.success("Deleted schedule");
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
     </div>
   );
 }

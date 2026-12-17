@@ -211,7 +211,7 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
           columns={columns}
           rows={state.data?.models ?? []}
           rowKey={(m) => m.id}
-          empty={<EmptyState title="No models registered" description="Import a local GGUF/RAD checkpoint or download one above." />}
+          empty={<EmptyState inline message="No models registered. Import a local GGUF/RAD checkpoint or download one above." />}
         />
       </Panel>
 

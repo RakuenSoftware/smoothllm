@@ -121,7 +121,7 @@ export function BenchmarksPage(): React.JSX.Element {
           columns={managedCols}
           rows={state.data?.benches.managed_benchmarks ?? []}
           rowKey={(r) => String(r.id)}
-          empty={<EmptyState title="No managed benchmarks yet" description="Measured benchmark runs distinguish verified evidence from targets." />}
+          empty={<EmptyState inline message="No managed benchmarks yet. Measured runs distinguish verified evidence from targets." />}
         />
       </Panel>
 
@@ -130,7 +130,7 @@ export function BenchmarksPage(): React.JSX.Element {
           columns={fileCols}
           rows={state.data?.benches.benchmarks ?? []}
           rowKey={(r) => String(r.file)}
-          empty={<EmptyState title="No exported benchmark files" description="Run smoothllm-bench to export JSON results." />}
+          empty={<EmptyState inline message="No exported benchmark files. Run smoothllm-bench to export JSON results." />}
         />
       </Panel>
     </div>

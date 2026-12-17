@@ -337,7 +337,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
           columns={columns}
           rows={state.data?.deps ?? []}
           rowKey={(d) => d.id}
-          empty={<EmptyState title="No managed deployments" description="Create a deployment above or adopt legacy Radiance." />}
+          empty={<EmptyState inline message="No managed deployments. Create a deployment above or adopt legacy Radiance." />}
         />
       </Panel>
 

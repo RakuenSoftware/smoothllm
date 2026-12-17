@@ -21,11 +21,14 @@ if [ "$1" = "configure" ]; then
             --no-create-home --shell /usr/sbin/nologin smoothllm-aimee-native >/dev/null 2>&1 || true
     fi
 
-    install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm
+    # 0751 allows smoothllm-aimee-native to traverse into its 0700 subdirectories
+    # without listing /var/lib/smoothllm or reading smoothllm-admin's state.db.
+    install -d -m 0751 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /etc/smoothllm/deployments
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /etc/smoothllm/aimee-native
     install -d -m 0700 -o smoothllm-aimee-native -g smoothllm-aimee-native /var/lib/smoothllm/aimee-client
-    install -d -m 0700 -o smoothllm-aimee-native -g smoothllm-aimee-native /var/lib/smoothllm/aimee-native/slots
+    install -d -m 0750 -o smoothllm-aimee-native -g smoothllm-admin /var/lib/smoothllm/aimee-native
+    install -d -m 0770 -o smoothllm-aimee-native -g smoothllm-admin /var/lib/smoothllm/aimee-native/slots
 fi
 
 #DEBHELPER#

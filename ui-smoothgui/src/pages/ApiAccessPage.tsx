@@ -94,7 +94,7 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
           columns={routeCols}
           rows={state.data?.routes ?? []}
           rowKey={(r) => String(r.deployment_id ?? r.alias)}
-          empty={<EmptyState title="No inference routes" description="Create a deployment to expose an OpenAI-compatible endpoint." />}
+          empty={<EmptyState inline message="No inference routes. Create a deployment to expose an OpenAI-compatible endpoint." />}
         />
       </Panel>
 
@@ -127,7 +127,7 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
             columns={tokenCols}
             rows={state.data?.tokens ?? []}
             rowKey={(t) => t.id}
-            empty={<EmptyState title="No named API tokens" description="Generate a revocable Bearer token for CLI/automation." />}
+            empty={<EmptyState inline message="No named API tokens. Generate a revocable Bearer token for CLI/automation." />}
           />
         </div>
       </Panel>

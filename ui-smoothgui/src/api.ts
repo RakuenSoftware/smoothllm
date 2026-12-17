@@ -492,6 +492,26 @@ export class SmoothLLMApiClient {
     return this.request("/api/v1/aimee/enrollment", "POST", payload);
   }
 
+  controlAimeeService(action: "start" | "stop" | "restart", dryRun = false): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/aimee/service", "POST", { action, dry_run: dryRun });
+  }
+
+  modelCompatibility(modelId: string): Promise<{ model_id: string; compatibility: Record<string, unknown> }> {
+    return this.request(`/api/v1/models/${encodeURIComponent(modelId)}/compatibility`);
+  }
+
+  sleepInhibitStatus(): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/scheduling/sleep-inhibit");
+  }
+
+  planHeterogeneousAmd(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/hardware/heterogeneous-amd/plan", "POST", payload);
+  }
+
+  evaluateHeterogeneousAmdGate(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/hardware/heterogeneous-amd/gate", "POST", payload);
+  }
+
   gatewayRoutes(): Promise<{ routes: Array<Record<string, unknown>> }> {
     return this.request("/api/v1/gateway/routes");
   }

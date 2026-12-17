@@ -70,6 +70,10 @@ class TestPackaging(unittest.TestCase):
             ["sh", "-n", str(REPO_ROOT / "debian/smoothllm-apt-config.postinst")],
             check=True,
         )
+        subprocess.run(
+            ["sh", "-n", str(REPO_ROOT / "debian/smoothllm-tools.postinst")],
+            check=True,
+        )
 
     def test_backend_and_aimee_manifests_pass_verification(self) -> None:
         subprocess.run(
@@ -117,6 +121,27 @@ class TestPackaging(unittest.TestCase):
         rules = (REPO_ROOT / "debian/rules").read_text(encoding="utf-8")
         self.assertIn("etc/apt/keyrings/smooth-archive-keyring.gpg", rules)
         self.assertIn("usr/share/keyrings/amd-rocm-archive-keyring.gpg", rules)
+
+
+
+    def test_backend_manifests_have_unique_package_names_and_match_debian_install(self) -> None:
+        seen: dict[str, str] = {}
+        manifests = sorted((REPO_ROOT / "packaging/backends").glob("*.json"))
+        self.assertEqual(len(manifests), 6)
+        for p in manifests:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            for pkg in data["packages"]:
+                name = pkg["name"]
+                self.assertNotIn(name, seen, f"Duplicate package {name} in {p.name} and {seen.get(name)}")
+                seen[name] = p.name
+        install_txt = (REPO_ROOT / "debian/smoothllm-tools.install").read_text(encoding="utf-8")
+        for p in manifests:
+            self.assertIn(f"packaging/backends/{p.name}", install_txt)
+
+    def test_postinst_preserves_aimee_mtls_isolation_and_traversal(self) -> None:
+        postinst = (REPO_ROOT / "debian/smoothllm-tools.postinst").read_text(encoding="utf-8")
+        self.assertIn("0751 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm", postinst)
+        self.assertIn("0700 -o smoothllm-aimee-native -g smoothllm-aimee-native /var/lib/smoothllm/aimee-client", postinst)
 
 
 if __name__ == "__main__":

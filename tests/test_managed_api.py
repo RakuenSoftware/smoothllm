@@ -297,5 +297,205 @@ class TestManagedInferenceAPI(unittest.TestCase):
                 thread.join(timeout=2)
 
 
+
+    def test_newly_wired_endpoints_audit_trail_and_openapi_route_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            model_file = tmp / "qwen4-35b-a3b-q8.gguf"
+            _write_gguf(model_file)
+
+            rad_bin = tmp / "radiance"
+            rad_bin.write_text("#!/bin/sh\necho 2.10.1\n", encoding="utf-8")
+            rl = tmp / "rl"
+            rl.mkdir()
+            (rl / "libr3d.so").write_bytes(b"so")
+            aimee_bin = tmp / "aimee-native"
+            aimee_bin.write_text("#!/bin/sh\necho 0.1.0\n", encoding="utf-8")
+            host_inv = HostInventory(
+                devices=(HostDevice("0000:c3:00.0", "amd", "gfx1100", "RX 7900 XTX", 24 * 1024**3, 24 * 1024**3),),
+                total_ram_bytes=128 * 1024**3,
+                available_ram_bytes=100 * 1024**3,
+                aimee_native_installed=True,
+                aimee_native_binary=aimee_bin,
+            )
+            reg = create_default_registry(
+                llamacpp=LlamaCppAdapter(binary_path=tmp / "no-llama", plugin_dir=tmp / "lp", slots_root=tmp / "slots"),
+                radiance=RadianceAdapter(binary_path=rad_bin, lib_dir=rl, deployments_etc_dir=tmp / "etc"),
+                strata=StrataAdapter(lib_dir=tmp / "sl", control_binary=tmp / "no-strata"),
+            )
+            server = create_server(
+                AdminConfig(
+                    host="127.0.0.1",
+                    port=0,
+                    tuples_dir=REPO_ROOT / "tuples",
+                    allow_mutations=True,
+                    state_db_path=tmp / "state.db",
+                    models_root=tmp / "models",
+                    artifacts_root=tmp / "artifacts",
+                    radiance_binary_path=rad_bin,
+                    aimee_native_bin=aimee_bin,
+                    engine_registry=reg,
+                    host_inventory_override=host_inv,
+                )
+            )
+            server.auth.create_or_update_user("admin", "CorrectHorseBattery99!")
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                code, hdrs, raw = self._req(
+                    f"{base}/api/v1/auth/login",
+                    method="POST",
+                    body={"username": "admin", "password": "CorrectHorseBattery99!"},
+                )
+                self.assertEqual(code, 200)
+                cookie_pair = hdrs["Set-Cookie"].split(";", 1)[0]
+                csrf = json.loads(raw)["csrf_token"]
+                auth_hdrs = {"Cookie": cookie_pair, "X-SmoothLLM-CSRF": csrf}
+
+                # Import model & test /api/v1/models/{id}/compatibility
+                code, _, raw = self._req(
+                    f"{base}/api/v1/models/import",
+                    method="POST",
+                    body={"local_path": str(model_file), "name": "Qwen4 35B A3B"},
+                    headers=auth_hdrs,
+                )
+                self.assertEqual(code, 201)
+                model_id = json.loads(raw)["model"]["id"]
+
+                code, _, raw = self._req(
+                    f"{base}/api/v1/models/{model_id}/compatibility",
+                    headers={"Cookie": cookie_pair},
+                )
+                self.assertEqual(code, 200)
+                compat = json.loads(raw)["compatibility"]
+                self.assertIn("radiance", compat)
+                self.assertTrue(compat["radiance"]["aimee_native"]["default_enabled"])
+
+                # Sleep inhibit endpoint
+                code, _, raw = self._req(
+                    f"{base}/api/v1/scheduling/sleep-inhibit",
+                    headers={"Cookie": cookie_pair},
+                )
+                self.assertEqual(code, 200)
+                self.assertIn("inhibited", json.loads(raw))
+
+                # Aimee Server service dry_run control + audit trail
+                code, _, raw = self._req(
+                    f"{base}/api/v1/aimee/service",
+                    method="POST",
+                    body={"action": "restart", "dry_run": True},
+                    headers=auth_hdrs,
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(raw)["unit"], "smoothllm-aimee-server.service")
+
+                code, _, _ = self._req(
+                    f"{base}/api/v1/aimee/service",
+                    method="POST",
+                    body={"action": "destroy"},
+                    headers=auth_hdrs,
+                )
+                self.assertEqual(code, 400)
+
+                # Heterogeneous AMD plan & gate endpoints (read-only POST)
+                gib = 1024 ** 3
+                code, _, raw = self._req(
+                    f"{base}/api/v1/hardware/heterogeneous-amd/plan",
+                    method="POST",
+                    body={
+                        "devices": [
+                            {"device_id": "0000:c3:00.0", "vendor": "amd", "arch": "gfx1100", "total_vram_bytes": 24 * gib, "free_vram_bytes": 24 * gib},
+                            {"device_id": "0000:c4:00.0", "vendor": "amd", "arch": "gfx1100", "total_vram_bytes": 24 * gib, "free_vram_bytes": 24 * gib},
+                            {"device_id": "0000:c5:00.0", "vendor": "amd", "arch": "gfx906", "total_vram_bytes": 32 * gib, "free_vram_bytes": 32 * gib},
+                        ],
+                        "installed_kernel_plugins": ["libr3d.so", "libv20.so"],
+                        "therock_installed": True,
+                        "model_id": "qwen4-35b-a3b",
+                    },
+                    headers={"Cookie": cookie_pair},
+                )
+                self.assertEqual(code, 200)
+                hplan = json.loads(raw)
+                self.assertTrue(hplan["valid"])
+                self.assertTrue(hplan["is_heterogeneous"])
+                self.assertEqual(len(hplan["tp_ranks"]), 2)
+                self.assertEqual(len(hplan["ep_ranks"]), 3)
+
+                code, _, raw = self._req(
+                    f"{base}/api/v1/hardware/heterogeneous-amd/gate",
+                    method="POST",
+                    body={
+                        "same_process_hip_abi_passed": True,
+                        "p2p_dma_matrix_passed": True,
+                        "determinism_3x_passed": True,
+                        "max_overhead_gib_per_gpu": 0.85,
+                        "six_x_512k_q8_passed": True,
+                        "soak_hours": 24.0,
+                        "soak_zero_hangs": True,
+                    },
+                    headers={"Cookie": cookie_pair},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(json.loads(raw)["approved_for_additional_mi50"])
+
+                # Audit log captured aimee.service.restart and model.import
+                code, _, raw = self._req(f"{base}/api/v1/audit", headers={"Cookie": cookie_pair})
+                self.assertEqual(code, 200)
+                actions = {ev["action"] for ev in json.loads(raw)["events"]}
+                self.assertIn("aimee.service.restart", actions)
+                self.assertIn("model.import", actions)
+
+                # OpenAPI route parity: every documented (path, method) in docs/ADMIN-API.openapi.json
+                # must be recognized by admin_api.py (never "unknown endpoint").
+                spec = json.loads(
+                    (Path(__file__).resolve().parent.parent / "docs/ADMIN-API.openapi.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                for raw_path, methods in spec["paths"].items():
+                    concrete = (
+                        raw_path.replace("{tuple_id}", "0.1-gfx1100")
+                        .replace("{filename}", "missing.json")
+                        .replace("{engine_id}", "radiance")
+                        .replace("{model_id}", model_id)
+                        .replace("{deployment_id}", "dep-missing")
+                        .replace("{operation_id}", "op-missing")
+                        .replace("{schedule_id}", "sched-missing")
+                        .replace("{token_id}", "tok-missing")
+                    )
+                    for method in methods:
+                        m_upper = method.upper()
+                        # Skip destructive / real-host-mutating endpoints with real side effects;
+                        # pass dry_run=True or empty payload to verify route dispatch only.
+                        if raw_path == "/api/v1/auth/logout":
+                            continue
+                        if raw_path == "/api/v1/auth/login":
+                            continue
+                        if raw_path == "/api/v1/models/{model_id}" and m_upper == "DELETE":
+                            concrete_call = "/api/v1/models/mdl-missing"
+                        else:
+                            concrete_call = concrete
+                        body = {"dry_run": True} if m_upper in ("POST", "PUT") else None
+                        code, _, raw_resp = self._req(
+                            f"{base}{concrete_call}",
+                            method=m_upper,
+                            body=body,
+                            headers=auth_hdrs if m_upper != "GET" else {"Cookie": cookie_pair},
+                        )
+                        if code == 404:
+                            msg = json.loads(raw_resp).get("error", "")
+                            self.assertNotIn(
+                                "unknown endpoint",
+                                msg,
+                                f"OpenAPI route {m_upper} {raw_path} is not implemented in admin_api.py!",
+                            )
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()

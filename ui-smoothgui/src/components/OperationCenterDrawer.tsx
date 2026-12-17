@@ -52,8 +52,7 @@ export function OperationCenterDrawer({
       <div className="sg-stack">
         {operations.length === 0 ? (
           <EmptyState
-            title="No operations recorded"
-            description="Downloads, conversions, and managed tasks appear here and persist across reloads."
+            message="No operations recorded. Downloads, conversions, and managed tasks appear here and persist across reloads."
           />
         ) : (
           operations.map((op) => (
