@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from smoothllm.adapters.base import (
     ADAPTER_API_VERSION,
+    ArtifactPrepRequest,
+    ArtifactResult,
     CapabilityEntry,
     CapabilityMatrix,
     DeploymentIntent,
@@ -17,8 +19,11 @@ from smoothllm.adapters.base import (
     ModelCompatibility,
     ModelRecord,
     QualificationTier,
+    ProgressSink,
     RenderedLaunchSpec,
     ResourcePlan,
+    RuntimeInstance,
+    RuntimeTelemetry,
     ValidationIssue,
     build_host_inventory_from_report,
     build_host_inventory_from_snapshot,
@@ -45,6 +50,8 @@ def create_default_registry(
 
 __all__ = [
     "ADAPTER_API_VERSION",
+    "ArtifactPrepRequest",
+    "ArtifactResult",
     "CapabilityEntry",
     "CapabilityMatrix",
     "DeploymentIntent",
@@ -60,8 +67,11 @@ __all__ = [
     "ModelRecord",
     "QualificationTier",
     "RadianceAdapter",
+    "ProgressSink",
     "RenderedLaunchSpec",
     "ResourcePlan",
+    "RuntimeInstance",
+    "RuntimeTelemetry",
     "StrataAdapter",
     "ValidationIssue",
     "build_host_inventory_from_report",

@@ -302,6 +302,10 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
           <AimeeNativeCheckbox
             supported={Boolean(selectedModel?.aimee_native_adapter_id)}
             adapterId={selectedModel?.aimee_native_adapter_id ?? null}
+            qualificationTier={
+              ((selectedModel?.metadata?.aimee_native_match as Record<string, unknown> | undefined)
+                ?.qualification_tier as string | undefined) ?? undefined
+            }
             policy={aimeePolicy}
             onChange={setAimeePolicy}
           />

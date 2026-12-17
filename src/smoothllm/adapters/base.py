@@ -13,7 +13,9 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
+import urllib.error
+import urllib.request
 
 from smoothllm.aimee import AimeeNativeMatch, AimeeNativePolicy
 from smoothllm.inventory import InventorySnapshot
@@ -430,6 +432,91 @@ class RenderedLaunchSpec:
         }
 
 
+ProgressSink = Callable[[int, int, str], None]
+
+
+@dataclass(frozen=True)
+class ArtifactPrepRequest:
+    model: ModelRecord
+    target_dir: Path
+    quantization: str = "q8_0"
+    target_arch: str = "gfx1100"
+    converter_version: str = "1"
+    options: dict[str, Any] = field(default_factory=dict)
+    dry_run: bool = False
+
+
+@dataclass(frozen=True)
+class ArtifactResult:
+    ready: bool
+    engine_id: EngineId
+    artifact_path: str
+    cache_key: str
+    disk_bytes: int
+    converter_argv: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ready": self.ready,
+            "engine_id": self.engine_id,
+            "artifact_path": self.artifact_path,
+            "cache_key": self.cache_key,
+            "disk_bytes": self.disk_bytes,
+            "converter_argv": list(self.converter_argv),
+            "notes": list(self.notes),
+        }
+
+
+@dataclass(frozen=True)
+class RuntimeInstance:
+    deployment_id: str
+    systemd_unit: str
+    health_url: str
+    listen_port: int
+    aimee_native_unit: str = ""
+    aimee_native_health_url: str = ""
+
+
+@dataclass(frozen=True)
+class RuntimeTelemetry:
+    deployment_id: str
+    engine_id: EngineId
+    reachable: bool
+    readiness: str  # "ready" | "starting" | "degraded" | "stopped"
+    health_status_code: int | None
+    aimee_native_reachable: bool | None = None
+    aimee_native_status_code: int | None = None
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "deployment_id": self.deployment_id,
+            "engine_id": self.engine_id,
+            "reachable": self.reachable,
+            "readiness": self.readiness,
+            "health_status_code": self.health_status_code,
+            "aimee_native_reachable": self.aimee_native_reachable,
+            "aimee_native_status_code": self.aimee_native_status_code,
+            "detail": self.detail,
+        }
+
+
+def probe_http_health(url: str, *, timeout: float = 2.0) -> tuple[bool, int | None, str]:
+    """Non-mutating local loopback HTTP readiness probe (ADR-0002 / ADR-0007)."""
+    if not url:
+        return False, None, "no health_url configured"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = int(getattr(resp, "status", 200))
+            return 200 <= code < 300, code, f"HTTP {code}"
+    except urllib.error.HTTPError as exc:
+        return False, int(exc.code), f"HTTP {exc.code}"
+    except OSError as exc:
+        return False, None, str(exc)
+
+
 class EngineAdapter(Protocol):
     engine_id: EngineId
     adapter_api_version: int
@@ -456,6 +543,14 @@ class EngineAdapter(Protocol):
         install: InstallationReport,
         host: HostInventory,
     ) -> RenderedLaunchSpec: ...
+
+    def prepare_artifact(
+        self,
+        req: ArtifactPrepRequest,
+        progress: ProgressSink | None = None,
+    ) -> ArtifactResult: ...
+
+    def probe_runtime(self, instance: RuntimeInstance) -> RuntimeTelemetry: ...
 
 
 def hash_file_sha256(path: Path) -> str:

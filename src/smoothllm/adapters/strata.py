@@ -22,6 +22,8 @@ from typing import Any
 from smoothllm.adapters.base import (
     ADAPTER_API_VERSION,
     DEFAULT_OVERHEAD_RESERVE_BYTES,
+    ArtifactPrepRequest,
+    ArtifactResult,
     CapabilityEntry,
     CapabilityMatrix,
     DeploymentIntent,
@@ -33,12 +35,16 @@ from smoothllm.adapters.base import (
     ModelCompatibility,
     ModelRecord,
     QualificationTier,
+    ProgressSink,
     RenderedLaunchSpec,
     ResourcePlan,
+    RuntimeInstance,
+    RuntimeTelemetry,
     ValidationIssue,
     estimate_kv_cache_bytes,
     hash_file_sha256,
     hash_manifest,
+    probe_http_health,
 )
 from smoothllm.aimee import (
     AimeeNativePolicy,
@@ -515,6 +521,16 @@ class StrataAdapter:
                     )
                 )
 
+        if intent.speculative_method:
+            issues.append(
+                ValidationIssue(
+                    code="unsupported_speculative_method",
+                    field="speculative_method",
+                    message=f"Strata adapter does not support speculative_method {intent.speculative_method!r}",
+                    alternatives=("Omit speculative_method or use llama.cpp / Radiance",),
+                )
+            )
+
         if plan.aimee_native_policy.enabled and not plan.aimee_native_match.supported:
             issues.append(
                 ValidationIssue(
@@ -543,6 +559,8 @@ class StrataAdapter:
         ]
         if intent.extra_options.get("expert_streaming"):
             argv.append("--expert-streaming")
+        if "prefix_cache_ram_mib" in intent.extra_options:
+            argv.extend(["--prefix-cache-ram-mib", str(int(intent.extra_options["prefix_cache_ram_mib"]))])
 
         env: dict[str, str] = {}
         bridge_spec: dict[str, Any] | None = None
@@ -593,4 +611,82 @@ class StrataAdapter:
             effective_config=effective,
             aimee_native_bridge=bridge_spec,
             issues=tuple(issues),
+        )
+
+    def prepare_artifact(
+        self,
+        req: ArtifactPrepRequest,
+        progress: ProgressSink | None = None,
+    ) -> ArtifactResult:
+        geom = infer_strata_geometry(req.model, req.options.get("geometry"))
+        cache_key = hash_manifest(
+            {
+                "engine": "strata",
+                "geometry": geom,
+                "model_id": req.model.id,
+                "local_path": req.model.local_path,
+                "quantization": req.quantization,
+                "target_arch": req.target_arch,
+                "converter_version": req.converter_version,
+            }
+        )
+        is_ready_fmt = req.model.format in ("gguf", "strata")
+        if progress:
+            progress(1, 1, f"Verified Strata {geom} artifact" if is_ready_fmt else f"Planned Strata {geom} pack")
+        if is_ready_fmt:
+            return ArtifactResult(
+                ready=True,
+                engine_id="strata",
+                artifact_path=req.model.local_path,
+                cache_key=cache_key,
+                disk_bytes=req.model.size_bytes,
+                converter_argv=(),
+                notes=(f"Strata geometry {geom} consumes existing {req.model.format} artifact directly.",),
+            )
+        out_path = req.target_dir / f"{req.model.id}-{geom}.strata"
+        conv_argv = (
+            str(self.control_binary),
+            "pack",
+            "--geometry",
+            geom,
+            "--input",
+            req.model.local_path,
+            "--output",
+            str(out_path),
+        )
+        return ArtifactResult(
+            ready=not req.dry_run,
+            engine_id="strata",
+            artifact_path=str(out_path),
+            cache_key=cache_key,
+            disk_bytes=req.model.size_bytes,
+            converter_argv=conv_argv,
+            notes=(f"Planned Strata {geom} pack preparation.",),
+        )
+
+    def probe_runtime(self, instance: RuntimeInstance) -> RuntimeTelemetry:
+        ok, code, detail = probe_http_health(instance.health_url)
+        an_ok: bool | None = None
+        an_code: int | None = None
+        if instance.aimee_native_health_url:
+            an_ok, an_code, an_detail = probe_http_health(instance.aimee_native_health_url)
+            if not an_ok:
+                detail = f"{detail}; aimee-native: {an_detail}"
+        if ok and (an_ok is None or an_ok):
+            readiness = "ready"
+        elif ok and an_ok is False:
+            readiness = "degraded"
+        elif code == 503:
+            readiness = "starting"
+        else:
+            readiness = "stopped"
+        return RuntimeTelemetry(
+            deployment_id=instance.deployment_id,
+            engine_id="strata",
+            reachable=ok,
+            readiness=readiness,
+            health_status_code=code,
+            aimee_native_reachable=an_ok,
+            aimee_native_status_code=an_code,
+            detail=detail,
         )

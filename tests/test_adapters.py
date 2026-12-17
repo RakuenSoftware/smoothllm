@@ -7,7 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from smoothllm.adapters import (
+    ArtifactPrepRequest,
+    RuntimeInstance,
     DeploymentIntent,
     HostDevice,
     HostInventory,
@@ -320,6 +324,152 @@ class TestEngineAdapters(unittest.TestCase):
     def test_registry_has_all_three_p0_engines(self) -> None:
         reg = create_default_registry()
         self.assertEqual({a.engine_id for a in reg.all()}, {"llamacpp", "radiance", "strata"})
+
+    def test_adapters_prepare_artifact_probe_runtime_and_reject_dropped_options(self) -> None:
+        class _HealthHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/health":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+                elif self.path == "/bridge-503":
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b"authority unavailable")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), _HealthHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            reg = create_default_registry()
+            host = HostInventory(
+                devices=(
+                    HostDevice(
+                        device_id="0000:c3:00.0",
+                        vendor="amd",
+                        arch="gfx1100",
+                        name="RX 7900 XTX",
+                        total_vram_bytes=24 * (1024 ** 3),
+                        free_vram_bytes=22 * (1024 ** 3),
+                    ),
+                    HostDevice(
+                        device_id="0000:00:02.0",
+                        vendor="intel",
+                        arch=None,
+                        name="Unknown Intel GPU",
+                        total_vram_bytes=None,
+                        free_vram_bytes=None,
+                    ),
+                ),
+                total_ram_bytes=64 * (1024 ** 3),
+                available_ram_bytes=56 * (1024 ** 3),
+                aimee_native_installed=True,
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                mdl = ModelRecord(
+                    id="mdl-test",
+                    name="gemma4-e4b",
+                    architecture="gemma4",
+                    local_path=str(Path(tmp) / "gemma4-e4b.safetensors"),
+                    size_bytes=4 * (1024 ** 3),
+                    format="safetensors",
+                    metadata={"num_hidden_layers": 42, "hidden_size": 2560, "num_attention_heads": 16, "num_key_value_heads": 8},
+                )
+                for adapter in reg.all():
+                    # 1. prepare_artifact contract with progress callback
+                    events: list[tuple[int, int, str]] = []
+                    art = adapter.prepare_artifact(
+                        ArtifactPrepRequest(model=mdl, target_dir=Path(tmp), dry_run=True),
+                        progress=lambda c, t, m: events.append((c, t, m)),
+                    )
+                    self.assertEqual(art.engine_id, adapter.engine_id)
+                    self.assertTrue(art.cache_key)
+                    self.assertEqual(len(events), 1)
+
+                    # 2. probe_runtime distinguishes ready vs fail-closed 503 bridge
+                    tel_ok = adapter.probe_runtime(
+                        RuntimeInstance(
+                            deployment_id="dep-1",
+                            systemd_unit="smoothllm-deploy@dep-1.service",
+                            health_url=f"http://127.0.0.1:{port}/health",
+                            listen_port=port,
+                        )
+                    )
+                    self.assertTrue(tel_ok.reachable)
+                    self.assertEqual(tel_ok.readiness, "ready")
+
+                    tel_503 = adapter.probe_runtime(
+                        RuntimeInstance(
+                            deployment_id="dep-1",
+                            systemd_unit="smoothllm-deploy@dep-1.service",
+                            health_url=f"http://127.0.0.1:{port}/health",
+                            listen_port=port,
+                            aimee_native_unit="smoothllm-aimee-native@dep-1.service",
+                            aimee_native_health_url=f"http://127.0.0.1:{port}/bridge-503",
+                        )
+                    )
+                    self.assertEqual(tel_503.readiness, "degraded")
+                    self.assertEqual(tel_503.aimee_native_status_code, 503)
+
+                    # 3. Unsupported speculative_method must be rejected, never silently dropped
+                    bad_spec_intent = DeploymentIntent(
+                        deployment_id="dep-spec",
+                        alias="spec-test",
+                        engine_id=adapter.engine_id,
+                        model_id=mdl.id,
+                        device_pool=("0000:c3:00.0",),
+                        speculative_method="magic_unsupported",
+                    )
+                    inst = adapter.probe_installation(host)
+                    plan = adapter.estimate_resources(bad_spec_intent, mdl, host)
+                    rendered = adapter.validate_and_render(bad_spec_intent, mdl, plan, inst, host)
+                    self.assertFalse(rendered.valid)
+                    self.assertIn("unsupported_speculative_method", {i.code for i in rendered.issues})
+
+                # LlamaCpp handles arch=None in describe_capabilities & rejects unknown device_pool IDs
+                llama = reg.get("llamacpp")
+                l_inst = llama.probe_installation(host)
+                l_caps = llama.describe_capabilities(l_inst, host)
+                for entry in l_caps.entries:
+                    self.assertIsInstance(entry.device_arch, str)
+                bad_dev_intent = DeploymentIntent(
+                    deployment_id="dep-baddev",
+                    alias="baddev",
+                    engine_id="llamacpp",
+                    model_id=mdl.id,
+                    device_pool=("0000:ff:ff.0",),
+                )
+                l_plan = llama.estimate_resources(bad_dev_intent, mdl, host)
+                l_spec = llama.validate_and_render(bad_dev_intent, mdl, l_plan, l_inst, host)
+                self.assertFalse(l_spec.valid)
+                self.assertIn("unknown_device", {i.code for i in l_spec.issues})
+
+                # Radiance renders ngram_placement and host_embeddings rather than dropping them
+                rad = reg.get("radiance")
+                r_inst = rad.probe_installation(host)
+                r_intent = DeploymentIntent(
+                    deployment_id="dep-radopts",
+                    alias="radopts",
+                    engine_id="radiance",
+                    model_id=mdl.id,
+                    device_pool=("0000:c3:00.0",),
+                    extra_options={"ngram_placement": "/run/radiance-ngram", "host_embeddings": True},
+                )
+                r_plan = rad.estimate_resources(r_intent, mdl, host)
+                r_spec = rad.validate_and_render(r_intent, mdl, r_plan, r_inst, host)
+                self.assertIn("ngram-placement: /run/radiance-ngram", r_spec.config_files["radiance.yaml"])
+                self.assertIn("host-embeddings: true", r_spec.config_files["radiance.yaml"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
 
 
 if __name__ == "__main__":

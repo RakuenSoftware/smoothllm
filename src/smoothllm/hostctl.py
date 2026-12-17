@@ -8,6 +8,7 @@ allowlists, and zero shell interpolation.
 from __future__ import annotations
 
 import argparse
+import grp
 import json
 import os
 import re
@@ -34,6 +35,7 @@ DEFAULT_NETWORKD_DIR = Path("/etc/systemd/network")
 
 _SHELL_META_RE = re.compile(r"[;&|`$><\\\n\r\x00]")
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_FORBIDDEN_ENV_KEYS = frozenset({"HSA_OVERRIDE_GFX_VERSION", "LD_PRELOAD"})
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SAFE_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$")
 _NETWORK_FILENAME_RE = re.compile(r"^[0-9]{2}-[A-Za-z0-9._-]+\.network$")
@@ -90,6 +92,8 @@ def _render_systemd_env_file(env_map: dict[str, Any] | None, *, extra_vars: dict
             k = str(key)
             if not _ENV_KEY_RE.fullmatch(k):
                 raise ValueError(f"invalid systemd environment variable name {k!r}")
+            if k in _FORBIDDEN_ENV_KEYS:
+                raise PermissionError(f"environment variable {k!r} is forbidden by SmoothLLM runtime policy")
             v = str(val)
             if _SHELL_META_RE.search(v) or '"' in v:
                 raise ValueError(f"environment variable {k!r} contains forbidden characters")
@@ -238,10 +242,25 @@ class HostCtlDispatcher:
         if action == "wol_enable":
             iface = validate_interface_name(str(request.get("interface") or ""))
             argv = ["ethtool", "-s", iface, "wol", "g"]
+            wakeup_path = self.config.system_root / "sys/class/net" / iface / "device/power/wakeup"
             if dry_run:
-                return {"ok": True, "dry_run": True, "argv": argv, "interface": iface}
+                return {"ok": True, "dry_run": True, "argv": argv, "interface": iface, "wakeup_path": str(wakeup_path)}
             rc, out, err = _run_exec(argv, timeout=15.0)
-            return {"ok": rc == 0, "returncode": rc, "stdout": out, "stderr": err, "argv": argv}
+            wakeup_written = False
+            if rc == 0 and wakeup_path.exists():
+                try:
+                    wakeup_path.write_text("enabled\n", encoding="utf-8")
+                    wakeup_written = True
+                except OSError:
+                    wakeup_written = False
+            return {
+                "ok": rc == 0,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
+                "argv": argv,
+                "pci_wakeup_enabled": wakeup_written,
+            }
 
         if action == "network_write":
             filename = validate_networkd_filename(str(request.get("filename") or ""))
@@ -256,6 +275,31 @@ class HostCtlDispatcher:
                 return {"ok": True, "dry_run": True, "path": str(target)}
             _atomic_write(target, content, mode=0o644)
             return {"ok": True, "dry_run": False, "path": str(target)}
+
+        if action == "network_remove":
+            filename = validate_networkd_filename(str(request.get("filename") or ""))
+            target = (self.config.networkd_dir / filename).resolve()
+            base = self.config.networkd_dir.resolve()
+            if target.parent != base:
+                raise PermissionError("path traversal outside networkd directory rejected")
+            if dry_run:
+                return {"ok": True, "dry_run": True, "path": str(target), "would_remove": target.exists()}
+            removed = False
+            if target.exists():
+                target.unlink()
+                removed = True
+            return {"ok": True, "dry_run": False, "path": str(target), "removed": removed}
+
+        if action == "network_reconfigure":
+            iface = validate_interface_name(str(request.get("interface") or ""))
+            cmds = [["networkctl", "reload"], ["networkctl", "reconfigure", iface]]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "commands": cmds, "interface": iface}
+            for cmd in cmds:
+                rc, out, err = _run_exec(cmd, timeout=15.0)
+                if rc != 0:
+                    return {"ok": False, "returncode": rc, "stdout": out, "stderr": err, "argv": cmd}
+            return {"ok": True, "dry_run": False, "commands": cmds, "interface": iface}
 
         if action == "amd_dpm":
             policy = str(request.get("policy") or "")
@@ -357,6 +401,11 @@ class HostCtlDispatcher:
                         if slot_dir.parent == slots_root:
                             slot_dir.mkdir(parents=True, exist_ok=True)
                             os.chmod(slot_dir, 0o770)
+            elif not dry_run and ("aimee_native" in request):
+                an_root = self.config.aimee_native_etc_dir.resolve()
+                stale_an_env = (an_root / f"{dep_id}.env").resolve()
+                if stale_an_env.parent == an_root and stale_an_env.is_file():
+                    stale_an_env.unlink(missing_ok=True)
 
             return {"ok": True, "dry_run": dry_run, "files": written}
 
@@ -482,15 +531,30 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Restrict peer access to specified UID(s) via SO_PEERCRED",
     )
+    parser.add_argument(
+        "--allow-gid",
+        type=int,
+        action="append",
+        help="Restrict peer access to specified GID(s) via SO_PEERCRED",
+    )
+    parser.add_argument(
+        "--allow-group",
+        action="append",
+        help="Restrict peer access to specified Unix group name(s) via SO_PEERCRED",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    gids: list[int] = list(args.allow_gid or [])
+    for group_name in args.allow_group or []:
+        gids.append(grp.getgrnam(group_name).gr_gid)
     cfg = HostCtlConfig(
         socket_path=Path(args.socket),
         allowed_uids=tuple(args.allow_uid) if args.allow_uid else None,
+        allowed_gids=tuple(sorted(set(gids))) if gids else None,
     )
     server = HostCtlServer(cfg)
 

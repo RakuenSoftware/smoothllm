@@ -19,7 +19,9 @@ from smoothllm.adapters import (
     StrataAdapter,
     create_default_registry,
 )
+import os
 from smoothllm.admin_api import AdminConfig, create_server
+from smoothllm.admin_cli import main as admin_cli_main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -491,6 +493,80 @@ class TestManagedInferenceAPI(unittest.TestCase):
                                 msg,
                                 f"OpenAPI route {m_upper} {raw_path} is not implemented in admin_api.py!",
                             )
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_scheduling_resources_exposes_used_vram_bytes_and_cli_bootstrap_user(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "state.db"
+            os.environ["SMOOTHLLM_TEST_BOOTSTRAP_PW"] = "BootstrapPass99!"
+            try:
+                rc = admin_cli_main(
+                    [
+                        "--state-db",
+                        str(db_path),
+                        "--create-user",
+                        "opsadmin",
+                        "--password-env",
+                        "SMOOTHLLM_TEST_BOOTSTRAP_PW",
+                        "--must-change-password",
+                    ]
+                )
+            finally:
+                os.environ.pop("SMOOTHLLM_TEST_BOOTSTRAP_PW", None)
+            self.assertEqual(rc, 0)
+
+            host = HostInventory(
+                devices=(
+                    HostDevice(
+                        device_id="0000:c3:00.0",
+                        vendor="amd",
+                        arch="gfx1100",
+                        name="RX 7900 XTX",
+                        total_vram_bytes=24 * (1024 ** 3),
+                        free_vram_bytes=20 * (1024 ** 3),
+                        unmanaged_used_bytes=4 * (1024 ** 3),
+                    ),
+                ),
+                total_ram_bytes=64 * (1024 ** 3),
+                available_ram_bytes=48 * (1024 ** 3),
+            )
+            cfg = AdminConfig(
+                host="127.0.0.1",
+                port=0,
+                state_db_path=db_path,
+                models_root=root / "models",
+                artifacts_root=root / "artifacts",
+                host_inventory_override=host,
+                cookie_secure=False,
+                allow_mutations=True,
+                active_units_override=set(),
+            )
+            server = create_server(cfg)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                code, hdrs, raw = self._req(
+                    f"{base}/api/v1/auth/login",
+                    method="POST",
+                    body={"username": "opsadmin", "password": "BootstrapPass99!"},
+                )
+                self.assertEqual(code, 200)
+                login_data = json.loads(raw)
+                self.assertTrue(login_data["must_change_password"])
+                cookie_pair = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+                code, _, raw = self._req(f"{base}/api/v1/scheduling/resources", headers={"Cookie": cookie_pair})
+                self.assertEqual(code, 200)
+                res_data = json.loads(raw)
+                dev0 = res_data["devices"][0]
+                self.assertEqual(dev0["used_vram_bytes"], 4 * (1024 ** 3))
+                self.assertEqual(dev0["unmanaged_used_bytes"], 4 * (1024 ** 3))
             finally:
                 server.shutdown()
                 server.server_close()

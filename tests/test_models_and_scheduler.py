@@ -414,5 +414,25 @@ class TestSchedulerAndPowerIntegration(unittest.TestCase):
             self.assertEqual(calls[2]["action"], "systemctl")
             self.assertEqual(calls[2]["unit"], "smoothllm-aimee-native@dep-llama-env.service")
 
+            # If bridge start fails, deployment must surface degraded aimee_native_health (never false ready)
+            sched.stop_deployment(dep["id"], actor="test")
+
+            class _FailBridgeHostCtl:
+                def is_available(self) -> bool:
+                    return True
+
+                def call(self, payload: dict[str, object]) -> dict[str, object]:
+                    if payload.get("action") == "systemctl" and str(payload.get("unit", "")).startswith(
+                        "smoothllm-aimee-native@"
+                    ):
+                        return {"ok": False, "returncode": 1, "stderr": "mTLS profile missing"}
+                    return {"ok": True}
+
+            sched_fail = DeploymentScheduler(store, create_default_registry(), hostctl=_FailBridgeHostCtl())  # type: ignore[arg-type]
+            res_deg = sched_fail.start_deployment(dep["id"], host, actor="test")
+            self.assertTrue(res_deg["ok"])
+            self.assertEqual(res_deg["deployment"]["runtime"]["aimee_native_health"], "degraded")
+            self.assertIn("mTLS profile missing", res_deg["deployment"]["runtime"]["last_error"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Badge,
   Button,
@@ -19,10 +19,20 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   const toast = useToast();
   const state = usePolledResource(() => api.aimeeStatus(), 10000);
 
+  const [dirty, setDirty] = useState(false);
   const [mode, setMode] = useState<"local" | "remote">("local");
   const [endpointHost, setEndpointHost] = useState("127.0.0.1");
   const [endpointPort, setEndpointPort] = useState(8743);
   const [confirmServiceAction, setConfirmServiceAction] = useState<"stop" | "restart" | null>(null);
+
+  useEffect(() => {
+    const enr = state.data?.enrollment;
+    if (!dirty && enr) {
+      setMode(enr.mode === "remote" ? "remote" : "local");
+      setEndpointHost(enr.endpoint_host || "127.0.0.1");
+      setEndpointPort(enr.endpoint_port || 8743);
+    }
+  }, [dirty, state.data]);
 
   const saveEnrollment = async (): Promise<void> => {
     try {
@@ -31,6 +41,7 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
         endpoint_host: endpointHost,
         endpoint_port: endpointPort,
       });
+      setDirty(false);
       toast.success("Updated non-secret Aimee enrollment metadata");
       await state.refresh();
     } catch (err) {
@@ -189,7 +200,10 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
               <select
                 className="sg-select"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as "local" | "remote")}
+                onChange={(e) => {
+                  setDirty(true);
+                  setMode(e.target.value as "local" | "remote");
+                }}
               >
                 <option value="local">Local Appliance Aimee Server (default)</option>
                 <option value="remote">Remote Aimee Server / Shared KB</option>
@@ -199,7 +213,10 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
               <input
                 className="sg-input"
                 value={endpointHost}
-                onChange={(e) => setEndpointHost(e.target.value)}
+                onChange={(e) => {
+                  setDirty(true);
+                  setEndpointHost(e.target.value);
+                }}
               />
             </Field>
             <Field label="mTLS Port">
@@ -207,7 +224,10 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
                 className="sg-input"
                 type="number"
                 value={endpointPort}
-                onChange={(e) => setEndpointPort(Number(e.target.value) || 8743)}
+                onChange={(e) => {
+                  setDirty(true);
+                  setEndpointPort(Number(e.target.value) || 8743);
+                }}
               />
             </Field>
           </div>

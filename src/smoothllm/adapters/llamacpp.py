@@ -17,6 +17,8 @@ from typing import Any
 from smoothllm.adapters.base import (
     ADAPTER_API_VERSION,
     DEFAULT_OVERHEAD_RESERVE_BYTES,
+    ArtifactPrepRequest,
+    ArtifactResult,
     CapabilityEntry,
     CapabilityMatrix,
     DeploymentIntent,
@@ -27,12 +29,16 @@ from smoothllm.adapters.base import (
     ModelCompatibility,
     ModelRecord,
     QualificationTier,
+    ProgressSink,
     RenderedLaunchSpec,
     ResourcePlan,
+    RuntimeInstance,
+    RuntimeTelemetry,
     ValidationIssue,
     estimate_kv_cache_bytes,
     hash_file_sha256,
     hash_manifest,
+    probe_http_health,
 )
 from smoothllm.aimee import (
     DEFAULT_AIMEE_SLOTS_ROOT,
@@ -237,7 +243,7 @@ class LlamaCppAdapter:
                     CapabilityEntry(
                         engine_id="llamacpp",
                         backend="hip",
-                        device_arch=dev.arch,
+                        device_arch=dev.arch or "unknown",
                         feature="gguf_inference",
                         qualification_tier=tier,
                     )
@@ -252,7 +258,7 @@ class LlamaCppAdapter:
                     CapabilityEntry(
                         engine_id="llamacpp",
                         backend="vulkan",
-                        device_arch=dev.arch,
+                        device_arch=dev.arch or "unknown",
                         feature="gguf_inference",
                         qualification_tier=v_tier,
                     )
@@ -264,7 +270,7 @@ class LlamaCppAdapter:
                     CapabilityEntry(
                         engine_id="llamacpp",
                         backend="cuda",
-                        device_arch=dev.arch,
+                        device_arch=dev.arch or "unknown",
                         feature="gguf_inference",
                         qualification_tier="software_verified",
                     )
@@ -458,6 +464,29 @@ class LlamaCppAdapter:
                 )
             )
 
+        if intent.device_pool and host.devices:
+            dev_map = host.devices_by_id()
+            for dev_id in intent.device_pool:
+                if dev_id not in dev_map:
+                    issues.append(
+                        ValidationIssue(
+                            code="unknown_device",
+                            field="device_pool",
+                            message=f"Device {dev_id!r} not found in host inventory.",
+                            alternatives=tuple(dev_map.keys()),
+                        )
+                    )
+
+        if intent.speculative_method and intent.speculative_method.lower() not in ("ngram", "draft"):
+            issues.append(
+                ValidationIssue(
+                    code="unsupported_speculative_method",
+                    field="speculative_method",
+                    message=f"llama.cpp does not support speculative_method {intent.speculative_method!r}",
+                    alternatives=("ngram", "draft"),
+                )
+            )
+
         if plan.aimee_native_policy.enabled and not plan.aimee_native_match.supported:
             issues.append(
                 ValidationIssue(
@@ -492,6 +521,9 @@ class LlamaCppAdapter:
             argv.extend(["-t", str(int(intent.extra_options["threads"]))])
         if "n_gpu_layers" in intent.extra_options:
             argv.extend(["-ngl", str(int(intent.extra_options["n_gpu_layers"]))])
+        if intent.speculative_method and intent.speculative_method.lower() == "ngram":
+            argv.append("--lookup-ngram-min")
+            argv.append("3")
 
         slot_save_dir: Path | None = None
         bridge_spec: dict[str, Any] | None = None
@@ -530,4 +562,75 @@ class LlamaCppAdapter:
             effective_config=effective,
             aimee_native_bridge=bridge_spec,
             issues=tuple(issues),
+        )
+
+    def prepare_artifact(
+        self,
+        req: ArtifactPrepRequest,
+        progress: ProgressSink | None = None,
+    ) -> ArtifactResult:
+        cache_key = hash_manifest(
+            {
+                "engine": "llamacpp",
+                "model_id": req.model.id,
+                "local_path": req.model.local_path,
+                "quantization": req.quantization,
+                "converter_version": req.converter_version,
+            }
+        )
+        is_gguf = req.model.format == "gguf" or req.model.local_path.lower().endswith(".gguf")
+        if progress:
+            progress(1, 1, "Verified GGUF artifact" if is_gguf else "Planned GGUF conversion")
+        if is_gguf:
+            return ArtifactResult(
+                ready=True,
+                engine_id="llamacpp",
+                artifact_path=req.model.local_path,
+                cache_key=cache_key,
+                disk_bytes=req.model.size_bytes,
+                converter_argv=(),
+                notes=("GGUF model consumed natively without conversion.",),
+            )
+        out_path = req.target_dir / f"{req.model.id}-{req.quantization}.gguf"
+        conv_argv = (
+            "/usr/bin/llama-quantize",
+            req.model.local_path,
+            str(out_path),
+            req.quantization,
+        )
+        return ArtifactResult(
+            ready=not req.dry_run,
+            engine_id="llamacpp",
+            artifact_path=str(out_path),
+            cache_key=cache_key,
+            disk_bytes=req.model.size_bytes,
+            converter_argv=conv_argv,
+            notes=("Planned llama.cpp GGUF quantization/conversion.",),
+        )
+
+    def probe_runtime(self, instance: RuntimeInstance) -> RuntimeTelemetry:
+        ok, code, detail = probe_http_health(instance.health_url)
+        an_ok: bool | None = None
+        an_code: int | None = None
+        if instance.aimee_native_health_url:
+            an_ok, an_code, an_detail = probe_http_health(instance.aimee_native_health_url)
+            if not an_ok:
+                detail = f"{detail}; aimee-native: {an_detail}"
+        if ok and (an_ok is None or an_ok):
+            readiness = "ready"
+        elif ok and an_ok is False:
+            readiness = "degraded"
+        elif code == 503:
+            readiness = "starting"
+        else:
+            readiness = "stopped"
+        return RuntimeTelemetry(
+            deployment_id=instance.deployment_id,
+            engine_id="llamacpp",
+            reachable=ok,
+            readiness=readiness,
+            health_status_code=code,
+            aimee_native_reachable=an_ok,
+            aimee_native_status_code=an_code,
+            detail=detail,
         )

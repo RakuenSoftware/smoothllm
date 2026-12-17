@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import asdict, dataclass
 from http import HTTPStatus
@@ -130,6 +131,7 @@ class AdminConfig:
     therock_root: Path = Path("/opt/smoothllm/therock")
     engine_registry: EngineRegistry | None = None
     host_inventory_override: HostInventory | None = None
+    active_units_override: set[str] | None = None
 
 
 def _load_all_tuples(tuples_dir: Path) -> dict[str, dict[str, Any]]:
@@ -216,7 +218,8 @@ class SmoothLLMAdminServer(ThreadingHTTPServer):
             sleep_inhibit_path = troot / "sleep-inhibit.json"
 
         self.store = StateStore(db_path)
-        self.store.reconcile_on_startup(active_units=set())
+        active_units = self._discover_active_managed_units(config)
+        self.store.reconcile_on_startup(active_units=active_units)
         self.auth = AuthManager(
             self.store,
             static_bearer_token=config.auth_token,
@@ -237,6 +240,40 @@ class SmoothLLMAdminServer(ThreadingHTTPServer):
             sleep_inhibit_path=sleep_inhibit_path,
         )
         super().__init__((config.host, config.port), _AdminRequestHandler)
+
+    @staticmethod
+    def _discover_active_managed_units(config: AdminConfig) -> set[str]:
+        if config.active_units_override is not None:
+            return set(config.active_units_override)
+        if config.state_db_path is None or not shutil.which("systemctl"):
+            return set()
+        try:
+            proc = subprocess.run(
+                [
+                    "systemctl",
+                    "list-units",
+                    "--type=service",
+                    "--state=active,activating",
+                    "--no-legend",
+                    "--no-pager",
+                    "smoothllm-deploy@*.service",
+                    "smoothllm-aimee-native@*.service",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return set()
+            units: set[str] = set()
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if parts and parts[0].endswith(".service"):
+                    units.add(parts[0])
+            return units
+        except (OSError, subprocess.TimeoutExpired):
+            return set()
 
     def current_host_inventory(self) -> HostInventory:
         if self.config.host_inventory_override is not None:
@@ -743,6 +780,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 devices_view.append(
                     {
                         **dev.to_dict(),
+                        "used_vram_bytes": dev.unmanaged_used_bytes,
                         "reserved_vram_bytes": reserved,
                         "available_for_admission_bytes": avail,
                     }
@@ -1192,11 +1230,26 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="model.prepare",
+                target_id=model_id,
+                dry_run=bool(body.get("dry_run", False)),
+                detail={"engine": str(body.get("engine") or "radiance")},
+            )
             self._send_json(HTTPStatus.OK, res)
             return
 
         if path == "/api/v1/artifacts/reclaim":
             res = self.server.models.reclaim_unused_artifacts(dry_run=bool(body.get("dry_run", False)))
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="artifact.reclaim",
+                target_id="artifacts",
+                dry_run=bool(body.get("dry_run", False)),
+            )
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -1301,6 +1354,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     actor=principal.actor,
                 )
                 adopted.append(dep)
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="deployment.adopt_radiance",
+                target_id=str(cfg_path),
+                detail={"count": len(adopted)},
+            )
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -1430,6 +1490,12 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             updated = self.server.store.update_operation(
                 op_id, state=next_state, progress_message="Cancellation requested by operator"
             )
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="operation.cancel",
+                target_id=op_id,
+            )
             self._send_json(HTTPStatus.OK, {"operation": updated})
             return
 
@@ -1500,6 +1566,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="benchmark.record",
+                target_id=rec["id"],
+                detail={"engine": rec["engine"], "model_id": rec["model_id"]},
+            )
             self._send_json(HTTPStatus.CREATED, {"benchmark": rec})
             return
 
@@ -1594,6 +1667,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="power.config",
+                target_id=str(self.server.config.power_config_path),
+                dry_run=dry_run,
+            )
             self._send_json(HTTPStatus.OK, result)
             return
 
@@ -1643,23 +1723,75 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'mode' is required"})
                 return
             try:
-                result = configure_interface(
-                    interface=interface,
-                    mode=mode,
-                    address=body.get("address"),
-                    gateway=body.get("gateway"),
-                    dns=body.get("dns"),
-                    metric=body.get("metric"),
-                    dry_run=dry_run,
-                    root=self.server.config.system_root,
-                    networkd_dir=self.server.config.networkd_dir,
-                )
+                if not dry_run and self.server.hostctl.is_available():
+                    plan = configure_interface(
+                        interface=interface,
+                        mode=mode,
+                        address=body.get("address"),
+                        gateway=body.get("gateway"),
+                        dns=body.get("dns"),
+                        metric=body.get("metric"),
+                        dry_run=True,
+                        root=self.server.config.system_root,
+                        networkd_dir=self.server.config.networkd_dir,
+                    )
+                    filename = Path(str(plan["config_path"])).name
+                    if mode == "static":
+                        wres = self.server.hostctl.call(
+                            {
+                                "action": "network_write",
+                                "filename": filename,
+                                "content": str(plan["config_content"]),
+                                "dry_run": False,
+                            }
+                        )
+                    else:
+                        wres = self.server.hostctl.call(
+                            {
+                                "action": "network_remove",
+                                "filename": filename,
+                                "dry_run": False,
+                            }
+                        )
+                    if not wres.get("ok"):
+                        raise RuntimeError(str(wres.get("error") or wres.get("stderr") or "network config write failed"))
+                    rres = self.server.hostctl.call(
+                        {"action": "network_reconfigure", "interface": interface, "dry_run": False}
+                    )
+                    if not rres.get("ok"):
+                        raise RuntimeError(str(rres.get("stderr") or rres.get("error") or "networkctl reconfigure failed"))
+                    result = {
+                        **plan,
+                        "dry_run": False,
+                        "delegated_via_hostctl": True,
+                        **({"removed": bool(wres.get("removed"))} if mode == "dhcp" else {}),
+                    }
+                else:
+                    result = configure_interface(
+                        interface=interface,
+                        mode=mode,
+                        address=body.get("address"),
+                        gateway=body.get("gateway"),
+                        dns=body.get("dns"),
+                        metric=body.get("metric"),
+                        dry_run=dry_run,
+                        root=self.server.config.system_root,
+                        networkd_dir=self.server.config.networkd_dir,
+                    )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             except (RuntimeError, OSError) as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="network.configure",
+                target_id=interface,
+                dry_run=dry_run,
+                detail={"mode": mode},
+            )
             self._send_json(HTTPStatus.OK, result)
             return
 
@@ -1689,6 +1821,13 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except (RuntimeError, OSError) as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="radiance.configure",
+                target_id=str(self.server.config.radiance_config_path),
+                dry_run=dry_run,
+            )
             self._send_json(HTTPStatus.OK, result)
             return
 
@@ -1873,6 +2012,12 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="model.delete",
+                target_id=model_id,
+            )
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -1901,6 +2046,12 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not self.server.store.delete_schedule(sched_id):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"schedule '{sched_id}' not found"})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="schedule.delete",
+                target_id=sched_id,
+            )
             self._send_json(HTTPStatus.OK, {"deleted": True, "schedule_id": sched_id})
             return
 

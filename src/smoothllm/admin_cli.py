@@ -10,11 +10,11 @@ from pathlib import Path
 
 from smoothllm import __version__
 from smoothllm.admin_api import AdminConfig, create_server
-from smoothllm.auth import DEFAULT_SESSION_IDLE_SECONDS
+from smoothllm.auth import DEFAULT_SESSION_IDLE_SECONDS, AuthManager
 from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET
 from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS
-from smoothllm.state import DEFAULT_STATE_DB_PATH
+from smoothllm.state import DEFAULT_STATE_DB_PATH, StateStore
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -79,12 +79,56 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow mutating API operations (read-only by default)",
     )
+    parser.add_argument(
+        "--create-user",
+        metavar="USERNAME",
+        help="Create or update a SmoothGUI login user in state.db and exit (reads password from --password-env or stdin)",
+    )
+    parser.add_argument(
+        "--password-env",
+        metavar="ENV_VAR",
+        help="Environment variable containing the password for --create-user (never logged)",
+    )
+    parser.add_argument(
+        "--user-role",
+        default="admin",
+        choices=("admin", "operator"),
+        help="Role for --create-user (default: admin)",
+    )
+    parser.add_argument(
+        "--must-change-password",
+        action="store_true",
+        help="Require password rotation on first SmoothGUI login for --create-user",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.create_user:
+        if args.password_env:
+            password = os.environ.get(args.password_env, "")
+        else:
+            password = sys.stdin.readline().rstrip("\r\n")
+        store = StateStore(Path(args.state_db))
+        auth = AuthManager(store, idle_timeout_seconds=args.session_idle_timeout)
+        user = auth.create_or_update_user(
+            args.create_user,
+            password,
+            role=args.user_role,
+            must_change_password=args.must_change_password,
+        )
+        store.record_audit_event(
+            actor="cli",
+            source="cli",
+            action="auth.user.upsert",
+            target_id=user["username"],
+            detail={"role": user["role"], "must_change_password": user["must_change_password"]},
+        )
+        print(f"Updated SmoothLLM user '{user['username']}' (role={user['role']})")
+        return 0
 
     profile_dirs = (Path(args.profile_dir),) if args.profile_dir else DEFAULT_PROFILE_DIRS
     config = AdminConfig(

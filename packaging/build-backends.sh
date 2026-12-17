@@ -203,6 +203,29 @@ for path in sorted(backends_dir.glob("*.json")):
                 f"License: {pkg.get('license', data['license'])}\n"
             )
             (doc_dir / "copyright").write_text(copyright_text, encoding="utf-8")
+            pkg_license = pkg.get("license", data["license"])
+            src_url = data.get("corresponding_source_url", data["upstream_repo"])
+            (doc_dir / "NOTICE").write_text(
+                f"SmoothLLM package: {name}\n"
+                f"Upstream component: {comp} ({tag} @ {commit})\n"
+                f"License: {pkg_license}\n"
+                f"Corresponding source: {src_url}\n",
+                encoding="utf-8",
+            )
+            if pkg_license == "AGPL-3.0-only":
+                (doc_dir / "LICENSE").write_text(
+                    f"GNU AFFERO GENERAL PUBLIC LICENSE Version 3 (AGPL-3.0-only)\n"
+                    f"Corresponding source archive: {src_url}\n"
+                    f"Full license text: https://www.gnu.org/licenses/agpl-3.0.txt\n",
+                    encoding="utf-8",
+                )
+                (doc_dir / "THIRD_PARTY_NOTICES.md").write_text(
+                    f"# Third-Party Notices ({name})\n\n"
+                    f"- Component: `{comp}` (`{tag}`, commit `{commit}`)\n"
+                    f"- License: `AGPL-3.0-only`\n"
+                    f"- Corresponding Source: {src_url}\n",
+                    encoding="utf-8",
+                )
             (doc_dir / "spdx.json").write_text(
                 json.dumps(
                     {

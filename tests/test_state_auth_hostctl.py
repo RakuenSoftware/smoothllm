@@ -399,6 +399,39 @@ class TestHostCtl(unittest.TestCase):
                     }
                 )
 
+            # Reject forbidden HSA_OVERRIDE_GFX_VERSION / LD_PRELOAD env overrides (ADR-0003 / ADR-0006)
+            with self.assertRaises(PermissionError):
+                disp.dispatch(
+                    {
+                        "action": "write_deployment_spec",
+                        "deployment_id": "dep-spoof",
+                        "argv": ["/usr/bin/radiance"],
+                        "env": {"HSA_OVERRIDE_GFX_VERSION": "11.0.0"},
+                    }
+                )
+
+            # Disabling aimee_native cleans up stale aimee-native env file
+            res_off = disp.dispatch(
+                {
+                    "action": "write_deployment_spec",
+                    "deployment_id": "dep-llama1",
+                    "argv": ["/usr/bin/llama-server", "--port", "8081"],
+                    "aimee_native": None,
+                }
+            )
+            self.assertTrue(res_off["ok"])
+            self.assertFalse((cfg.aimee_native_etc_dir / "dep-llama1.env").exists())
+
+            # Network remove & reconfigure dry-run allowlist checks
+            net_rm = disp.dispatch(
+                {"action": "network_remove", "filename": "05-smoothllm-eth0.network", "dry_run": True}
+            )
+            self.assertTrue(net_rm["ok"])
+            net_reconf = disp.dispatch(
+                {"action": "network_reconfigure", "interface": "eth0", "dry_run": True}
+            )
+            self.assertTrue(net_reconf["ok"])
+
 
 class TestAimeeCore(unittest.TestCase):
     def test_all_six_canonical_models_match_default_on(self) -> None:

@@ -520,11 +520,23 @@ class DeploymentScheduler:
                         last_error=str(eng_res.get("stderr") or eng_res.get("error") or "start failed"),
                     )
                     return {"ok": False, "actions": actions, "deployment": self.store.get_deployment(deployment_id)}
+                bridge_health = "ready" if bridge else "disabled"
+                bridge_error = ""
                 if bridge:
                     br_res = self.hostctl.call(
                         {"action": "systemctl", "subaction": "start", "unit": bridge["systemd_unit"]}
                     )
                     actions.append(br_res)
+                    if not br_res.get("ok"):
+                        bridge_health = "degraded"
+                        bridge_error = str(
+                            br_res.get("stderr")
+                            or br_res.get("error")
+                            or "aimee-native bridge start failed"
+                        )
+            else:
+                bridge_health = "ready" if bridge else "disabled"
+                bridge_error = ""
 
             self.store.update_deployment_state(deployment_id, "ready")
             self.store.update_deployment_runtime(
@@ -534,8 +546,8 @@ class DeploymentScheduler:
                 actual_vram_bytes=int(plan["total_vram_bytes"]),
                 actual_ram_bytes=int(plan["host_ram_bytes"]),
                 aimee_native_unit=bridge["systemd_unit"] if bridge else "",
-                aimee_native_health="ready" if bridge else "disabled",
-                last_error="",
+                aimee_native_health=bridge_health,
+                last_error=bridge_error,
             )
             self.store.record_audit_event(
                 actor=actor,

@@ -150,6 +150,8 @@ class TestSmoothGUIAlignment(unittest.TestCase):
         fallback = (REPO_ROOT / "ui/index.html").read_text(encoding="utf-8")
         self.assertIn("Emergency Recovery", fallback)
         self.assertIn("SmoothLLM", fallback)
+        self.assertIn('href="./style.css"', fallback)
+        self.assertIn('src="./app.js"', fallback)
 
     def test_all_tsx_imports_and_props_match_vendored_smoothgui_0_13_0_dts(self) -> None:
         self.assertTrue(VENDOR_TGZ.is_file(), "vendored smoothgui 0.13.0 tarball missing")

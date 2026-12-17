@@ -19,6 +19,8 @@ from typing import Any
 from smoothllm.adapters.base import (
     ADAPTER_API_VERSION,
     DEFAULT_OVERHEAD_RESERVE_BYTES,
+    ArtifactPrepRequest,
+    ArtifactResult,
     CapabilityEntry,
     CapabilityMatrix,
     DeploymentIntent,
@@ -30,12 +32,16 @@ from smoothllm.adapters.base import (
     ModelCompatibility,
     ModelRecord,
     QualificationTier,
+    ProgressSink,
     RenderedLaunchSpec,
     ResourcePlan,
+    RuntimeInstance,
+    RuntimeTelemetry,
     ValidationIssue,
     estimate_kv_cache_bytes,
     hash_file_sha256,
     hash_manifest,
+    probe_http_health,
 )
 from smoothllm.aimee import (
     AimeeNativePolicy,
@@ -549,6 +555,40 @@ class RadianceAdapter:
                     )
                 )
 
+        if intent.speculative_method and intent.speculative_method.lower() not in ("mtp", "ngram"):
+            issues.append(
+                ValidationIssue(
+                    code="unsupported_speculative_method",
+                    field="speculative_method",
+                    message=f"Radiance does not support speculative_method {intent.speculative_method!r}",
+                    alternatives=("mtp", "ngram"),
+                )
+            )
+
+        if "prefix_resume" in intent.extra_options:
+            pr = str(intent.extra_options["prefix_resume"])
+            if pr not in ("nearest", "exact", "off"):
+                issues.append(
+                    ValidationIssue(
+                        code="invalid_option_value",
+                        field="prefix_resume",
+                        message=f"Invalid Radiance prefix_resume {pr!r}",
+                        alternatives=("nearest", "exact", "off"),
+                    )
+                )
+
+        if "checkpoint_policy" in intent.extra_options:
+            cp = str(intent.extra_options["checkpoint_policy"])
+            if cp not in ("tip-only", "interval", "off"):
+                issues.append(
+                    ValidationIssue(
+                        code="invalid_option_value",
+                        field="checkpoint_policy",
+                        message=f"Invalid Radiance checkpoint_policy {cp!r}",
+                        alternatives=("tip-only", "interval", "off"),
+                    )
+                )
+
         if plan.aimee_native_policy.enabled and not plan.aimee_native_match.supported:
             issues.append(
                 ValidationIssue(
@@ -560,6 +600,7 @@ class RadianceAdapter:
             )
 
         # Render structured YAML for this managed deployment under /etc/smoothllm/deployments/<id>/radiance.yaml
+        tp_val = int(intent.extra_options.get("tp", len(het.tp_ranks) if het else max(1, len(intent.device_pool))))
         yaml_lines = [
             "server:",
             "  host: 127.0.0.1",
@@ -570,11 +611,14 @@ class RadianceAdapter:
             f"    kv-cache-dtype: {intent.kv_cache_dtype.lower()}",
             f"    max-num-seqs: {intent.max_num_seqs}",
             f"    max-model-len: {intent.max_tokens_per_seq}",
-            f"    tp: {len(het.tp_ranks) if het else max(1, len(intent.device_pool))}",
+            f"    tp: {tp_val}",
         ]
         if het and het.is_heterogeneous:
-            yaml_lines.append(f"    ep: {len(het.ep_ranks)}")
+            ep_val = int(intent.extra_options.get("ep", len(het.ep_ranks)))
+            yaml_lines.append(f"    ep: {ep_val}")
             yaml_lines.append(f"    devices: [{', '.join(intent.device_pool)}]")
+        elif "ep" in intent.extra_options:
+            yaml_lines.append(f"    ep: {int(intent.extra_options['ep'])}")
 
         injected_aimee: dict[str, Any] = {}
         bridge_spec: dict[str, Any] | None = None
@@ -595,11 +639,13 @@ class RadianceAdapter:
                 ckpt_slots = int(
                     intent.extra_options.get("checkpoint_slots", plan.aimee_native_match.checkpoint_slots)
                 )
-                yaml_lines.append("    prefix-resume: nearest")
-                yaml_lines.append("    checkpoint-policy: tip-only")
+                pr_val = str(intent.extra_options.get("prefix_resume", "nearest"))
+                cp_val = str(intent.extra_options.get("checkpoint_policy", "tip-only"))
+                yaml_lines.append(f"    prefix-resume: {pr_val}")
+                yaml_lines.append(f"    checkpoint-policy: {cp_val}")
                 yaml_lines.append(f"    checkpoint-slots: {ckpt_slots}")
-                injected_aimee["prefix-resume"] = "nearest"
-                injected_aimee["checkpoint-policy"] = "tip-only"
+                injected_aimee["prefix-resume"] = pr_val
+                injected_aimee["checkpoint-policy"] = cp_val
                 injected_aimee["checkpoint-slots"] = ckpt_slots
 
             bridge_spec = build_aimee_native_bridge_spec(
@@ -613,6 +659,19 @@ class RadianceAdapter:
 
         if "load_workers" in intent.extra_options:
             yaml_lines.append(f"    load-workers: {int(intent.extra_options['load_workers'])}")
+        if "ngram_placement" in intent.extra_options:
+            yaml_lines.append(f"    ngram-placement: {intent.extra_options['ngram_placement']}")
+        if "host_embeddings" in intent.extra_options:
+            yaml_lines.append(f"    host-embeddings: {'true' if intent.extra_options['host_embeddings'] else 'false'}")
+        if not bridge_spec:
+            if "prefix_cache_mib" in intent.extra_options:
+                yaml_lines.append(f"    prefix-cache-mib: {int(intent.extra_options['prefix_cache_mib'])}")
+            if "prefix_resume" in intent.extra_options:
+                yaml_lines.append(f"    prefix-resume: {intent.extra_options['prefix_resume']}")
+            if "checkpoint_policy" in intent.extra_options:
+                yaml_lines.append(f"    checkpoint-policy: {intent.extra_options['checkpoint_policy']}")
+            if "checkpoint_slots" in intent.extra_options:
+                yaml_lines.append(f"    checkpoint-slots: {int(intent.extra_options['checkpoint_slots'])}")
 
         rendered_yaml = "\n".join(yaml_lines) + "\n"
         cfg_path = self.deployments_etc_dir / intent.deployment_id / "radiance.yaml"
@@ -652,4 +711,83 @@ class RadianceAdapter:
             effective_config=effective,
             aimee_native_bridge=bridge_spec,
             issues=tuple(issues),
+        )
+
+    def prepare_artifact(
+        self,
+        req: ArtifactPrepRequest,
+        progress: ProgressSink | None = None,
+    ) -> ArtifactResult:
+        cache_key = hash_manifest(
+            {
+                "engine": "radiance",
+                "model_id": req.model.id,
+                "local_path": req.model.local_path,
+                "quantization": req.quantization,
+                "target_arch": req.target_arch,
+                "converter_version": req.converter_version,
+                "options": req.options,
+            }
+        )
+        is_rad = req.model.format == "rad" or req.model.local_path.lower().endswith(".rad")
+        if progress:
+            progress(1, 1, "Verified native RAD artifact" if is_rad else "Planned RAD conversion")
+        if is_rad:
+            return ArtifactResult(
+                ready=True,
+                engine_id="radiance",
+                artifact_path=req.model.local_path,
+                cache_key=cache_key,
+                disk_bytes=req.model.size_bytes,
+                converter_argv=(),
+                notes=("Native RAD artifact consumed directly without conversion.",),
+            )
+        out_path = req.target_dir / f"{req.model.id}-{req.quantization}-{req.target_arch}.rad"
+        conv_argv = (
+            str(self.binary_path),
+            "convert",
+            "--input",
+            req.model.local_path,
+            "--output",
+            str(out_path),
+            "--quant",
+            req.quantization,
+            "--arch",
+            req.target_arch,
+        )
+        return ArtifactResult(
+            ready=not req.dry_run,
+            engine_id="radiance",
+            artifact_path=str(out_path),
+            cache_key=cache_key,
+            disk_bytes=int(req.model.size_bytes * 1.15),
+            converter_argv=conv_argv,
+            notes=("Planned Radiance native RAD conversion.",),
+        )
+
+    def probe_runtime(self, instance: RuntimeInstance) -> RuntimeTelemetry:
+        ok, code, detail = probe_http_health(instance.health_url)
+        an_ok: bool | None = None
+        an_code: int | None = None
+        if instance.aimee_native_health_url:
+            an_ok, an_code, an_detail = probe_http_health(instance.aimee_native_health_url)
+            if not an_ok:
+                detail = f"{detail}; aimee-native: {an_detail}"
+        if ok and (an_ok is None or an_ok):
+            readiness = "ready"
+        elif ok and an_ok is False:
+            readiness = "degraded"
+        elif code == 503:
+            readiness = "starting"
+        else:
+            readiness = "stopped"
+        return RuntimeTelemetry(
+            deployment_id=instance.deployment_id,
+            engine_id="radiance",
+            reachable=ok,
+            readiness=readiness,
+            health_status_code=code,
+            aimee_native_reachable=an_ok,
+            aimee_native_status_code=an_code,
+            detail=detail,
         )

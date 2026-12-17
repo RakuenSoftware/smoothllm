@@ -93,7 +93,7 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("SMOOTHLLM_ADMIN_HOST=127.0.0.1", unit)
         self.assertIn("SMOOTHLLM_ADMIN_PORT=8420", unit)
         self.assertIn("SMOOTHLLM_ADMIN_EXTRA_ARGS", unit)
-        self.assertIn("ReadWritePaths=/etc/smoothllm /etc/systemd/network", unit)
+        self.assertIn("ReadWritePaths=/etc/smoothllm /var/lib/smoothllm /run/smoothllm", unit)
         self.assertIn("RuntimeDirectory=smoothllm", unit)
         self.assertIn("--ui-dir", unit)
 
@@ -158,6 +158,16 @@ class TestPackaging(unittest.TestCase):
         control = (REPO_ROOT / "debian/control").read_text(encoding="utf-8")
         tools_stanza = control.split("Package: smoothllm-ui")[0]
         self.assertIn("adduser", tools_stanza)
+
+        admin_unit = (REPO_ROOT / "packaging/systemd/smoothllm-admin.service").read_text(encoding="utf-8")
+        self.assertNotIn("/etc/systemd/network", admin_unit)
+
+        hostctl_unit = (REPO_ROOT / "packaging/systemd/smoothllm-hostctl.service").read_text(encoding="utf-8")
+        self.assertIn("--allow-group smoothllm-admin", hostctl_unit)
+
+        build_backends = (REPO_ROOT / "packaging/build-backends.sh").read_text(encoding="utf-8")
+        self.assertIn('"NOTICE"', build_backends)
+        self.assertIn('"THIRD_PARTY_NOTICES.md"', build_backends)
 
 if __name__ == "__main__":
     unittest.main()
