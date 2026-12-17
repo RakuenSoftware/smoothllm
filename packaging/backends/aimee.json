@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "component": "aimee",
+  "upstream_repo": "https://github.com/RakuenSoftware/aimee",
+  "upstream_tag": "v1.2.2",
+  "upstream_commit": "0fde75a39901b297bb7cc83b12e4082af6cad62b",
+  "license": "AGPL-3.0-only",
+  "agpl_isolated_packages": true,
+  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee/tree/v1.2.2",
+  "license_files": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "architecture": "amd64",
+  "build_system": "cmake",
+  "packages": [
+    {
+      "name": "smoothllm-aimee-cli",
+      "role": "cli",
+      "license": "AGPL-3.0-only",
+      "description": "Pinned Aimee thin C CLI (/usr/bin/aimee, zero DB linkage) for enrollment, MCP, and hooks",
+      "depends": ["libc6", "libssl3t64", "libcurl4t64"],
+      "binaries": ["/usr/bin/aimee"],
+      "doc_files": [
+        "/usr/share/doc/smoothllm-aimee-cli/copyright",
+        "/usr/share/doc/smoothllm-aimee-cli/LICENSE",
+        "/usr/share/doc/smoothllm-aimee-cli/THIRD_PARTY_NOTICES.md"
+      ]
+    },
+    {
+      "name": "smoothllm-aimee-server",
+      "role": "server",
+      "license": "AGPL-3.0-only",
+      "description": "First-class local Aimee Server appliance integration (:8743 mTLS API, :8443 SmoothGUI web UI, PostgreSQL 18 / pgvector, bekko-a25m embedder)",
+      "depends": ["libc6", "libssl3t64", "postgresql", "smoothllm-aimee-cli (= ${binary:Version})"],
+      "binaries": ["/usr/bin/aimee-server"],
+      "systemd_units": ["smoothllm-aimee-server.service"],
+      "ports": {"mtls_api": 8743, "web_ui": 8443},
+      "doc_files": [
+        "/usr/share/doc/smoothllm-aimee-server/copyright",
+        "/usr/share/doc/smoothllm-aimee-server/LICENSE",
+        "/usr/share/doc/smoothllm-aimee-server/THIRD_PARTY_NOTICES.md"
+      ]
+    }
+  ],
+  "smoke_checks": [
+    "aimee --version"
+  ],
+  "security_invariants": {
+    "mtls_profile_dir": "/var/lib/smoothllm/aimee-client",
+    "mtls_file_mode": "0600",
+    "store_secrets_in_smoothllm_sqlite": false
+  }
+}

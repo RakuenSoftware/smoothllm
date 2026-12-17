@@ -1,16 +1,22 @@
 [Unit]
-Description=SmoothLLM Administration & Diagnostics Web UI and API
+Description=SmoothLLM Administration & Managed Inference Web UI and API
 Documentation=https://github.com/RakuenSoftware/smoothllm
-After=network.target
+After=network.target smoothllm-hostctl.service
+Wants=smoothllm-hostctl.service
 
 [Service]
 Type=simple
+User=smoothllm-admin
+Group=smoothllm-admin
+SupplementaryGroups=render
 Environment=SMOOTHLLM_ADMIN_HOST=127.0.0.1
 Environment=SMOOTHLLM_ADMIN_PORT=8420
 Environment=SMOOTHLLM_ADMIN_UI_DIR=/usr/share/smoothllm/ui
+Environment=SMOOTHLLM_STATE_DB=/var/lib/smoothllm/state.db
+Environment=SMOOTHLLM_HOSTCTL_SOCKET=/run/smoothllm/hostctl.sock
 Environment=SMOOTHLLM_ADMIN_EXTRA_ARGS=
 EnvironmentFile=-/etc/default/smoothllm-admin
-ExecStart=/usr/bin/smoothllm-admin --host ${SMOOTHLLM_ADMIN_HOST} --port ${SMOOTHLLM_ADMIN_PORT} --ui-dir ${SMOOTHLLM_ADMIN_UI_DIR} ${SMOOTHLLM_ADMIN_EXTRA_ARGS}
+ExecStart=/usr/bin/smoothllm-admin --host ${SMOOTHLLM_ADMIN_HOST} --port ${SMOOTHLLM_ADMIN_PORT} --ui-dir ${SMOOTHLLM_ADMIN_UI_DIR} --state-db ${SMOOTHLLM_STATE_DB} --hostctl-socket ${SMOOTHLLM_HOSTCTL_SOCKET} $SMOOTHLLM_ADMIN_EXTRA_ARGS
 Restart=on-failure
 RestartSec=3
 
@@ -21,9 +27,12 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/
-ReadWritePaths=/etc/smoothllm /etc/systemd/network
+ReadWritePaths=/etc/smoothllm /var/lib/smoothllm /run/smoothllm
 StateDirectory=smoothllm
-StateDirectoryMode=0750
+StateDirectoryMode=0751
+RuntimeDirectory=smoothllm
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 
 [Install]
 WantedBy=multi-user.target

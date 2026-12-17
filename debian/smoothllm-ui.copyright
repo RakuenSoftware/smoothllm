@@ -1,0 +1,26 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: smoothllm-ui
+Source: https://github.com/RakuenSoftware/smoothllm
+
+Files: *
+Copyright: 2026 RakuenSoftware
+License: AGPL-3.0-only
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU Affero General Public License as published by
+ the Free Software Foundation, version 3 only.
+ .
+ Corresponding source for SmoothLLM:
+   https://github.com/RakuenSoftware/smoothllm
+ .
+ See /usr/share/doc/smoothllm-ui/LICENSE for the full license text.
+
+Files: @rakuensoftware/smoothgui (0.13.0)
+Copyright: 2026 RakuenSoftware
+License: AGPL-3.0-only
+ Compiled bundle incorporates @rakuensoftware/smoothgui 0.13.0
+ (SHA-256: fd967d8b9ff5957dfa7004ec2a10701d890cb3970534bfd79a325cb32ce4c3b5).
+ .
+ Corresponding source for SmoothGUI:
+   https://github.com/RakuenSoftware/smoothgui
+ .
+ See /usr/share/doc/smoothllm-ui/LICENSE for the full license text.

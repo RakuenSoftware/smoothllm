@@ -194,6 +194,7 @@ class TestAdminAPI(unittest.TestCase):
                     "/api/v1/diagnostics",
                     "/api/v1/manifest",
                     "/api/v1/topology",
+                    "/api/v1/inventory",
                     "/api/v1/apt",
                     "/api/v1/network",
                     "/api/v1/network/configure",
@@ -233,6 +234,31 @@ class TestAdminAPI(unittest.TestCase):
                     )
                     self.assertEqual(status, 403, msg=f"expected 403 for {mut_path}")
                     self.assertIn("mutation disabled", err["error"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_inventory_uses_configured_root_and_auth_in_read_only_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meminfo = root / "proc/meminfo"
+            meminfo.parent.mkdir()
+            meminfo.write_text("MemTotal: 1048576 kB\n", encoding="utf-8")
+            server = create_server(AdminConfig(port=0, auth_token="inventory-token", system_root=root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/v1/inventory"
+            try:
+                self.assertEqual(self._request(url)[0], 401)
+                self.assertEqual(self._request(url, token="wrong")[0], 403)
+                status, snapshot = self._request(url, token="inventory-token")
+                self.assertEqual(status, 200)
+                self.assertEqual(snapshot, {
+                    "total_ram_bytes": 2**30,
+                    "available_ram_bytes": None,
+                    "devices": [],
+                })
             finally:
                 server.shutdown()
                 server.server_close()

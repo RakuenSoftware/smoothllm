@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# smoothiso hook: emit package list for SmoothLLM headless Milestone 0.1 image.
+# smoothiso hook: emit package list for SmoothLLM headless appliance image.
 # Never installs unpinned metapackages (linux-image-smoothkernel, amdrocm)
 # or external amdgpu-dkms.
 set -euo pipefail
@@ -28,6 +28,9 @@ PACKAGES=(
   "jq"
   "openssh-server"
 
+  # SmoothGUI web console (ADR-0003 / ADR-0005)
+  "smoothllm-ui"
+
   # Vulkan / RADV + AMD firmware (pinned to trixie-backports via 90-smoothllm-pins.pref)
   "mesa-vulkan-drivers"
   "libvulkan1"
@@ -39,6 +42,15 @@ PACKAGES=(
 
 if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
   PACKAGES+=("${SMOOTHLLM_ROCM_RUNTIME}")
+fi
+
+# First-class Aimee & aimee-native appliance defaults (ADR-0003 / ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)
+if [[ "${SMOOTHLLM_INCLUDE_AIMEE:-1}" == "1" ]]; then
+  PACKAGES+=(
+    "smoothllm-aimee-cli"
+    "smoothllm-aimee-server"
+    "smoothllm-aimee-native"
+  )
 fi
 
 printf '%s\n' "${PACKAGES[@]}"

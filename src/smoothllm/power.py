@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -241,6 +243,8 @@ class PowerConfig:
     stop_services_before_sleep: list[str] = field(default_factory=lambda: ["radiance.service"])
     pre_sleep_settle_s: float = 3.0
     post_resume_settle_s: float = 1.0
+    drain_timeout_s: float = 15.0
+    bridge_ready_timeout_s: float = 60.0
     pre_warm_paths: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -257,6 +261,8 @@ class PowerConfig:
             "stop_services_before_sleep": list(self.stop_services_before_sleep),
             "pre_sleep_settle_s": self.pre_sleep_settle_s,
             "post_resume_settle_s": self.post_resume_settle_s,
+            "drain_timeout_s": self.drain_timeout_s,
+            "bridge_ready_timeout_s": self.bridge_ready_timeout_s,
             "pre_warm_paths": list(self.pre_warm_paths),
         }
 
@@ -291,6 +297,8 @@ class PowerConfig:
             stop_services_before_sleep=[s.strip() for s in raw_services if s.strip()],
             pre_sleep_settle_s=float(data.get("pre_sleep_settle_s", ref.pre_sleep_settle_s)),
             post_resume_settle_s=float(data.get("post_resume_settle_s", ref.post_resume_settle_s)),
+            drain_timeout_s=float(data.get("drain_timeout_s", ref.drain_timeout_s)),
+            bridge_ready_timeout_s=float(data.get("bridge_ready_timeout_s", ref.bridge_ready_timeout_s)),
             pre_warm_paths=[p.strip() for p in raw_pre_warm if p.strip()],
         )
         validate_power_config(cfg)
@@ -328,6 +336,10 @@ def validate_power_config(config: PowerConfig) -> None:
         raise ValueError("pre_sleep_settle_s must be >= 0.0")
     if config.post_resume_settle_s < 0.0:
         raise ValueError("post_resume_settle_s must be >= 0.0")
+    if config.drain_timeout_s < 0.0:
+        raise ValueError("drain_timeout_s must be >= 0.0")
+    if config.bridge_ready_timeout_s < 0.0:
+        raise ValueError("bridge_ready_timeout_s must be >= 0.0")
     for p in config.pre_warm_paths:
         if not isinstance(p, str) or not p.strip():
             raise ValueError(f"invalid pre_warm_paths entry: {p!r}")
@@ -604,13 +616,99 @@ def pre_warm_page_cache(paths: list[str]) -> list[str]:
     return warmed
 
 
+
+DEFAULT_SLEEP_INHIBIT_REL = "run/smoothllm/sleep-inhibit.json"
+
+
+def read_sleep_inhibit_state(root: Path = Path("/")) -> dict[str, Any] | None:
+    """Read unified sleep inhibition state emitted by smoothllm-admin (ADR-0004)."""
+    path = root / DEFAULT_SLEEP_INHIBIT_REL
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def order_services_for_pre_sleep_stop(services: list[str]) -> list[str]:
+    """Ensure aimee-native bridges are always stopped BEFORE upstream inference engines (ADR-0004/0007)."""
+    bridges: list[str] = []
+    engines: list[str] = []
+    seen: set[str] = set()
+    for svc in services:
+        if svc in seen:
+            continue
+        seen.add(svc)
+        if svc.startswith("smoothllm-aimee-native@") or svc.startswith("aimee-native-"):
+            bridges.append(svc)
+        else:
+            engines.append(svc)
+    return [*bridges, *engines]
+
+
+order_services_for_suspend = order_services_for_pre_sleep_stop
+
+
+def _probe_http_ready(url: str, timeout: float = 1.5) -> bool:
+    """Return True when an upstream loopback inference health probe returns HTTP 2xx."""
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= int(getattr(resp, "status", 200)) < 300
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
+        return False
+
+
+def wait_for_inference_drain(
+    ports: list[int],
+    *,
+    timeout_s: float,
+    root: Path = Path("/"),
+    poll_interval_s: float = 0.25,
+) -> dict[str, Any]:
+    """Gracefully wait for active inference TCP connections to drain before suspend (ADR-0004)."""
+    drain_ports = sorted({int(p) for p in ports if int(p) != 22})
+    if not drain_ports or timeout_s <= 0.0:
+        return {"drained": True, "elapsed_s": 0.0, "remaining_connections": {}}
+    t0 = time.monotonic()
+    deadline = t0 + timeout_s
+    while True:
+        active = count_active_tcp_connections(drain_ports, root=root)
+        if not active:
+            return {"drained": True, "elapsed_s": round(time.monotonic() - t0, 3), "remaining_connections": {}}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return {
+                "drained": False,
+                "elapsed_s": round(time.monotonic() - t0, 3),
+                "remaining_connections": active,
+            }
+        time.sleep(min(poll_interval_s, remaining))
+
+
+def _is_aimee_bridge_unit(unit: str) -> bool:
+    return unit.startswith("smoothllm-aimee-native@") or unit.startswith("aimee-native-")
+
+
 def execute_suspend_with_hooks(
     config: PowerConfig,
     dry_run: bool = False,
+    root: Path = Path("/"),
 ) -> dict[str, Any]:
     """Stop active GPU/inference services before suspend and restart them on wake."""
+    inhibit_state = read_sleep_inhibit_state(root=root) or {}
+    managed_stop = list(
+        inhibit_state.get("stop_order_before_sleep")
+        or inhibit_state.get("ordered_stop_units")
+        or []
+    )
+    ordered_candidates = order_services_for_pre_sleep_stop(
+        [*managed_stop, *config.stop_services_before_sleep]
+    )
     active_services: list[str] = []
-    for svc in config.stop_services_before_sleep:
+    for svc in ordered_candidates:
         rc, out, _ = _run_cmd(["systemctl", "is-active", svc], timeout=10.0)
         if rc == 0 and out.strip() == "active":
             active_services.append(svc)
@@ -628,6 +726,8 @@ def execute_suspend_with_hooks(
     stopped_services: list[str] = []
     restarted_services: list[str] = []
     restart_errors: dict[str, str] = {}
+    bridge_readiness: dict[str, bool] = {}
+    drain_info: dict[str, Any] = {"drained": True, "elapsed_s": 0.0, "remaining_connections": {}}
     tuned_reapplied: str | None = None
     amd_dpm_applied: list[str] = []
     pre_warmed_files: list[str] = []
@@ -641,6 +741,23 @@ def execute_suspend_with_hooks(
             enable_wol()
         except (ValueError, RuntimeError, OSError):
             pass
+
+        # Bounded graceful drain of active inference/bridge streams before stopping services (ADR-0004).
+        if active_services and config.drain_timeout_s > 0:
+            drain_ports = list(config.watched_tcp_ports)
+            if isinstance(inhibit_state.get("watched_ports"), list):
+                for p_val in inhibit_state["watched_ports"]:
+                    try:
+                        p_int = int(p_val)
+                        if p_int not in drain_ports:
+                            drain_ports.append(p_int)
+                    except (TypeError, ValueError):
+                        pass
+            drain_info = wait_for_inference_drain(
+                drain_ports,
+                timeout_s=config.drain_timeout_s,
+                root=root,
+            )
 
         for svc in active_services:
             rc, out, err = _run_cmd(["systemctl", "stop", svc], timeout=60.0)
@@ -680,8 +797,52 @@ def execute_suspend_with_hooks(
 
         # 3. Start stopped services immediately (--no-block) so model loading begins
         #    without waiting for WoL re-arm or slow tuned-adm D-Bus reloads.
+        #    Honor selective wake_policy (restore_order_on_wake) for managed deployments,
+        #    starting upstream inference engines first and gating bound aimee-native bridges
+        #    on upstream readiness probes when configured (ADR-0004 / ADR-0007).
         t_step = time.monotonic()
-        for svc in reversed(stopped_services):
+        managed_restore = inhibit_state.get("restore_order_on_wake")
+        managed_stop_set = set(managed_stop)
+        if isinstance(managed_restore, list) and managed_stop_set:
+            restore_allowed = set(str(s) for s in managed_restore)
+            to_restart = [
+                svc for svc in reversed(stopped_services)
+                if svc not in managed_stop_set or svc in restore_allowed
+            ]
+        else:
+            to_restart = list(reversed(stopped_services))
+        restore_deps = inhibit_state.get("restore_dependencies")
+        if not isinstance(restore_deps, dict):
+            restore_deps = {}
+        engine_restarts = [svc for svc in to_restart if not _is_aimee_bridge_unit(svc)]
+        bridge_restarts = [svc for svc in to_restart if _is_aimee_bridge_unit(svc)]
+        for svc in engine_restarts:
+            rc, out, err = _run_cmd(["systemctl", "start", "--no-block", svc], timeout=60.0)
+            if rc == 0:
+                restarted_services.append(svc)
+            else:
+                restart_errors[svc] = err or out or f"exit code {rc}"
+        for svc in bridge_restarts:
+            dep_info = restore_deps.get(svc)
+            if isinstance(dep_info, dict) and dep_info.get("health_url") and config.bridge_ready_timeout_s > 0:
+                health_url = str(dep_info["health_url"])
+                deadline = time.monotonic() + config.bridge_ready_timeout_s
+                ready = False
+                while True:
+                    if _probe_http_ready(health_url):
+                        ready = True
+                        break
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        break
+                    time.sleep(min(0.25, rem))
+                bridge_readiness[svc] = ready
+                if not ready:
+                    restart_errors[svc] = (
+                        f"upstream engine health probe {health_url} did not become ready within "
+                        f"{config.bridge_ready_timeout_s}s"
+                    )
+                    continue
             rc, out, err = _run_cmd(["systemctl", "start", "--no-block", svc], timeout=60.0)
             if rc == 0:
                 restarted_services.append(svc)
@@ -712,6 +873,7 @@ def execute_suspend_with_hooks(
 
     return {
         "dry_run": False,
+        "drain": drain_info,
         "stopped_services": stopped_services,
         "sleep_returncode": sleep_rc,
         "amd_dpm_applied": amd_dpm_applied,
@@ -719,6 +881,7 @@ def execute_suspend_with_hooks(
         "tuned_reapplied": tuned_reapplied,
         "restarted_services": restarted_services,
         "restart_errors": restart_errors,
+        "bridge_readiness": bridge_readiness,
         "resume_timings_s": resume_timings_s,
     }
 
@@ -766,11 +929,27 @@ def evaluate_sleep_eligibility(
                         f"{config.max_vram_used_ratio * 100:.1f}%"
                     )
 
-    # Active TCP connections on inference / SSH ports
-    active_conns = count_active_tcp_connections(config.watched_tcp_ports, root=root)
+    # Unified sleep inhibition from smoothllm-admin (active ops, imminent scheduled windows, & managed ports)
+    inhibit_state = read_sleep_inhibit_state(root=root)
+    merged_ports = list(config.watched_tcp_ports)
+    if inhibit_state and isinstance(inhibit_state.get("watched_ports"), list):
+        for p_num in inhibit_state["watched_ports"]:
+            try:
+                p_int = int(p_num)
+                if p_int not in merged_ports:
+                    merged_ports.append(p_int)
+            except (TypeError, ValueError):
+                pass
+
+    # Active TCP connections on inference / aimee-native / SSH ports
+    active_conns = count_active_tcp_connections(merged_ports, root=root)
     if active_conns:
         desc = ", ".join(f"port {p} ({n})" for p, n in sorted(active_conns.items()))
         blockers.append(f"active TCP connections: {desc}")
+
+    if inhibit_state and (inhibit_state.get("inhibited") or inhibit_state.get("inhibit_sleep")):
+        for reason in inhibit_state.get("reasons") or ["managed operation or schedule active"]:
+            blockers.append(f"managed sleep inhibitor: {reason}")
 
     return {
         "eligible": len(blockers) == 0,

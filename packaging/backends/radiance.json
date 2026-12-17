@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "component": "radiance",
+  "upstream_repo": "https://codeberg.org/StillDeadcode/radiance",
+  "upstream_tag": "v2.10.1",
+  "upstream_commit": "fb0b4a3cfdf4f810592f1bdb3d02dd1f10fa8949",
+  "license": "Apache-2.0",
+  "license_files": ["LICENSE", "NOTICE"],
+  "architecture": "amd64",
+  "build_system": "cmake",
+  "cmake_flags": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DRADIANCE_BUILD_PLUGINS=ON"
+  ],
+  "install_prefix": "/usr/lib/smoothllm/radiance",
+  "packages": [
+    {
+      "name": "smoothllm-backend-radiance",
+      "role": "base",
+      "description": "Pinned Radiance core engine, converter tools, arch/*.so plugins, and CPU/generic libraries",
+      "depends": ["libc6", "libstdc++6"],
+      "binaries": ["/usr/bin/radiance", "/usr/bin/radiance-convert"],
+      "plugins": ["arch/*.so", "libavx.so", "libgeneric.so", "libquant.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-r3d",
+      "role": "kernel-plugin",
+      "target_arch": "gfx1100",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
+      "runtime_family": "rocm-10.2",
+      "plugins": ["libr3d.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-r4d",
+      "role": "kernel-plugin",
+      "target_arch": "gfx1201",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
+      "runtime_family": "rocm-10.2",
+      "plugins": ["libr4d.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-r2d",
+      "role": "kernel-plugin",
+      "target_arch": "gfx1030",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
+      "runtime_family": "rocm-10.2",
+      "plugins": ["libr2d.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-halo",
+      "role": "kernel-plugin",
+      "target_arch": "gfx1151",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
+      "runtime_family": "rocm-10.2",
+      "plugins": ["libhalo.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-v20",
+      "role": "kernel-plugin",
+      "target_arch": "gfx906",
+      "tier": "experimental",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock-gfx906"],
+      "runtime_family": "therock-gfx906",
+      "plugins": ["libv20.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-cdna",
+      "role": "kernel-plugin",
+      "target_arch": "gfx90a",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
+      "runtime_family": "rocm-10.2",
+      "plugins": ["libcdna.so"]
+    }
+  ],
+  "smoke_checks": [
+    "radiance --version"
+  ],
+  "global_env_forbidden": ["LD_LIBRARY_PATH", "LD_PRELOAD", "HSA_OVERRIDE_GFX_VERSION"]
+}

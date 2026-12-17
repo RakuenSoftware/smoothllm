@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "component": "therock-gfx906",
+  "tier": "experimental",
+  "upstream_repo": "https://github.com/ROCm/TheRock",
+  "upstream_tag": "1a6e9b33a7569badc72e189a9bd32f68a1a974d5",
+  "upstream_commit": "1a6e9b33a7569badc72e189a9bd32f68a1a974d5",
+  "license": "MIT AND Apache-2.0 WITH LLVM-exception",
+  "license_files": ["LICENSE"],
+  "architecture": "amd64",
+  "build_system": "cmake",
+  "install_prefix": "/opt/smoothllm/therock",
+  "amdgpu_targets": ["gfx1100", "gfx906"],
+  "excluded_gfx906_projects": [
+    "hipBLASLt",
+    "hipSPARSELt",
+    "composable_kernel",
+    "rocWMMA",
+    "hipTensor",
+    "rocprofiler-compute"
+  ],
+  "packages": [
+    {
+      "name": "smoothllm-rocm-therock-gfx906",
+      "role": "isolated-runtime",
+      "tier": "experimental",
+      "description": "Isolated experimental ROCm/TheRock runtime with native gfx1100 and gfx906 code objects under /opt/smoothllm/therock (never modifies /opt/rocm or global ld.so.conf)",
+      "depends": ["libc6", "libstdc++6", "libnuma1"],
+      "install_prefix": "/opt/smoothllm/therock"
+    }
+  ],
+  "isolation_invariants": {
+    "modifies_opt_rocm": false,
+    "modifies_ld_so_conf": false,
+    "forbid_hsa_override_gfx_version": true,
+    "unit_scoped_rpath_only": true
+  },
+  "smoke_checks": [
+    "/opt/smoothllm/therock/bin/rocminfo --help"
+  ],
+  "global_env_forbidden": ["LD_LIBRARY_PATH", "LD_PRELOAD", "HSA_OVERRIDE_GFX_VERSION"]
+}

@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "component": "strata",
+  "upstream_repo": "https://github.com/Niko1221/Strata",
+  "upstream_tag": "v0.2.33",
+  "upstream_commit": "4f07a6b1821ddb9f367ed113d68341d7761b1ceb",
+  "engine_version": "0.1.83",
+  "license": "MIT",
+  "license_files": ["LICENSE", "notices/"],
+  "architecture": "amd64",
+  "build_system": "cmake",
+  "install_prefix": "/usr/lib/smoothllm/strata",
+  "invariants": {
+    "min_cuda_sm": 80,
+    "mutually_exclusive_backends": [
+      ["STRATA_HIP_GFX906", "STRATA_ENABLE_HIP"],
+      ["STRATA_ENABLE_SYCL", "STRATA_ENABLE_CUDA"],
+      ["STRATA_ENABLE_SYCL", "STRATA_ENABLE_HIP"]
+    ],
+    "forbid_single_instance_mixed_gfx906_gfx1100": true
+  },
+  "geometries": ["flash_next", "q4_lite", "hy4", "inkling", "ling32"],
+  "backends": ["cuda12", "cuda13", "hip-rx7900", "hip-rx9070", "hip-rx6000", "hip-halo", "sycl", "hip-gfx906"],
+  "packages": [
+    {
+      "name": "smoothllm-backend-strata",
+      "role": "base",
+      "description": "Strata control binary, shared metadata, and adapter discovery registry",
+      "depends": ["libc6", "libstdc++6"],
+      "binaries": ["/usr/bin/strata-control"]
+    },
+    {
+      "name": "smoothllm-backend-strata-flashnext-hip-rx7900",
+      "role": "geometry-backend",
+      "geometry": "flash_next",
+      "backend": "hip-rx7900",
+      "target_arch": "gfx1100",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=flash_next", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-engine-hip-rx7900"]
+    },
+    {
+      "name": "smoothllm-backend-strata-flashnext-cuda13",
+      "role": "geometry-backend",
+      "geometry": "flash_next",
+      "backend": "cuda13",
+      "target_arch": "sm_80+",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=flash_next", "-DSTRATA_ENABLE_CUDA=ON"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "cuda-cudart-13-5"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-engine-cuda13"]
+    },
+    {
+      "name": "smoothllm-backend-strata-q4lite-hip-rx7900",
+      "role": "geometry-backend",
+      "geometry": "q4_lite",
+      "backend": "hip-rx7900",
+      "target_arch": "gfx1100",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-q4-lite-hip-rx7900"]
+    },
+    {
+      "name": "smoothllm-backend-strata-q4lite-cuda13",
+      "role": "geometry-backend",
+      "geometry": "q4_lite",
+      "backend": "cuda13",
+      "target_arch": "sm_80+",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_ENABLE_CUDA=ON"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "cuda-cudart-13-5"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-q4-lite-cuda13"]
+    },
+    {
+      "name": "smoothllm-backend-strata-hy4-hip-rx7900",
+      "role": "geometry-backend",
+      "geometry": "hy4",
+      "backend": "hip-rx7900",
+      "target_arch": "gfx1100",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=hy4", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-hy4-hip-rx7900"]
+    },
+    {
+      "name": "smoothllm-backend-strata-inkling-hip-rx7900",
+      "role": "geometry-backend",
+      "geometry": "inkling",
+      "backend": "hip-rx7900",
+      "target_arch": "gfx1100",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=inkling", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-inkling-hip-rx7900"]
+    },
+    {
+      "name": "smoothllm-backend-strata-ling32-hip-rx7900",
+      "role": "geometry-backend",
+      "geometry": "ling32",
+      "backend": "hip-rx7900",
+      "target_arch": "gfx1100",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=ling32", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-ling32-hip-rx7900"]
+    }
+  ],
+  "smoke_checks": [
+    "strata-control --version"
+  ],
+  "global_env_forbidden": ["LD_LIBRARY_PATH", "LD_PRELOAD", "HSA_OVERRIDE_GFX_VERSION"]
+}

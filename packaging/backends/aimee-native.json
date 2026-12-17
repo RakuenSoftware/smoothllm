@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "component": "aimee-native",
+  "upstream_repo": "https://github.com/RakuenSoftware/aimee-native",
+  "upstream_tag": "2c1a75619d70c382d042a7589ae11a901b6cb8ec",
+  "upstream_commit": "2c1a75619d70c382d042a7589ae11a901b6cb8ec",
+  "license": "AGPL-3.0-only",
+  "agpl_isolated_packages": true,
+  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee-native/tree/2c1a75619d70c382d042a7589ae11a901b6cb8ec",
+  "license_files": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "architecture": "amd64",
+  "build_system": "cargo",
+  "toolchain": {
+    "rust": "1.98.1"
+  },
+  "cargo_manifest_path": "distribution/launcher/Cargo.toml",
+  "supported_engines": ["radiance", "llamacpp", "strata"],
+  "supported_models": [
+    "gemma4-e2b",
+    "gemma4-e4b",
+    "gemma4-12b",
+    "gemma4-26b",
+    "qwen3-8-27b",
+    "qwen4-35b-a3b"
+  ],
+  "packages": [
+    {
+      "name": "smoothllm-aimee-native",
+      "role": "launcher",
+      "license": "AGPL-3.0-only",
+      "description": "Pinned Rust aimee-native multi-engine launcher (serve-radiance, serve-llamacpp, serve-strata) with systemd template and SUPPORTED_MODELS manifest",
+      "depends": ["libc6", "libssl3t64"],
+      "binaries": ["/usr/bin/aimee-native"],
+      "systemd_units": ["smoothllm-aimee-native@.service"],
+      "doc_files": [
+        "/usr/share/doc/smoothllm-aimee-native/copyright",
+        "/usr/share/doc/smoothllm-aimee-native/LICENSE",
+        "/usr/share/doc/smoothllm-aimee-native/THIRD_PARTY_NOTICES.md"
+      ]
+    }
+  ],
+  "smoke_checks": [
+    "aimee-native --version",
+    "aimee-native doctor --help"
+  ],
+  "security_invariants": {
+    "fail_closed_http_status": 503,
+    "service_user": "smoothllm-aimee-native",
+    "mtls_profile_dir": "/var/lib/smoothllm/aimee-client",
+    "mtls_file_mode": "0600",
+    "slot_save_root": "/var/lib/smoothllm/aimee-native/slots"
+  }
+}

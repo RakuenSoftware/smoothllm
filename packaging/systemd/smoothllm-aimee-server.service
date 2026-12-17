@@ -1,0 +1,27 @@
+[Unit]
+Description=SmoothLLM Local Aimee Server (mTLS Authority :8743 & Web UI :8443)
+Documentation=https://github.com/RakuenSoftware/aimee
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=aimee
+Group=aimee
+EnvironmentFile=-/etc/default/smoothllm-aimee-server
+ExecStart=/usr/bin/aimee-server --config /etc/aimee/server.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/aimee /run/aimee
+StateDirectory=aimee
+StateDirectoryMode=0700
+RuntimeDirectory=aimee
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

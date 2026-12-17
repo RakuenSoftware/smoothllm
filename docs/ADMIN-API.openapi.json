@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SmoothLLM Local Administration API",
-    "version": "0.1.0-dev0",
-    "description": "Local-only HTTP API for SmoothLLM hardware/driver diagnostics, qualified tuple verification, rollback planning, TuneD profile selection, and benchmark manifest retrieval. Never manages or enters the inference data path."
+    "version": "2.0.0",
+    "description": "Local-only HTTP administration, diagnostics, and managed inference control plane API for SmoothLLM (ADR-0001 through ADR-0007)."
   },
   "servers": [
     {
@@ -12,6 +12,127 @@
     }
   ],
   "components": {
+    "schemas": {
+      "InventorySnapshot": {
+        "type": "object",
+        "required": [
+          "total_ram_bytes",
+          "available_ram_bytes",
+          "devices"
+        ],
+        "properties": {
+          "total_ram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "available_ram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceObservation"
+            }
+          }
+        }
+      },
+      "DeviceObservation": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "vendor",
+          "pci_vendor_id",
+          "pci_device_id",
+          "arch",
+          "numa_node",
+          "total_vram_bytes",
+          "used_vram_bytes",
+          "free_vram_bytes",
+          "uuid",
+          "compute_capability"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "Stable PCI bus address"
+          },
+          "vendor": {
+            "type": "string"
+          },
+          "pci_vendor_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pci_device_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "numa_node": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "total_vram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "used_vram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "free_vram_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "uuid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compute_capability": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
@@ -25,38 +146,53 @@
     }
   ],
   "paths": {
-    "/api/v1/health": {
+    "/api/v1/aimee": {
       "get": {
-        "summary": "Service health and mutation mode",
-        "security": [],
+        "summary": "Inspect first-class Aimee Server, CLI, aimee-native, mTLS 0600 profile, and active bridges",
         "responses": {
-          "200": { "description": "Service is healthy" }
+          "200": {
+            "description": "Aimee status"
+          }
         }
       }
     },
-    "/api/v1/diagnostics": {
-      "get": {
-        "summary": "Read-only hardware, kernel, driver, runtime, and guardrail report",
+    "/api/v1/aimee/enroll": {
+      "post": {
+        "summary": "Enroll SmoothLLM against a local or remote Aimee Server using a transient single-use invitation (never stored or logged)",
         "responses": {
-          "200": { "description": "System diagnostics report" },
-          "401": { "description": "Missing bearer token" },
-          "403": { "description": "Invalid bearer token" }
+          "200": {
+            "description": "Enrollment result and updated non-secret metadata"
+          }
         }
       }
     },
-    "/api/v1/manifest": {
-      "get": {
-        "summary": "Immutable, SHA-256 fingerprinted driver and compute-runtime manifest",
+    "/api/v1/aimee/enrollment": {
+      "post": {
+        "summary": "Update non-secret Aimee enrollment metadata (rejects keys/tokens)",
         "responses": {
-          "200": { "description": "Versioned driver/runtime manifest" }
+          "200": {
+            "description": "Updated enrollment metadata"
+          }
         }
       }
     },
-    "/api/v1/topology": {
+    "/api/v1/aimee/models": {
       "get": {
-        "summary": "PCIe link health, NUMA GPU locality, and NVMe storage topology",
+        "summary": "List the 6 canonical SUPPORTED_MODELS for default-on Aimee Native",
         "responses": {
-          "200": { "description": "Hardware topology report" }
+          "200": {
+            "description": "Supported Aimee Native models"
+          }
+        }
+      }
+    },
+    "/api/v1/aimee/service": {
+      "post": {
+        "summary": "Control smoothllm-aimee-server.service",
+        "responses": {
+          "200": {
+            "description": "Service control result"
+          }
         }
       }
     },
@@ -64,7 +200,545 @@
       "get": {
         "summary": "SmoothLLM APT sources, pinning files, and GPG keyring health status",
         "responses": {
-          "200": { "description": "APT configuration status" }
+          "200": {
+            "description": "APT configuration status"
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts": {
+      "get": {
+        "summary": "List derived engine artifacts and reclaimable disk space preview",
+        "responses": {
+          "200": {
+            "description": "Artifact list"
+          }
+        }
+      }
+    },
+    "/api/v1/artifacts/reclaim": {
+      "post": {
+        "summary": "Reclaim unreferenced derived artifacts (supports dry_run)",
+        "responses": {
+          "200": {
+            "description": "Reclaim summary"
+          }
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "summary": "List append-only mutation audit events",
+        "responses": {
+          "200": {
+            "description": "Audit events"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "summary": "Authenticate browser session and set HttpOnly SameSite=Strict cookie",
+        "responses": {
+          "200": {
+            "description": "Authenticated session with CSRF token"
+          },
+          "401": {
+            "description": "Invalid credentials"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "summary": "Invalidate current browser session cookie",
+        "responses": {
+          "200": {
+            "description": "Logged out"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "summary": "Inspect authenticated principal, role, CSRF token, and auth policy",
+        "responses": {
+          "200": {
+            "description": "Current principal"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password": {
+      "post": {
+        "summary": "Change password for current authenticated user",
+        "responses": {
+          "200": {
+            "description": "Password updated"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "summary": "List named revocable API tokens (metadata only, never secrets)",
+        "responses": {
+          "200": {
+            "description": "API token list"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a named revocable Bearer API token",
+        "responses": {
+          "201": {
+            "description": "Token created (raw value shown once)"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/tokens/{token_id}": {
+      "delete": {
+        "summary": "Revoke an API token by ID",
+        "responses": {
+          "200": {
+            "description": "Token revoked"
+          }
+        }
+      }
+    },
+    "/api/v1/benchmarks": {
+      "get": {
+        "summary": "List exported benchmark result files",
+        "responses": {
+          "200": {
+            "description": "Benchmark index"
+          }
+        }
+      }
+    },
+    "/api/v1/benchmarks/record": {
+      "post": {
+        "summary": "Record a managed benchmark result (measured vs target explicitly flagged)",
+        "responses": {
+          "201": {
+            "description": "Benchmark recorded"
+          }
+        }
+      }
+    },
+    "/api/v1/benchmarks/run": {
+      "post": {
+        "summary": "Dry-run conflict check or queue a managed benchmark suite run as a persisted operation",
+        "responses": {
+          "202": {
+            "description": "Benchmark operation queued"
+          },
+          "409": {
+            "description": "Active deployment conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/benchmarks/{filename}": {
+      "get": {
+        "summary": "Retrieve raw JSON payload of an exported benchmark file",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full benchmark JSON payload"
+          },
+          "400": {
+            "description": "Invalid filename"
+          },
+          "404": {
+            "description": "Benchmark file not found"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments": {
+      "get": {
+        "summary": "List managed deployments, runtime status, and active resource reservations",
+        "responses": {
+          "200": {
+            "description": "Deployment list"
+          }
+        }
+      },
+      "post": {
+        "summary": "Validate and create a managed deployment with immutable revision snapshot",
+        "responses": {
+          "201": {
+            "description": "Deployment created"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/adopt-radiance": {
+      "post": {
+        "summary": "Non-destructively snapshot and adopt legacy /etc/smoothllm/radiance.yaml models",
+        "responses": {
+          "200": {
+            "description": "Adoption result"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/preview": {
+      "post": {
+        "summary": "Non-mutating dry-run resource plan, effective config preview, and per-device admission check",
+        "responses": {
+          "200": {
+            "description": "Preview plan and admission result"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}": {
+      "get": {
+        "summary": "Inspect deployment config, revision history, and live runtime state",
+        "responses": {
+          "200": {
+            "description": "Deployment detail"
+          }
+        }
+      },
+      "put": {
+        "summary": "Update deployment config creating a new immutable revision",
+        "responses": {
+          "200": {
+            "description": "Deployment updated"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a stopped deployment",
+        "responses": {
+          "200": {
+            "description": "Deployment deleted"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/clone": {
+      "post": {
+        "summary": "Clone an existing deployment into a new validated deployment with its own alias",
+        "responses": {
+          "201": {
+            "description": "Cloned"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/drain": {
+      "post": {
+        "summary": "Gracefully drain and stop deployment and bound bridge",
+        "responses": {
+          "200": {
+            "description": "Drain result"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/health": {
+      "get": {
+        "summary": "Probe live runtime health of a managed deployment and its bound aimee-native bridge (including HTTP 503 fail-closed detection)",
+        "parameters": [
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live RuntimeTelemetry and refreshed deployment_runtime"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/logs": {
+      "get": {
+        "summary": "Retrieve redacted systemd journal logs for a deployment and bound aimee-native bridge",
+        "responses": {
+          "200": {
+            "description": "Redacted deployment logs"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/restart": {
+      "post": {
+        "summary": "Gracefully drain/stop and restart a deployment (ordered Aimee Native lifecycle)",
+        "responses": {
+          "200": {
+            "description": "Restarted"
+          },
+          "409": {
+            "description": "Admission conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/rollback": {
+      "post": {
+        "summary": "Roll back deployment config to a previous immutable revision",
+        "responses": {
+          "200": {
+            "description": "Rolled back deployment"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/start": {
+      "post": {
+        "summary": "Admit per-device reservations and start engine plus bound aimee-native bridge",
+        "responses": {
+          "200": {
+            "description": "Start result"
+          }
+        }
+      }
+    },
+    "/api/v1/deployments/{deployment_id}/stop": {
+      "post": {
+        "summary": "Stop aimee-native bridge before upstream engine and release reservations",
+        "responses": {
+          "200": {
+            "description": "Stop result"
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics": {
+      "get": {
+        "summary": "Read-only hardware, kernel, driver, runtime, and guardrail report",
+        "responses": {
+          "200": {
+            "description": "System diagnostics report"
+          },
+          "401": {
+            "description": "Missing bearer token"
+          },
+          "403": {
+            "description": "Invalid bearer token"
+          }
+        }
+      }
+    },
+    "/api/v1/engines": {
+      "get": {
+        "summary": "List installed P0 engines (llama.cpp, Radiance, Strata), capability matrices, and legacy Radiance status",
+        "responses": {
+          "200": {
+            "description": "Engine inventory and capabilities"
+          }
+        }
+      }
+    },
+    "/api/v1/engines/{engine_id}/capabilities": {
+      "get": {
+        "summary": "Inspect four-tier qualification capability matrix for one engine",
+        "responses": {
+          "200": {
+            "description": "Engine capability matrix"
+          }
+        }
+      }
+    },
+    "/api/v1/engines/{engine_id}/install": {
+      "post": {
+        "summary": "Install, upgrade, or remove allowlisted SmoothAPT engine packages via smoothllm-hostctl",
+        "responses": {
+          "200": {
+            "description": "Package action result"
+          }
+        }
+      }
+    },
+    "/api/v1/engines/{engine_id}/rollback": {
+      "post": {
+        "summary": "Roll back engine packages and linked deployment revisions to a recorded SQLite snapshot",
+        "responses": {
+          "200": {
+            "description": "Rollback result"
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "summary": "Server-Sent Events (SSE) stream of operations, deployments, and sleep inhibition",
+        "responses": {
+          "200": {
+            "description": "text/event-stream snapshot"
+          }
+        }
+      }
+    },
+    "/api/v1/gateway/routes": {
+      "get": {
+        "summary": "List managed OpenAI-compatible inference and aimee-native bridge routes",
+        "responses": {
+          "200": {
+            "description": "Gateway routes"
+          }
+        }
+      }
+    },
+    "/api/v1/gateway/test": {
+      "post": {
+        "summary": "Send a bounded loopback test inference probe to a deployment's managed or direct endpoint, forwarding X-Aimee-Persona, X-Aimee-Role, X-Aimee-Project, X-Aimee-Workspace, and X-Aimee-Cwd headers",
+        "responses": {
+          "200": {
+            "description": "Probe result including latency, forwarded_headers, and fail_closed_503 status"
+          }
+        }
+      }
+    },
+    "/api/v1/hardware/heterogeneous-amd/gate": {
+      "post": {
+        "summary": "Evaluate MI50 expansion go/no-go validation criteria",
+        "responses": {
+          "200": {
+            "description": "Gate evaluation"
+          }
+        }
+      }
+    },
+    "/api/v1/hardware/heterogeneous-amd/plan": {
+      "post": {
+        "summary": "Preview heterogeneous AMD (gfx1100 + gfx906) per-rank plugin and TP+EP plan",
+        "responses": {
+          "200": {
+            "description": "Heterogeneous plan"
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "summary": "Service health and mutation mode",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service is healthy"
+          }
+        }
+      }
+    },
+    "/api/v1/inventory": {
+      "get": {
+        "summary": "Read-only managed inference hardware inventory",
+        "description": "Reports the same snapshot as smoothllm-diag inventory. Missing telemetry is null. Observations do not establish engine compatibility, resource admission, or qualification.",
+        "responses": {
+          "200": {
+            "description": "Host and PCI device observations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventorySnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing bearer token when authentication is configured"
+          },
+          "403": {
+            "description": "Invalid bearer token"
+          }
+        }
+      }
+    },
+    "/api/v1/manifest": {
+      "get": {
+        "summary": "Immutable, SHA-256 fingerprinted driver and compute-runtime manifest",
+        "responses": {
+          "200": {
+            "description": "Versioned driver/runtime manifest"
+          }
+        }
+      }
+    },
+    "/api/v1/models": {
+      "get": {
+        "summary": "List content-addressed models in the local library",
+        "responses": {
+          "200": {
+            "description": "Model list"
+          }
+        }
+      }
+    },
+    "/api/v1/models/download": {
+      "post": {
+        "summary": "Download a model with resume support, integrity check, and zero token persistence",
+        "responses": {
+          "200": {
+            "description": "Download operation result"
+          }
+        }
+      }
+    },
+    "/api/v1/models/import": {
+      "post": {
+        "summary": "Import local model file, directory, or sharded GGUF without duplicating weights",
+        "responses": {
+          "201": {
+            "description": "Model imported with automatic Aimee Native detection"
+          }
+        }
+      }
+    },
+    "/api/v1/models/{model_id}": {
+      "get": {
+        "summary": "Inspect model metadata, per-engine compatibility, Aimee Native default-on match, and derived artifacts",
+        "responses": {
+          "200": {
+            "description": "Model details"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an unreferenced model (protected if used by any deployment)",
+        "responses": {
+          "200": {
+            "description": "Model deleted"
+          }
+        }
+      }
+    },
+    "/api/v1/models/{model_id}/compatibility": {
+      "get": {
+        "summary": "Evaluate model compatibility across llama.cpp, Radiance, Strata, and Aimee Native",
+        "responses": {
+          "200": {
+            "description": "Compatibility matrix"
+          }
+        }
+      }
+    },
+    "/api/v1/models/{model_id}/prepare": {
+      "post": {
+        "summary": "Prepare or reuse a cached derived artifact (RAD / Strata) with disk preflight",
+        "responses": {
+          "200": {
+            "description": "Artifact preparation result"
+          }
         }
       }
     },
@@ -72,7 +746,9 @@
       "get": {
         "summary": "Physical Ethernet NIC inventory, live IP/gateway state, and static systemd-networkd configuration",
         "responses": {
-          "200": { "description": "Network interface inventory and configuration" }
+          "200": {
+            "description": "Network interface inventory and configuration"
+          }
         }
       }
     },
@@ -85,116 +761,48 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["interface", "mode"],
+                "required": [
+                  "interface",
+                  "mode"
+                ],
                 "properties": {
-                  "interface": { "type": "string" },
-                  "mode": { "type": "string", "enum": ["static", "dhcp"] },
-                  "address": { "type": "string", "description": "CIDR address for static mode" },
-                  "gateway": { "type": "string" },
-                  "dns": {
-                    "oneOf": [
-                      { "type": "string" },
-                      { "type": "array", "items": { "type": "string" } }
+                  "interface": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "static",
+                      "dhcp"
                     ]
                   },
-                  "metric": { "type": "integer", "minimum": 0 },
-                  "dry_run": { "type": "boolean", "default": false }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": { "description": "Network configuration applied or dry-run preview" },
-          "400": { "description": "Invalid interface, address, or request payload" },
-          "403": { "description": "Mutations disabled or invalid token" }
-        }
-      }
-    },
-    "/api/v1/radiance": {
-      "get": {
-        "summary": "Radiance inference server binary, YAML configuration, and systemd service status",
-        "responses": {
-          "200": { "description": "Radiance configuration and service status" }
-        }
-      }
-    },
-    "/api/v1/radiance/configure": {
-      "post": {
-        "summary": "Validate and update Radiance YAML configuration and optionally restart radiance.service (requires --allow-mutations)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "kv_cache_dtype": { "type": "string", "enum": ["f16", "bf16", "i8", "fp8", "q8_0", "f32"] },
-                  "max_num_seqs": { "type": "integer", "minimum": 1 },
-                  "max_model_len": { "type": "integer", "minimum": 1 },
-                  "tp": { "type": "integer", "minimum": 1 },
-                  "raw_yaml": { "type": "string" },
-                  "restart": { "type": "boolean", "default": true },
-                  "dry_run": { "type": "boolean", "default": false }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": { "description": "Radiance configuration updated or dry-run preview" },
-          "400": { "description": "Validation error or invalid payload" },
-          "403": { "description": "Mutations disabled or invalid token" }
-        }
-      }
-    },
-    "/api/v1/radiance/service": {
-      "post": {
-        "summary": "Control radiance.service via systemctl (requires --allow-mutations)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                  "action": { "type": "string", "enum": ["start", "stop", "restart", "enable", "disable"] },
-                  "dry_run": { "type": "boolean", "default": false }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": { "description": "Service control result" },
-          "400": { "description": "Invalid action" },
-          "403": { "description": "Mutations disabled or invalid token" }
-        }
-      }
-    },
-    "/api/v1/power": {
-      "get": {
-        "summary": "Wake-on-LAN NIC state, suspend capabilities, power.json policy, sleep daemon status, AMD GPU DPM state/policies, and current idle-sleep eligibility",
-        "responses": {
-          "200": { "description": "Power management, AMD DPM, and WoL status" }
-        }
-      }
-    },
-    "/api/v1/power/dpm": {
-      "post": {
-        "summary": "Apply or restore AMD GPU DPM/profile policy with readback verification and partial-failure rollback (requires --allow-mutations)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["policy"],
-                "properties": {
-                  "policy": {
+                  "address": {
                     "type": "string",
-                    "enum": ["compute_auto", "layer_split_high", "restore"]
+                    "description": "CIDR address for static mode"
+                  },
+                  "gateway": {
+                    "type": "string"
+                  },
+                  "dns": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "metric": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
                   }
                 }
               }
@@ -202,10 +810,75 @@
           }
         },
         "responses": {
-          "200": { "description": "AMD GPU DPM policy applied or restored" },
-          "400": { "description": "Unsupported policy or invalid request payload" },
-          "403": { "description": "Mutations disabled or invalid token" },
-          "500": { "description": "Sysfs write or readback failed (already-modified cards rolled back)" }
+          "200": {
+            "description": "Network configuration applied or dry-run preview"
+          },
+          "400": {
+            "description": "Invalid interface, address, or request payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
+        }
+      }
+    },
+    "/api/v1/operations": {
+      "get": {
+        "summary": "List persisted async operations (downloads, conversions, benchmarks)",
+        "responses": {
+          "200": {
+            "description": "Operations list"
+          }
+        }
+      }
+    },
+    "/api/v1/operations/{operation_id}": {
+      "get": {
+        "summary": "Inspect status and progress of one operation",
+        "responses": {
+          "200": {
+            "description": "Operation detail"
+          }
+        }
+      }
+    },
+    "/api/v1/operations/{operation_id}/cancel": {
+      "post": {
+        "summary": "Request cancellation of a queued or running operation",
+        "responses": {
+          "200": {
+            "description": "Cancellation state"
+          }
+        }
+      }
+    },
+    "/api/v1/operations/{operation_id}/logs": {
+      "get": {
+        "summary": "Fetch redacted log tail (JSON) or live Server-Sent Events stream (?stream=1 or Accept: text/event-stream) for an operation",
+        "responses": {
+          "200": {
+            "description": "Redacted JSON logs or text/event-stream log frames"
+          }
+        }
+      }
+    },
+    "/api/v1/packages/snapshots": {
+      "get": {
+        "summary": "List pre-upgrade engine/Aimee package and config rollback snapshots stored in SQLite",
+        "responses": {
+          "200": {
+            "description": "Snapshot list"
+          }
+        }
+      }
+    },
+    "/api/v1/power": {
+      "get": {
+        "summary": "Wake-on-LAN NIC state, suspend capabilities, power.json policy, sleep daemon status, AMD GPU DPM state/policies, and current idle-sleep eligibility",
+        "responses": {
+          "200": {
+            "description": "Power management, AMD DPM, and WoL status"
+          }
         }
       }
     },
@@ -219,50 +892,107 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "idle_timeout_s": { "type": "integer", "minimum": 1 },
-                  "poll_interval_s": { "type": "integer", "minimum": 1 },
-                  "max_load_per_core": { "type": "number", "minimum": 0 },
-                  "max_gpu_busy_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
-                  "max_vram_used_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
-                  "ignore_vram_residency": { "type": "boolean" },
-                  "watched_tcp_ports": { "type": "array", "items": { "type": "integer" } },
-                  "require_wol_armed": { "type": "boolean" },
-                  "stop_services_before_sleep": { "type": "array", "items": { "type": "string" } },
-                  "dry_run": { "type": "boolean", "default": false }
+                  "idle_timeout_s": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "poll_interval_s": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_load_per_core": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "max_gpu_busy_percent": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "max_vram_used_ratio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "ignore_vram_residency": {
+                    "type": "boolean"
+                  },
+                  "watched_tcp_ports": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "require_wol_armed": {
+                    "type": "boolean"
+                  },
+                  "stop_services_before_sleep": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Power policy saved or dry-run preview" },
-          "400": { "description": "Invalid policy values" },
-          "403": { "description": "Mutations disabled or invalid token" }
+          "200": {
+            "description": "Power policy saved or dry-run preview"
+          },
+          "400": {
+            "description": "Invalid policy values"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
         }
       }
     },
-    "/api/v1/power/sleep-daemon": {
+    "/api/v1/power/dpm": {
       "post": {
-        "summary": "Enable or disable smoothllm-sleepd.service (requires --allow-mutations)",
+        "summary": "Apply or restore AMD GPU DPM/profile policy with readback verification and partial-failure rollback (requires --allow-mutations)",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["enabled"],
+                "required": [
+                  "policy"
+                ],
                 "properties": {
-                  "enabled": { "type": "boolean" },
-                  "dry_run": { "type": "boolean", "default": false }
+                  "policy": {
+                    "type": "string",
+                    "enum": [
+                      "compute_auto",
+                      "layer_split_high",
+                      "restore"
+                    ]
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Sleep daemon state updated" },
-          "400": { "description": "Invalid request payload" },
-          "403": { "description": "Mutations disabled or invalid token" }
+          "200": {
+            "description": "AMD GPU DPM policy applied or restored"
+          },
+          "400": {
+            "description": "Unsupported policy or invalid request payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          },
+          "500": {
+            "description": "Sysfs write or readback failed (already-modified cards rolled back)"
+          }
         }
       }
     },
@@ -276,83 +1006,66 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "interface": { "type": "string" },
-                  "dry_run": { "type": "boolean", "default": false }
+                  "interface": {
+                    "type": "string"
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "WoL enablement result or dry-run commands" },
-          "400": { "description": "Invalid interface or request payload" },
-          "403": { "description": "Mutations disabled or invalid token" }
-        }
-      }
-    },
-    "/api/v1/tuples": {
-      "get": {
-        "summary": "List installed candidate and qualified tuple manifests",
-        "responses": {
-          "200": { "description": "Tuple catalog" }
-        }
-      }
-    },
-    "/api/v1/tuples/recommend": {
-      "get": {
-        "summary": "Recommend candidate tuples for detected host hardware",
-        "responses": {
-          "200": { "description": "Hardware-based tuple recommendations" }
-        }
-      }
-    },
-    "/api/v1/tuples/{tuple_id}/verify": {
-      "get": {
-        "summary": "Verify live system state against a tuple manifest",
-        "parameters": [
-          {
-            "name": "tuple_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string" }
+          "200": {
+            "description": "WoL enablement result or dry-run commands"
+          },
+          "400": {
+            "description": "Invalid interface or request payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
           }
-        ],
-        "responses": {
-          "200": { "description": "Tuple verification checks and pass/fail summary" },
-          "404": { "description": "Unknown tuple ID" }
         }
       }
     },
-    "/api/v1/tuples/{tuple_id}/gate": {
-      "get": {
-        "summary": "Run unified qualification gate (tuple + PCIe topology + rollback readiness)",
-        "parameters": [
-          {
-            "name": "tuple_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string" }
+    "/api/v1/power/sleep-daemon": {
+      "post": {
+        "summary": "Enable or disable smoothllm-sleepd.service (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
           }
-        ],
+        },
         "responses": {
-          "200": { "description": "Qualification gate checks and pass/fail summary" },
-          "404": { "description": "Unknown tuple ID" }
-        }
-      }
-    },
-    "/api/v1/rollback": {
-      "get": {
-        "summary": "Installed kernels, GRUB entries, and last-known-good snapshot metadata",
-        "responses": {
-          "200": { "description": "Rollback readiness status" }
-        }
-      }
-    },
-    "/api/v1/rollback/plan": {
-      "get": {
-        "summary": "Generate non-destructive kernel and package rollback plan",
-        "responses": {
-          "200": { "description": "Rollback plan with commands and package diff" }
+          "200": {
+            "description": "Sleep daemon state updated"
+          },
+          "400": {
+            "description": "Invalid request payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
         }
       }
     },
@@ -360,7 +1073,9 @@
       "get": {
         "summary": "List packaged SmoothLLM TuneD profiles and active profile",
         "responses": {
-          "200": { "description": "TuneD profile catalog" }
+          "200": {
+            "description": "TuneD profile catalog"
+          }
         }
       }
     },
@@ -373,45 +1088,313 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["profile"],
+                "required": [
+                  "profile"
+                ],
                 "properties": {
-                  "profile": { "type": "string" },
-                  "dry_run": { "type": "boolean", "default": false }
+                  "profile": {
+                    "type": "string"
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Profile switch result or dry-run command" },
-          "400": { "description": "Invalid profile or request payload" },
-          "403": { "description": "Mutations disabled or invalid token" }
+          "200": {
+            "description": "Profile switch result or dry-run command"
+          },
+          "400": {
+            "description": "Invalid profile or request payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
         }
       }
     },
-    "/api/v1/benchmarks": {
+    "/api/v1/radiance": {
       "get": {
-        "summary": "List exported benchmark result files",
+        "summary": "Radiance inference server binary, YAML configuration, and systemd service status",
         "responses": {
-          "200": { "description": "Benchmark index" }
+          "200": {
+            "description": "Radiance configuration and service status"
+          }
         }
       }
     },
-    "/api/v1/benchmarks/{filename}": {
+    "/api/v1/radiance/configure": {
+      "post": {
+        "summary": "Validate and update Radiance YAML configuration and optionally restart radiance.service (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kv_cache_dtype": {
+                    "type": "string",
+                    "enum": [
+                      "f16",
+                      "bf16",
+                      "i8",
+                      "fp8",
+                      "q8_0",
+                      "f32"
+                    ]
+                  },
+                  "max_num_seqs": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_model_len": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "tp": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "raw_yaml": {
+                    "type": "string"
+                  },
+                  "restart": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Radiance configuration updated or dry-run preview"
+          },
+          "400": {
+            "description": "Validation error or invalid payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
+        }
+      }
+    },
+    "/api/v1/radiance/service": {
+      "post": {
+        "summary": "Control radiance.service via systemctl (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart",
+                      "enable",
+                      "disable"
+                    ]
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Service control result"
+          },
+          "400": {
+            "description": "Invalid action"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
+        }
+      }
+    },
+    "/api/v1/recommendations/engine": {
+      "post": {
+        "summary": "Recommend engine and placement using measured local benchmarks and capability contracts",
+        "responses": {
+          "200": {
+            "description": "Engine recommendation"
+          }
+        }
+      }
+    },
+    "/api/v1/rollback": {
       "get": {
-        "summary": "Retrieve raw JSON payload of an exported benchmark file",
+        "summary": "Installed kernels, GRUB entries, and last-known-good snapshot metadata",
+        "responses": {
+          "200": {
+            "description": "Rollback readiness status"
+          }
+        }
+      }
+    },
+    "/api/v1/rollback/plan": {
+      "get": {
+        "summary": "Generate non-destructive kernel and package rollback plan",
+        "responses": {
+          "200": {
+            "description": "Rollback plan with commands and package diff"
+          }
+        }
+      }
+    },
+    "/api/v1/schedules": {
+      "get": {
+        "summary": "List deployment schedules with live timezone-aware evaluation",
+        "responses": {
+          "200": {
+            "description": "Schedule list"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create or update a deployment schedule with explicit IANA timezone",
+        "responses": {
+          "201": {
+            "description": "Schedule saved"
+          }
+        }
+      }
+    },
+    "/api/v1/schedules/{schedule_id}": {
+      "delete": {
+        "summary": "Delete a deployment schedule",
+        "responses": {
+          "200": {
+            "description": "Schedule deleted"
+          }
+        }
+      }
+    },
+    "/api/v1/scheduling/reconcile": {
+      "post": {
+        "summary": "Evaluate enabled schedules, honor preemption policies, and refresh /run/smoothllm/sleep-inhibit.json",
+        "responses": {
+          "200": {
+            "description": "Schedule evaluations, actions taken, and updated sleep inhibition state"
+          }
+        }
+      }
+    },
+    "/api/v1/scheduling/resources": {
+      "get": {
+        "summary": "Inspect per-GPU PCI BDF VRAM reservations, headroom, and sleep inhibition state",
+        "responses": {
+          "200": {
+            "description": "Scheduling resource view"
+          }
+        }
+      }
+    },
+    "/api/v1/scheduling/sleep-inhibit": {
+      "get": {
+        "summary": "Return unified sleep-inhibition and ordered stop/wake state",
+        "responses": {
+          "200": {
+            "description": "Sleep inhibit state"
+          }
+        }
+      }
+    },
+    "/api/v1/topology": {
+      "get": {
+        "summary": "PCIe link health, NUMA GPU locality, and NVMe storage topology",
+        "responses": {
+          "200": {
+            "description": "Hardware topology report"
+          }
+        }
+      }
+    },
+    "/api/v1/tuples": {
+      "get": {
+        "summary": "List installed candidate and qualified tuple manifests",
+        "responses": {
+          "200": {
+            "description": "Tuple catalog"
+          }
+        }
+      }
+    },
+    "/api/v1/tuples/recommend": {
+      "get": {
+        "summary": "Recommend candidate tuples for detected host hardware",
+        "responses": {
+          "200": {
+            "description": "Hardware-based tuple recommendations"
+          }
+        }
+      }
+    },
+    "/api/v1/tuples/{tuple_id}/gate": {
+      "get": {
+        "summary": "Run unified qualification gate (tuple + PCIe topology + rollback readiness)",
         "parameters": [
           {
-            "name": "filename",
+            "name": "tuple_id",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": { "description": "Full benchmark JSON payload" },
-          "400": { "description": "Invalid filename" },
-          "404": { "description": "Benchmark file not found" }
+          "200": {
+            "description": "Qualification gate checks and pass/fail summary"
+          },
+          "404": {
+            "description": "Unknown tuple ID"
+          }
+        }
+      }
+    },
+    "/api/v1/tuples/{tuple_id}/verify": {
+      "get": {
+        "summary": "Verify live system state against a tuple manifest",
+        "parameters": [
+          {
+            "name": "tuple_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tuple verification checks and pass/fail summary"
+          },
+          "404": {
+            "description": "Unknown tuple ID"
+          }
         }
       }
     }
