@@ -196,6 +196,7 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("etc/apt/keyrings/smooth-archive-keyring.gpg", rules)
         self.assertIn("usr/share/keyrings/amd-rocm-archive-keyring.gpg", rules)
         self.assertIn("debian/smoothllm-ui/usr/share/doc/smoothllm-ui/LICENSE", rules)
+        self.assertIn("dh_compress -XLICENSE", rules)
 
     def test_backend_manifests_have_unique_package_names_and_match_debian_install(self) -> None:
         seen: dict[str, str] = {}

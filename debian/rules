@@ -23,6 +23,9 @@ override_dh_install:
 	fi
 	install -D -m 0644 LICENSE debian/smoothllm-ui/usr/share/doc/smoothllm-ui/LICENSE
 
+override_dh_compress:
+	dh_compress -XLICENSE
+
 override_dh_installsystemd:
 	dh_installsystemd --name=smoothllm-hostctl
 	dh_installsystemd --name=smoothllm-admin
