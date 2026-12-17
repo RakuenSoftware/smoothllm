@@ -1,0 +1,520 @@
+import React, { useEffect, useState } from "react";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  DataTable,
+  Disclosure,
+  Field,
+  KeyValue,
+  PageHeader,
+  Panel,
+  Switch,
+  useToast,
+} from "@rakuensoftware/smoothgui";
+import type { Column } from "@rakuensoftware/smoothgui";
+import { api, GateOrVerifyResponse, NetworkInterfaceInfo, ProfileSummary, TupleSummary } from "../api";
+import { LogViewer } from "../components/LogViewer";
+import { usePolledResource } from "../hooks/usePolledResource";
+
+export function NetworkPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
+  const toast = useToast();
+  const state = usePolledResource(() => api.network(), 10000);
+
+  // Dirty-form preservation: background refreshes never overwrite user edits
+  const [dirty, setDirty] = useState(false);
+  const [iface, setIface] = useState("");
+  const [mode, setMode] = useState<"dhcp" | "static">("dhcp");
+  const [address, setAddress] = useState("");
+  const [gateway, setGateway] = useState("");
+  const [dns, setDns] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (!dirty && state.data?.interfaces.length && !iface) {
+      const first = state.data.interfaces[0];
+      setIface(first.interface);
+      setMode(first.mode);
+    }
+  }, [dirty, iface, state.data]);
+
+  const cols: Column<NetworkInterfaceInfo>[] = [
+    { key: "interface", label: "Interface", render: (r) => <span className="sg-mono">{r.interface}</span> },
+    { key: "operstate", label: "State" },
+    { key: "mode", label: "Mode" },
+    { key: "mac", label: "MAC", render: (r) => <span className="sg-mono">{r.mac}</span> },
+    {
+      key: "addresses",
+      label: "IPv4",
+      render: (r) => r.addresses.map((a) => `${a.local}/${a.prefixlen}`).join(", ") || "—",
+    },
+  ];
+
+  return (
+    <div className="sg-page">
+      <PageHeader title="Network" count={state.data?.interfaces.length ?? 0} />
+
+      <Panel title="Interfaces">
+        <DataTable columns={cols} rows={state.data?.interfaces ?? []} rowKey={(r) => r.interface} />
+      </Panel>
+
+      <Panel title="Configure systemd-networkd Interface">
+        <div className="sg-stack">
+          <div className="sg-form-grid">
+            <Field label="Interface">
+              <input
+                className="sg-input"
+                value={iface}
+                onChange={(e) => {
+                  setDirty(true);
+                  setIface(e.target.value);
+                }}
+              />
+            </Field>
+            <Field label="Mode">
+              <select
+                className="sg-select"
+                value={mode}
+                onChange={(e) => {
+                  setDirty(true);
+                  setMode(e.target.value as "dhcp" | "static");
+                }}
+              >
+                <option value="dhcp">DHCP</option>
+                <option value="static">Static IPv4</option>
+              </select>
+            </Field>
+            {mode === "static" && (
+              <>
+                <Field label="IPv4 CIDR">
+                  <input
+                    className="sg-input"
+                    placeholder="192.0.2.10/24"
+                    value={address}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setAddress(e.target.value);
+                    }}
+                  />
+                </Field>
+                <Field label="Gateway">
+                  <input
+                    className="sg-input"
+                    placeholder="192.0.2.1"
+                    value={gateway}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setGateway(e.target.value);
+                    }}
+                  />
+                </Field>
+                <Field label="DNS (comma-separated)">
+                  <input
+                    className="sg-input"
+                    placeholder="192.0.2.1"
+                    value={dns}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setDns(e.target.value);
+                    }}
+                  />
+                </Field>
+              </>
+            )}
+          </div>
+          <div className="sg-actions">
+            <Button
+              variant="primary"
+              disabled={!mutationsEnabled || !iface.trim()}
+              onClick={() => setConfirmOpen(true)}
+            >
+              Apply Network Config
+            </Button>
+          </div>
+        </div>
+      </Panel>
+
+      <ConfirmDialog
+        visible={confirmOpen}
+        title="Apply Network Configuration"
+        message={`Write systemd-networkd configuration for "${iface}" (${mode})? Changing an active management interface may interrupt your session.`}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={() => {
+          setConfirmOpen(false);
+          void api
+            .configureNetwork({
+              interface: iface,
+              mode,
+              ...(mode === "static"
+                ? {
+                    address,
+                    gateway: gateway || undefined,
+                    dns: dns ? dns.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
+                  }
+                : {}),
+            })
+            .then(() => {
+              setDirty(false);
+              toast.success(`Configured ${iface}`);
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
+    </div>
+  );
+}
+
+export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
+  const toast = useToast();
+  const state = usePolledResource(() => api.powerStatus(), 8000);
+
+  const [dirty, setDirty] = useState(false);
+  const [idleMinutes, setIdleMinutes] = useState(15);
+  const [ignoreVram, setIgnoreVram] = useState(false);
+  const [confirmHighDpm, setConfirmHighDpm] = useState(false);
+
+  useEffect(() => {
+    const cfg = state.data?.config as Record<string, unknown> | undefined;
+    if (!dirty && cfg) {
+      setIdleMinutes(Math.max(1, Math.round(Number(cfg.idle_timeout_s ?? 900) / 60)));
+      setIgnoreVram(Boolean(cfg.ignore_vram_residency));
+    }
+  }, [dirty, state.data]);
+
+  const sleepDaemon = state.data?.sleep_daemon as { active?: boolean; enabled?: boolean } | undefined;
+  const inhibition = state.data?.sleep_inhibition as { inhibited?: boolean; reasons?: string[] } | undefined;
+
+  return (
+    <div className="sg-page">
+      <PageHeader title="Power, WoL & GPU DPM" />
+
+      {inhibition?.inhibited && (
+        <div className="sg-banner warn">
+          Sleep inhibited: {(inhibition.reasons ?? []).join("; ")}
+        </div>
+      )}
+
+      <Panel title="Wake-on-LAN & AMD GPU DPM Policy">
+        <div className="sg-actions">
+          <Button
+            disabled={!mutationsEnabled}
+            onClick={() =>
+              void api
+                .enableWol()
+                .then(() => toast.success("Armed Wake-on-LAN"))
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            Arm WoL
+          </Button>
+          <Button
+            disabled={!mutationsEnabled}
+            onClick={() =>
+              void api
+                .setAmdDpmPolicy("compute_auto")
+                .then(() => {
+                  toast.success("Applied compute_auto DPM policy");
+                  return state.refresh();
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            DPM: compute_auto
+          </Button>
+          <Button disabled={!mutationsEnabled} onClick={() => setConfirmHighDpm(true)}>
+            DPM: layer_split_high (opt-in)
+          </Button>
+          <Button
+            disabled={!mutationsEnabled}
+            onClick={() =>
+              void api
+                .setAmdDpmPolicy("restore")
+                .then(() => {
+                  toast.success("Restored AMD DPM state");
+                  return state.refresh();
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            Restore DPM
+          </Button>
+        </div>
+      </Panel>
+
+      <Panel title="Idle Auto-Sleep (smoothllm-sleepd)">
+        <div className="sg-stack">
+          <Switch
+            checked={Boolean(sleepDaemon?.enabled)}
+            disabled={!mutationsEnabled}
+            label="Enable smoothllm-sleepd auto-sleep daemon"
+            onChange={(checked) =>
+              void api
+                .setSleepDaemon(checked)
+                .then(() => {
+                  toast.success(checked ? "Enabled smoothllm-sleepd" : "Disabled smoothllm-sleepd");
+                  return state.refresh();
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          />
+          <div className="sg-form-grid">
+            <Field label="Idle Timeout (minutes)">
+              <input
+                className="sg-input"
+                type="number"
+                min={1}
+                value={idleMinutes}
+                onChange={(e) => {
+                  setDirty(true);
+                  setIdleMinutes(Number(e.target.value) || 15);
+                }}
+              />
+            </Field>
+            <Field label="Resident Model Policy">
+              <Switch
+                checked={ignoreVram}
+                label="Ignore idle VRAM residency"
+                onChange={(v) => {
+                  setDirty(true);
+                  setIgnoreVram(v);
+                }}
+              />
+            </Field>
+          </div>
+          <div className="sg-actions">
+            <Button
+              variant="primary"
+              disabled={!mutationsEnabled}
+              onClick={() =>
+                void api
+                  .updatePowerConfig({
+                    idle_timeout_s: idleMinutes * 60,
+                    ignore_vram_residency: ignoreVram,
+                  })
+                  .then(() => {
+                    setDirty(false);
+                    toast.success("Saved power configuration");
+                    return state.refresh();
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+              }
+            >
+              Save Power Policy
+            </Button>
+          </div>
+        </div>
+      </Panel>
+
+      <ConfirmDialog
+        visible={confirmHighDpm}
+        title="Enable layer_split_high DPM Policy"
+        message="Lock AMD GPUs to COMPUTE + high DPM clocks? Idle power draw will increase until restored."
+        onCancel={() => setConfirmHighDpm(false)}
+        onConfirm={() => {
+          setConfirmHighDpm(false);
+          void api
+            .setAmdDpmPolicy("layer_split_high")
+            .then(() => {
+              toast.success("Applied layer_split_high DPM policy");
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
+    </div>
+  );
+}
+
+export function TuplesPage(): React.JSX.Element {
+  const toast = useToast();
+  const state = usePolledResource(() => api.tuples(), 30000);
+  const [result, setResult] = useState<GateOrVerifyResponse | null>(null);
+
+  const cols: Column<TupleSummary>[] = [
+    { key: "tuple_id", label: "Tuple ID", render: (t) => <span className="sg-mono">{t.tuple_id}</span> },
+    { key: "milestone", label: "Milestone" },
+    {
+      key: "tier",
+      label: "Tier",
+      render: (t) => (
+        <Badge
+          label={t.tier}
+          variant={t.tier === "qualified" ? "success" : t.tier === "candidate" ? "info" : "warning"}
+        />
+      ),
+    },
+    { key: "checked_date", label: "Checked" },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (t) => (
+        <div className="sg-actions">
+          <Button
+            size="sm"
+            onClick={() =>
+              void api
+                .verifyTuple(t.tuple_id)
+                .then(setResult)
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            Verify
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() =>
+              void api
+                .gateTuple(t.tuple_id)
+                .then(setResult)
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            Run Gate
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="sg-page">
+      <PageHeader title="Tuples & Qualification Gate" count={state.data?.tuples.length ?? 0} />
+
+      <Panel title="Packaged Runtime Tuples">
+        <DataTable columns={cols} rows={state.data?.tuples ?? []} rowKey={(t) => t.tuple_id} />
+      </Panel>
+
+      {result && (
+        <Panel title={`Result: ${result.tuple_id} (${result.passed ? "PASSED" : "FAILED"})`}>
+          <div className="sg-stack">
+            <KeyValue
+              label="Summary"
+              value={`PASS: ${result.summary.pass} · WARN: ${result.summary.warn} · FAIL: ${result.summary.fail}`}
+            />
+            {result.checks.map((c) => (
+              <div key={c.name} className="sg-actions" style={{ justifyContent: "space-between" }}>
+                <span className="sg-mono">{c.name}</span>
+                <span>{c.detail}</span>
+                <Badge
+                  label={c.status.toUpperCase()}
+                  variant={c.status === "pass" ? "success" : c.status === "warn" ? "warning" : "error"}
+                />
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+export function ProfilesPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
+  const toast = useToast();
+  const state = usePolledResource(() => api.profiles(), 15000);
+  const [confirmProfile, setConfirmProfile] = useState<string | null>(null);
+
+  const cols: Column<ProfileSummary>[] = [
+    { key: "name", label: "Profile" },
+    { key: "summary", label: "Summary" },
+    {
+      key: "active",
+      label: "State",
+      render: (p) =>
+        p.name === state.data?.active_profile ? (
+          <Badge label="active" variant="success" />
+        ) : (
+          <Badge label="available" variant="neutral" />
+        ),
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (p) => (
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!mutationsEnabled || p.name === state.data?.active_profile}
+          onClick={() => setConfirmProfile(p.name)}
+        >
+          Activate
+        </Button>
+      ),
+    },
+  ];
+
+  return (
+    <div className="sg-page">
+      <PageHeader title="TuneD Profiles" count={state.data?.profiles.length ?? 0} />
+
+      <Panel title="Packaged Profiles">
+        <DataTable columns={cols} rows={state.data?.profiles ?? []} rowKey={(p) => p.name} />
+      </Panel>
+
+      <ConfirmDialog
+        visible={confirmProfile !== null}
+        title="Switch TuneD Profile"
+        message={`Activate TuneD profile "${confirmProfile ?? ""}"?`}
+        onCancel={() => setConfirmProfile(null)}
+        onConfirm={() => {
+          const name = confirmProfile;
+          setConfirmProfile(null);
+          if (!name) return;
+          void api
+            .selectProfile(name)
+            .then(() => {
+              toast.success(`Activated ${name}`);
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
+    </div>
+  );
+}
+
+export function DiagnosticsPage(): React.JSX.Element {
+  const state = usePolledResource(
+    async () => {
+      const [diag, apt, rollback, audit] = await Promise.all([
+        api.diagnostics(),
+        api.aptStatus(),
+        api.rollback(),
+        api.auditEvents(),
+      ]);
+      return { diag, apt, rollback, audit: audit.events };
+    },
+    15000
+  );
+
+  return (
+    <div className="sg-page">
+      <PageHeader title="Diagnostics & Recovery" />
+
+      <Panel title="APT Pinning & LKG Rollback">
+        <div className="sg-stack">
+          <KeyValue label="APT Policy Healthy" value={String(state.data?.apt.healthy ?? "unknown")} />
+          <KeyValue label="Current Kernel" value={String(state.data?.rollback.current_kernel ?? "unknown")} mono />
+        </div>
+      </Panel>
+
+      <Panel title="Audit Trail (Append-Only)" count={state.data?.audit.length ?? 0}>
+        <LogViewer
+          title="Recent Mutation Audit Events"
+          redacted
+          logs={(state.data?.audit ?? [])
+            .map((e) => `[${String(e.timestamp)}] ${String(e.actor)} ${String(e.action)} target=${String(e.target_id)} outcome=${String(e.outcome)}`)
+            .join("\n")}
+          onRefresh={() => void state.refresh()}
+        />
+      </Panel>
+
+      <Panel title="Raw System Diagnostics">
+        <Disclosure summary="Inspect redacted host JSON">
+          <pre className="sg-log-pre">{JSON.stringify(state.data?.diag ?? {}, null, 2)}</pre>
+        </Disclosure>
+      </Panel>
+    </div>
+  );
+}

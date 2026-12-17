@@ -1,0 +1,437 @@
+"""Constrained privileged host helper (smoothllm-hostctl) per ADR-0001.
+
+Isolates allowlisted host mutations behind a local UNIX domain socket
+(/run/smoothllm/hostctl.sock, 0660) with SO_PEERCRED verification, strict
+allowlists, and zero shell interpolation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from smoothllm import __version__
+from smoothllm.power import AMD_DPM_POLICIES, apply_amd_dpm_policy, restore_amd_dpm_state
+
+DEFAULT_HOSTCTL_SOCKET = Path("/run/smoothllm/hostctl.sock")
+DEFAULT_DEPLOYMENTS_ETC_DIR = Path("/etc/smoothllm/deployments")
+DEFAULT_NETWORKD_DIR = Path("/etc/systemd/network")
+
+_SHELL_META_RE = re.compile(r"[;&|`$><\\\n\r\x00]")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SAFE_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$")
+_NETWORK_FILENAME_RE = re.compile(r"^[0-9]{2}-[A-Za-z0-9._-]+\.network$")
+
+_EXACT_ALLOWED_UNITS = frozenset(
+    {
+        "smoothllm-aimee-server.service",
+        "radiance.service",
+        "smoothllm-sleepd.service",
+        "aimee-native-radiance.service",
+    }
+)
+_TEMPLATE_UNIT_RES = (
+    re.compile(r"^smoothllm-deploy@[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.service$"),
+    re.compile(r"^smoothllm-aimee-native@[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.service$"),
+)
+_ALLOWED_SYSTEMCTL_ACTIONS = frozenset(
+    {"start", "stop", "restart", "enable", "disable", "is-active", "is-enabled", "reload-or-restart"}
+)
+_ALLOWED_APT_PACKAGE_RE = re.compile(
+    r"^smoothllm-(ui|aimee-cli|aimee-server|aimee-native|"
+    r"backend-(llamacpp|radiance|strata)(-[a-z0-9-]+)?|"
+    r"rocm-therock-gfx906)$"
+)
+_ALLOWED_APT_ACTIONS = frozenset({"install", "upgrade", "remove"})
+
+
+def _reject_shell_meta(value: str, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be a non-empty string")
+    if _SHELL_META_RE.search(value):
+        raise ValueError(f"{field} contains forbidden shell metacharacters")
+    return value
+
+
+def validate_unit_name(unit: str) -> str:
+    _reject_shell_meta(unit, "unit")
+    if ".." in unit or "/" in unit:
+        raise ValueError(f"unit {unit!r} contains forbidden path characters")
+    if unit in _EXACT_ALLOWED_UNITS:
+        return unit
+    for pattern in _TEMPLATE_UNIT_RES:
+        if pattern.fullmatch(unit):
+            return unit
+    raise PermissionError(f"systemd unit {unit!r} is not on the smoothllm-hostctl allowlist")
+
+
+def validate_apt_package(package: str) -> str:
+    _reject_shell_meta(package, "package")
+    if not _ALLOWED_APT_PACKAGE_RE.fullmatch(package):
+        raise PermissionError(
+            f"APT package {package!r} is not an allowlisted SmoothLLM backend/UI/Aimee package"
+        )
+    return package
+
+
+def validate_profile_name(profile: str) -> str:
+    _reject_shell_meta(profile, "profile")
+    if ".." in profile or "/" in profile or not _SAFE_ID_RE.fullmatch(profile):
+        raise ValueError(f"invalid TuneD profile name {profile!r}")
+    return profile
+
+
+def validate_interface_name(iface: str) -> str:
+    _reject_shell_meta(iface, "interface")
+    if ".." in iface or "/" in iface or not _SAFE_IFACE_RE.fullmatch(iface):
+        raise ValueError(f"invalid network interface name {iface!r}")
+    return iface
+
+
+def validate_networkd_filename(filename: str) -> str:
+    _reject_shell_meta(filename, "filename")
+    if ".." in filename or "/" in filename or "\\" in filename:
+        raise ValueError(f"networkd filename {filename!r} contains forbidden path traversal")
+    if not _NETWORK_FILENAME_RE.fullmatch(filename):
+        raise ValueError(
+            f"networkd filename {filename!r} must match NN-<name>.network"
+        )
+    return filename
+
+
+def validate_deployment_id(deployment_id: str) -> str:
+    _reject_shell_meta(deployment_id, "deployment_id")
+    if ".." in deployment_id or "/" in deployment_id or not _SAFE_ID_RE.fullmatch(deployment_id):
+        raise ValueError(f"invalid deployment_id {deployment_id!r}")
+    return deployment_id
+
+
+def _run_exec(argv: list[str], *, timeout: float = 60.0) -> tuple[int, str, str]:
+    if not shutil.which(argv[0]) and not Path(argv[0]).is_file():
+        return 127, "", f"{argv[0]} not found"
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", str(exc)
+
+
+def _atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".hostctl-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@dataclass
+class HostCtlConfig:
+    socket_path: Path = DEFAULT_HOSTCTL_SOCKET
+    system_root: Path = Path("/")
+    networkd_dir: Path = DEFAULT_NETWORKD_DIR
+    deployments_etc_dir: Path = DEFAULT_DEPLOYMENTS_ETC_DIR
+    allowed_uids: tuple[int, ...] | None = None
+    allowed_gids: tuple[int, ...] | None = None
+
+
+class HostCtlDispatcher:
+    """Validates and executes strictly allowlisted privileged host operations."""
+
+    def __init__(self, config: HostCtlConfig | None = None) -> None:
+        self.config = config or HostCtlConfig()
+
+    def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(request, dict):
+            raise ValueError("request must be a JSON object")
+        action = request.get("action")
+        if not isinstance(action, str) or not action:
+            raise ValueError("field 'action' is required")
+        dry_run = bool(request.get("dry_run", False))
+
+        if action == "ping":
+            return {"ok": True, "service": "smoothllm-hostctl", "version": __version__}
+
+        if action == "systemctl":
+            sub = str(request.get("subaction") or "")
+            if sub not in _ALLOWED_SYSTEMCTL_ACTIONS:
+                raise PermissionError(f"disallowed systemctl action {sub!r}")
+            unit = validate_unit_name(str(request.get("unit") or ""))
+            argv = ["systemctl", sub, unit]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "argv": argv, "unit": unit}
+            rc, out, err = _run_exec(argv, timeout=60.0)
+            return {"ok": rc == 0, "returncode": rc, "stdout": out, "stderr": err, "argv": argv}
+
+        if action == "tuned_profile":
+            profile = validate_profile_name(str(request.get("profile") or ""))
+            argv = ["tuned-adm", "profile", profile]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "argv": argv, "profile": profile}
+            rc, out, err = _run_exec(argv, timeout=30.0)
+            return {"ok": rc == 0, "returncode": rc, "stdout": out, "stderr": err, "argv": argv}
+
+        if action == "wol_enable":
+            iface = validate_interface_name(str(request.get("interface") or ""))
+            argv = ["ethtool", "-s", iface, "wol", "g"]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "argv": argv, "interface": iface}
+            rc, out, err = _run_exec(argv, timeout=15.0)
+            return {"ok": rc == 0, "returncode": rc, "stdout": out, "stderr": err, "argv": argv}
+
+        if action == "network_write":
+            filename = validate_networkd_filename(str(request.get("filename") or ""))
+            content = request.get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("network_write requires non-empty 'content'")
+            target = (self.config.networkd_dir / filename).resolve()
+            base = self.config.networkd_dir.resolve()
+            if target.parent != base:
+                raise PermissionError("path traversal outside networkd directory rejected")
+            if dry_run:
+                return {"ok": True, "dry_run": True, "path": str(target)}
+            _atomic_write(target, content, mode=0o644)
+            return {"ok": True, "dry_run": False, "path": str(target)}
+
+        if action == "amd_dpm":
+            policy = str(request.get("policy") or "")
+            state_path = self.config.system_root / "run/smoothllm/amd-dpm-state.json"
+            if policy == "restore":
+                if dry_run:
+                    return {"ok": True, "dry_run": True, "policy": "restore", "state_path": str(state_path)}
+                return restore_amd_dpm_state(root=self.config.system_root, state_path=state_path)
+            if policy not in AMD_DPM_POLICIES:
+                raise ValueError(f"unsupported AMD DPM policy {policy!r}")
+            if dry_run:
+                return {"ok": True, "dry_run": True, "policy": policy, "state_path": str(state_path)}
+            return apply_amd_dpm_policy(
+                policy=policy,
+                root=self.config.system_root,
+                state_path=state_path,
+            )
+
+        if action == "apt":
+            sub = str(request.get("subaction") or "")
+            if sub not in _ALLOWED_APT_ACTIONS:
+                raise PermissionError(f"disallowed apt action {sub!r}")
+            raw_pkgs = request.get("packages")
+            if not isinstance(raw_pkgs, list) or not raw_pkgs:
+                raise ValueError("apt requires a non-empty list of packages")
+            pkgs = [validate_apt_package(str(p)) for p in raw_pkgs]
+            if sub == "install":
+                argv = ["apt-get", "install", "-y", "--no-install-recommends", *pkgs]
+            elif sub == "upgrade":
+                argv = ["apt-get", "install", "-y", "--only-upgrade", *pkgs]
+            else:
+                argv = ["apt-get", "remove", "-y", *pkgs]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "argv": argv, "packages": pkgs}
+            rc, out, err = _run_exec(argv, timeout=300.0)
+            return {"ok": rc == 0, "returncode": rc, "stdout": out, "stderr": err, "argv": argv}
+
+        if action == "write_deployment_spec":
+            dep_id = validate_deployment_id(str(request.get("deployment_id") or ""))
+            files = request.get("files")
+            if not isinstance(files, dict) or not files:
+                raise ValueError("write_deployment_spec requires a non-empty 'files' mapping")
+            base = (self.config.deployments_etc_dir / dep_id).resolve()
+            root_base = self.config.deployments_etc_dir.resolve()
+            if root_base not in base.parents:
+                raise PermissionError("deployment path escapes deployments directory")
+            written: list[str] = []
+            for rel_name, file_content in files.items():
+                _reject_shell_meta(str(rel_name), "filename")
+                if ".." in str(rel_name) or "/" in str(rel_name) or "\\" in str(rel_name):
+                    raise PermissionError(f"invalid deployment config filename {rel_name!r}")
+                if not isinstance(file_content, str):
+                    raise ValueError(f"file content for {rel_name!r} must be a string")
+                target = (base / str(rel_name)).resolve()
+                if target.parent != base:
+                    raise PermissionError("path traversal rejected in deployment spec")
+                written.append(str(target))
+                if not dry_run:
+                    _atomic_write(target, file_content, mode=0o640)
+            return {"ok": True, "dry_run": dry_run, "files": written}
+
+        raise PermissionError(f"unknown or disallowed hostctl action {action!r}")
+
+
+def get_peer_credentials(sock: socket.socket) -> tuple[int, int, int] | None:
+    """Read (pid, uid, gid) from a connected UNIX socket via SO_PEERCRED on Linux."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        return None
+    try:
+        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        pid, uid, gid = struct.unpack("3i", creds)
+        return pid, uid, gid
+    except OSError:
+        return None
+
+
+class _HostCtlHandler(socketserver.StreamRequestHandler):
+    server: HostCtlServer  # type: ignore[assignment]
+
+    def handle(self) -> None:
+        creds = get_peer_credentials(self.request)
+        if creds is not None:
+            _pid, uid, gid = creds
+            cfg = self.server.config
+            if cfg.allowed_uids is not None and uid not in cfg.allowed_uids:
+                self._reply({"ok": False, "error": f"peer uid {uid} not authorized"})
+                return
+            if cfg.allowed_gids is not None and gid not in cfg.allowed_gids:
+                self._reply({"ok": False, "error": f"peer gid {gid} not authorized"})
+                return
+
+        raw = self.rfile.readline(256 * 1024)
+        if not raw:
+            return
+        try:
+            req = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._reply({"ok": False, "error": "invalid JSON request"})
+            return
+
+        try:
+            res = self.server.dispatcher.dispatch(req)
+        except PermissionError as exc:
+            self._reply({"ok": False, "error": str(exc), "code": "forbidden"})
+            return
+        except (ValueError, TypeError) as exc:
+            self._reply({"ok": False, "error": str(exc), "code": "bad_request"})
+            return
+        except OSError as exc:
+            self._reply({"ok": False, "error": str(exc), "code": "io_error"})
+            return
+
+        self._reply(res)
+
+    def _reply(self, payload: dict[str, Any]) -> None:
+        line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        self.wfile.write(line)
+        self.wfile.flush()
+
+
+class HostCtlServer(socketserver.ThreadingUnixStreamServer):
+    allow_reuse_address = True
+
+    def __init__(self, config: HostCtlConfig) -> None:
+        self.config = config
+        self.dispatcher = HostCtlDispatcher(config)
+        config.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        if config.socket_path.exists():
+            config.socket_path.unlink()
+        super().__init__(str(config.socket_path), _HostCtlHandler)
+        os.chmod(config.socket_path, 0o660)
+
+
+class HostCtlClient:
+    """Thin UNIX socket client used by smoothllm-admin to invoke smoothllm-hostctl."""
+
+    def __init__(self, socket_path: Path = DEFAULT_HOSTCTL_SOCKET, timeout: float = 30.0) -> None:
+        self.socket_path = Path(socket_path)
+        self.timeout = timeout
+
+    def is_available(self) -> bool:
+        return self.socket_path.exists()
+
+    def call(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(self.timeout)
+            sock.connect(str(self.socket_path))
+            wire = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+            sock.sendall(wire)
+            chunks: list[bytes] = []
+            while True:
+                buf = sock.recv(65536)
+                if not buf:
+                    break
+                chunks.append(buf)
+                if b"\n" in buf:
+                    break
+        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        if not raw:
+            raise RuntimeError("empty response from smoothllm-hostctl")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise RuntimeError("invalid non-object response from smoothllm-hostctl")
+        return data
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="smoothllm-hostctl",
+        description="Constrained privileged host mutation helper for SmoothLLM.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--socket",
+        default=str(DEFAULT_HOSTCTL_SOCKET),
+        help="UNIX domain socket path (default: /run/smoothllm/hostctl.sock)",
+    )
+    parser.add_argument(
+        "--allow-uid",
+        type=int,
+        action="append",
+        help="Restrict peer access to specified UID(s) via SO_PEERCRED",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cfg = HostCtlConfig(
+        socket_path=Path(args.socket),
+        allowed_uids=tuple(args.allow_uid) if args.allow_uid else None,
+    )
+    server = HostCtlServer(cfg)
+
+    def _stop(_signum: int, _frame: object) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _stop)
+    print(f"smoothllm-hostctl {__version__} listening on {cfg.socket_path}", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        try:
+            cfg.socket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

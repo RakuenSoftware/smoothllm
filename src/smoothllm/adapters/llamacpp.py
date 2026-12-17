@@ -1,0 +1,533 @@
+"""llama.cpp EngineAdapter with pure-Python GGUF inspection and aimee-native hooks.
+
+Implements ADR-0002 & ADR-0007 for llama.cpp (v1.2.0, GGML_BACKEND_DL=ON):
+- Discovers llama-server and dynamic libggml-{cpu-*,vulkan,hip,cuda,sycl}.so plugins
+- Reads GGUF v2/v3 headers directly with Python stdlib (zero third-party deps)
+- Maps per-slot context explicitly (-c = max_tokens_per_seq * max_num_seqs, -np = max_num_seqs)
+- Injects --slot-save-path and emits serve-llamacpp sidecar spec when aimee_native is enabled
+"""
+
+from __future__ import annotations
+
+import struct
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from smoothllm.adapters.base import (
+    ADAPTER_API_VERSION,
+    DEFAULT_OVERHEAD_RESERVE_BYTES,
+    CapabilityEntry,
+    CapabilityMatrix,
+    DeploymentIntent,
+    DeviceResourceBreakdown,
+    EngineId,
+    HostInventory,
+    InstallationReport,
+    ModelCompatibility,
+    ModelRecord,
+    QualificationTier,
+    RenderedLaunchSpec,
+    ResourcePlan,
+    ValidationIssue,
+    estimate_kv_cache_bytes,
+    hash_file_sha256,
+    hash_manifest,
+)
+from smoothllm.aimee import (
+    DEFAULT_AIMEE_SLOTS_ROOT,
+    DEFAULT_LRU_BANKS,
+    AimeeNativePolicy,
+    build_aimee_native_bridge_spec,
+    match_aimee_native_model,
+)
+
+DEFAULT_LLAMACPP_BIN = Path("/usr/bin/llama-server")
+DEFAULT_LLAMACPP_PLUGIN_DIR = Path("/usr/lib/smoothllm/llamacpp")
+
+VALID_LLAMACPP_KV_DTYPES = ("f32", "f16", "bf16", "q8_0", "q4_0")
+SUPPORTED_LLAMACPP_OPTIONS = (
+    "max_tokens_per_seq",
+    "max_num_seqs",
+    "kv_cache_dtype",
+    "listen_port",
+    "backend",
+    "n_gpu_layers",
+    "flash_attn",
+    "threads",
+    "aimee_native",
+)
+
+_GGUF_MAGIC = b"GGUF"
+_GGUF_TYPE_FORMATS: dict[int, str] = {
+    0: "<B",  # UINT8
+    1: "<b",  # INT8
+    2: "<H",  # UINT16
+    3: "<h",  # INT16
+    4: "<I",  # UINT32
+    5: "<i",  # INT32
+    6: "<f",  # FLOAT32
+    7: "<?",  # BOOL
+    10: "<Q",  # UINT64
+    11: "<q",  # INT64
+    12: "<d",  # FLOAT64
+}
+
+
+def _read_gguf_string(handle: Any) -> str:
+    raw_len = handle.read(8)
+    if len(raw_len) < 8:
+        raise ValueError("unexpected EOF reading GGUF string length")
+    (length,) = struct.unpack("<Q", raw_len)
+    if length > 16 * 1024 * 1024:
+        raise ValueError(f"unreasonable GGUF string length: {length}")
+    raw = handle.read(length)
+    if len(raw) < length:
+        raise ValueError("unexpected EOF reading GGUF string payload")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_gguf_value(handle: Any, vtype: int, *, max_array_items: int = 256) -> Any:
+    if vtype == 8:  # STRING
+        return _read_gguf_string(handle)
+    if vtype == 9:  # ARRAY
+        hdr = handle.read(12)
+        if len(hdr) < 12:
+            raise ValueError("unexpected EOF reading GGUF array header")
+        elem_type, count = struct.unpack("<IQ", hdr)
+        if count <= max_array_items:
+            return [_read_gguf_value(handle, elem_type, max_array_items=max_array_items) for _ in range(count)]
+        if elem_type in _GGUF_TYPE_FORMATS:
+            elem_size = struct.calcsize(_GGUF_TYPE_FORMATS[elem_type])
+            handle.seek(elem_size * count, 1)
+            return f"<array len={count}>"
+        for _ in range(count):
+            _read_gguf_value(handle, elem_type, max_array_items=0)
+        return f"<array len={count}>"
+    fmt = _GGUF_TYPE_FORMATS.get(vtype)
+    if not fmt:
+        raise ValueError(f"unsupported GGUF value type: {vtype}")
+    size = struct.calcsize(fmt)
+    raw = handle.read(size)
+    if len(raw) < size:
+        raise ValueError("unexpected EOF reading GGUF scalar")
+    return struct.unpack(fmt, raw)[0]
+
+
+def read_gguf_metadata(path: Path) -> dict[str, Any]:
+    """Parse header and KV metadata from a GGUF v2/v3 file using Python stdlib only."""
+    with path.open("rb") as handle:
+        magic = handle.read(4)
+        if magic != _GGUF_MAGIC:
+            raise ValueError(f"not a GGUF file (bad magic {magic!r})")
+        hdr = handle.read(20)
+        if len(hdr) < 20:
+            raise ValueError("truncated GGUF header")
+        version, tensor_count, kv_count = struct.unpack("<IQQ", hdr)
+        if version not in (2, 3):
+            raise ValueError(f"unsupported GGUF version {version}")
+        kv: dict[str, Any] = {}
+        for _ in range(min(kv_count, 4096)):
+            key = _read_gguf_string(handle)
+            raw_type = handle.read(4)
+            if len(raw_type) < 4:
+                raise ValueError("truncated GGUF metadata type")
+            (vtype,) = struct.unpack("<I", raw_type)
+            val = _read_gguf_value(handle, vtype)
+            if not isinstance(val, str) or not val.startswith("<array "):
+                kv[key] = val
+
+    arch = str(kv.get("general.architecture") or "")
+    normalized: dict[str, Any] = {
+        "gguf_version": version,
+        "tensor_count": tensor_count,
+        "architecture": arch,
+        "general.architecture": arch,
+        "general.name": kv.get("general.name", ""),
+        "format": "gguf",
+    }
+    if arch:
+        for src_suffix, dst_key in (
+            ("block_count", "num_hidden_layers"),
+            ("embedding_length", "hidden_size"),
+            ("attention.head_count", "num_attention_heads"),
+            ("attention.head_count_kv", "num_key_value_heads"),
+            ("attention.key_length", "head_dim"),
+            ("expert_count", "num_local_experts"),
+            ("context_length", "max_position_embeddings"),
+        ):
+            val = kv.get(f"{arch}.{src_suffix}")
+            if val is not None:
+                normalized[dst_key] = val
+    return normalized
+
+
+class LlamaCppAdapter:
+    engine_id: EngineId = "llamacpp"
+    adapter_api_version: int = ADAPTER_API_VERSION
+
+    def __init__(
+        self,
+        *,
+        binary_path: Path = DEFAULT_LLAMACPP_BIN,
+        plugin_dir: Path = DEFAULT_LLAMACPP_PLUGIN_DIR,
+        slots_root: Path = DEFAULT_AIMEE_SLOTS_ROOT,
+    ) -> None:
+        self.binary_path = binary_path
+        self.plugin_dir = plugin_dir
+        self.slots_root = slots_root
+
+    def _probe_version(self) -> str:
+        if not self.binary_path.is_file():
+            return ""
+        try:
+            proc = subprocess.run(
+                [str(self.binary_path), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            out = (proc.stdout or proc.stderr or "").strip()
+            return out.splitlines()[0] if out else ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    def probe_installation(self, host: HostInventory) -> InstallationReport:
+        installed = self.binary_path.is_file()
+        backends: list[str] = []
+        plugins: dict[str, tuple[str, ...]] = {}
+        if self.plugin_dir.is_dir():
+            cpu_variants = tuple(sorted(p.name for p in self.plugin_dir.glob("libggml-cpu*.so*")))
+            if cpu_variants:
+                backends.append("cpu")
+                plugins["cpu"] = cpu_variants
+            for name in ("vulkan", "hip", "cuda", "sycl"):
+                matches = tuple(sorted(p.name for p in self.plugin_dir.glob(f"libggml-{name}*.so*")))
+                if matches:
+                    backends.append(name)
+                    plugins[name] = matches
+        elif installed:
+            backends.append("cpu")
+
+        return InstallationReport(
+            engine_id="llamacpp",
+            installed=installed,
+            binary_path=str(self.binary_path),
+            version=self._probe_version(),
+            binary_sha256=hash_file_sha256(self.binary_path),
+            backends=tuple(backends),
+            plugins=plugins,
+            plugin_manifest_hash=hash_manifest(plugins),
+            details={"plugin_dir": str(self.plugin_dir), "backend_dl": bool(plugins)},
+        )
+
+    def describe_capabilities(
+        self, install: InstallationReport, host: HostInventory
+    ) -> CapabilityMatrix:
+        entries: list[CapabilityEntry] = []
+        highest: QualificationTier = "upstream_supported"
+
+        for dev in host.devices:
+            if dev.vendor == "amd" and "hip" in install.backends:
+                tier: QualificationTier = (
+                    "physically_qualified" if dev.arch == "gfx1100" else "package_built"
+                )
+                entries.append(
+                    CapabilityEntry(
+                        engine_id="llamacpp",
+                        backend="hip",
+                        device_arch=dev.arch,
+                        feature="gguf_inference",
+                        qualification_tier=tier,
+                    )
+                )
+                if tier == "physically_qualified":
+                    highest = "physically_qualified"
+            if "vulkan" in install.backends and dev.vendor in ("amd", "intel", "nvidia"):
+                v_tier: QualificationTier = (
+                    "physically_qualified" if dev.arch == "gfx1100" else "software_verified"
+                )
+                entries.append(
+                    CapabilityEntry(
+                        engine_id="llamacpp",
+                        backend="vulkan",
+                        device_arch=dev.arch,
+                        feature="gguf_inference",
+                        qualification_tier=v_tier,
+                    )
+                )
+                if highest != "physically_qualified":
+                    highest = v_tier
+            if dev.vendor == "nvidia" and "cuda" in install.backends:
+                entries.append(
+                    CapabilityEntry(
+                        engine_id="llamacpp",
+                        backend="cuda",
+                        device_arch=dev.arch,
+                        feature="gguf_inference",
+                        qualification_tier="software_verified",
+                    )
+                )
+
+        if "cpu" in install.backends:
+            entries.append(
+                CapabilityEntry(
+                    engine_id="llamacpp",
+                    backend="cpu",
+                    device_arch="x86_64",
+                    feature="gguf_inference",
+                    qualification_tier="physically_qualified" if install.installed else "upstream_supported",
+                )
+            )
+            if install.installed and highest == "upstream_supported":
+                highest = "package_built"
+
+        entries.append(
+            CapabilityEntry(
+                engine_id="llamacpp",
+                backend="slot-save-path",
+                device_arch="all",
+                feature="aimee_native",
+                qualification_tier="package_built" if host.aimee_native_installed else "upstream_supported",
+                notes="Unmodified llama-server --slot-save-path + aimee-native serve-llamacpp",
+            )
+        )
+
+        return CapabilityMatrix(
+            engine_id="llamacpp",
+            adapter_api_version=self.adapter_api_version,
+            highest_tier=highest,
+            entries=tuple(entries),
+            supported_options=SUPPORTED_LLAMACPP_OPTIONS,
+            aimee_native_subcommand="serve-llamacpp",
+        )
+
+    def inspect_model(
+        self, model: ModelRecord, install: InstallationReport, host: HostInventory
+    ) -> ModelCompatibility:
+        extracted = dict(model.metadata)
+        reasons: list[str] = []
+        path = Path(model.local_path) if model.local_path else None
+        is_gguf = model.format == "gguf" or (path is not None and path.suffix.lower() == ".gguf")
+
+        if path is not None and path.is_file() and is_gguf:
+            try:
+                gguf_meta = read_gguf_metadata(path)
+                extracted.update(gguf_meta)
+            except (OSError, ValueError) as exc:
+                reasons.append(f"failed to parse GGUF header: {exc}")
+
+        if not is_gguf and extracted.get("format") != "gguf":
+            reasons.append("llama.cpp consumes GGUF artifacts; conversion to GGUF is required")
+
+        aimee_match = match_aimee_native_model(
+            {**extracted, "architecture": extracted.get("architecture") or model.architecture},
+            aimee_native_installed=host.aimee_native_installed,
+            engine_id="llamacpp",
+        )
+        req_pkgs: list[str] = []
+        if not install.installed:
+            req_pkgs.append("smoothllm-backend-llamacpp")
+
+        return ModelCompatibility(
+            engine_id="llamacpp",
+            compatible=is_gguf or extracted.get("format") == "gguf",
+            qualification_tier="package_built" if install.installed else "upstream_supported",
+            requires_conversion=not (is_gguf or extracted.get("format") == "gguf"),
+            target_format="gguf",
+            aimee_native=aimee_match,
+            reasons=tuple(reasons),
+            required_packages=tuple(req_pkgs),
+            extracted_metadata=extracted,
+        )
+
+    def estimate_resources(
+        self, intent: DeploymentIntent, model: ModelRecord, host: HostInventory
+    ) -> ResourcePlan:
+        meta = dict(model.metadata)
+        if model.local_path and Path(model.local_path).is_file() and Path(model.local_path).suffix.lower() == ".gguf":
+            try:
+                meta.update(read_gguf_metadata(Path(model.local_path)))
+            except (OSError, ValueError):
+                pass
+        meta.setdefault("architecture", model.architecture)
+
+        aimee_match = match_aimee_native_model(
+            meta,
+            aimee_native_installed=host.aimee_native_installed,
+            engine_id="llamacpp",
+        )
+        aimee_policy = AimeeNativePolicy.from_dict(
+            intent.aimee_native,
+            default_enabled=aimee_match.default_enabled,
+        )
+
+        kv_total, confidence = estimate_kv_cache_bytes(
+            meta,
+            max_tokens_per_seq=intent.max_tokens_per_seq,
+            max_num_seqs=intent.max_num_seqs,
+            kv_cache_dtype=intent.kv_cache_dtype,
+        )
+        weight_total = model.size_bytes
+        if weight_total <= 0:
+            confidence = "unknown"
+
+        n_devs = max(1, len(intent.device_pool))
+        per_device: list[DeviceResourceBreakdown] = []
+        for dev_id in intent.device_pool:
+            dev_weights = weight_total // n_devs
+            dev_kv = kv_total // n_devs
+            scratch = max(256 * 1024 * 1024, int(dev_weights * 0.04))
+            per_device.append(
+                DeviceResourceBreakdown(
+                    device_id=dev_id,
+                    weights_bytes=dev_weights,
+                    kv_cache_bytes=dev_kv,
+                    scratch_comm_bytes=scratch,
+                    overhead_reserve_bytes=DEFAULT_OVERHEAD_RESERVE_BYTES,
+                )
+            )
+
+        staging_disk = 0
+        notes = [
+            f"llama-server total context (-c) = {intent.max_tokens_per_seq * intent.max_num_seqs} "
+            f"({intent.max_num_seqs} slot(s) x {intent.max_tokens_per_seq} tokens/slot)."
+        ]
+        if aimee_policy.enabled and aimee_match.supported:
+            staging_disk = aimee_match.estimated_slot_snapshot_bytes * DEFAULT_LRU_BANKS
+            notes.append(
+                f"Aimee Native enabled ({aimee_match.adapter_id}): reserves "
+                f"{staging_disk // (1024 * 1024)} MiB disk for up to {DEFAULT_LRU_BANKS} LRU slot snapshots."
+            )
+
+        warnings: list[str] = []
+        if confidence == "unknown":
+            warnings.append("Model size or GGUF KV metadata is incomplete; verify VRAM before launch.")
+
+        return ResourcePlan(
+            engine_id="llamacpp",
+            per_device=tuple(per_device),
+            host_ram_bytes=max(512 * 1024 * 1024, weight_total // 8),
+            staging_disk_bytes=staging_disk,
+            estimate_confidence=confidence,
+            aimee_native_match=aimee_match,
+            aimee_native_policy=aimee_policy,
+            notes=tuple(notes),
+            warnings=tuple(warnings),
+        )
+
+    def validate_and_render(
+        self,
+        intent: DeploymentIntent,
+        model: ModelRecord,
+        plan: ResourcePlan,
+        install: InstallationReport,
+        host: HostInventory,
+    ) -> RenderedLaunchSpec:
+        issues: list[ValidationIssue] = []
+
+        if intent.kv_cache_dtype.lower() not in VALID_LLAMACPP_KV_DTYPES:
+            issues.append(
+                ValidationIssue(
+                    code="unsupported_kv_dtype",
+                    field="kv_cache_dtype",
+                    message=f"llama.cpp does not support kv_cache_dtype {intent.kv_cache_dtype!r}",
+                    alternatives=VALID_LLAMACPP_KV_DTYPES,
+                )
+            )
+
+        unknown_opts = sorted(set(intent.extra_options.keys()) - set(SUPPORTED_LLAMACPP_OPTIONS))
+        for opt in unknown_opts:
+            issues.append(
+                ValidationIssue(
+                    code="unsupported_option",
+                    field=opt,
+                    message=f"Unsupported llama.cpp option {opt!r}; SmoothLLM never silently drops options.",
+                    alternatives=SUPPORTED_LLAMACPP_OPTIONS,
+                )
+            )
+
+        if intent.backend and install.backends and intent.backend not in install.backends:
+            issues.append(
+                ValidationIssue(
+                    code="backend_not_installed",
+                    field="backend",
+                    message=f"llama.cpp backend {intent.backend!r} is not installed (available: {list(install.backends)})",
+                    alternatives=(f"apt install smoothllm-backend-llamacpp-{intent.backend}", *install.backends),
+                )
+            )
+
+        if plan.aimee_native_policy.enabled and not plan.aimee_native_match.supported:
+            issues.append(
+                ValidationIssue(
+                    code="aimee_native_unsupported_model",
+                    field="aimee_native.enabled",
+                    message=plan.aimee_native_match.reason,
+                    alternatives=("Set aimee_native.enabled=false for standard inference",),
+                )
+            )
+
+        total_ctx = intent.max_tokens_per_seq * intent.max_num_seqs
+        argv = [
+            str(self.binary_path),
+            "--model",
+            model.local_path or f"/var/lib/smoothllm/models/{model.id}.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(intent.listen_port),
+            "-c",
+            str(total_ctx),
+            "-np",
+            str(intent.max_num_seqs),
+            "--cache-type-k",
+            intent.kv_cache_dtype.lower(),
+            "--cache-type-v",
+            intent.kv_cache_dtype.lower(),
+        ]
+        if intent.extra_options.get("flash_attn", True):
+            argv.append("--flash-attn")
+        if "threads" in intent.extra_options:
+            argv.extend(["-t", str(int(intent.extra_options["threads"]))])
+        if "n_gpu_layers" in intent.extra_options:
+            argv.extend(["-ngl", str(int(intent.extra_options["n_gpu_layers"]))])
+
+        slot_save_dir: Path | None = None
+        bridge_spec: dict[str, Any] | None = None
+        if plan.aimee_native_policy.enabled and plan.aimee_native_match.supported and plan.aimee_native_match.adapter_id:
+            slot_save_dir = self.slots_root / intent.deployment_id
+            argv.extend(["--slot-save-path", str(slot_save_dir)])
+            bridge_spec = build_aimee_native_bridge_spec(
+                deployment_id=intent.deployment_id,
+                engine_id="llamacpp",
+                adapter_id=plan.aimee_native_match.adapter_id,
+                upstream_port=intent.listen_port,
+                policy=plan.aimee_native_policy,
+                aimee_native_bin=host.aimee_native_binary,
+                slot_save_dir=slot_save_dir,
+            )
+
+        effective = {
+            "engine": "llamacpp",
+            "per_slot_context": intent.max_tokens_per_seq,
+            "max_num_seqs": intent.max_num_seqs,
+            "total_context_c_flag": total_ctx,
+            "kv_cache_dtype": intent.kv_cache_dtype.lower(),
+            "device_pool": list(intent.device_pool),
+            "slot_save_path": str(slot_save_dir) if slot_save_dir else None,
+            "aimee_native_enabled": bool(bridge_spec),
+        }
+
+        return RenderedLaunchSpec(
+            valid=len(issues) == 0,
+            engine_id="llamacpp",
+            systemd_unit=f"smoothllm-deploy@{intent.deployment_id}.service",
+            argv=tuple(argv),
+            env={"GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir)},
+            config_files={},
+            health_url=f"http://127.0.0.1:{intent.listen_port}/health",
+            effective_config=effective,
+            aimee_native_bridge=bridge_spec,
+            issues=tuple(issues),
+        )

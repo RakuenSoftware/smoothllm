@@ -15,7 +15,14 @@ override_dh_install:
 		debian/smoothllm-apt-config/etc/apt/keyrings/smooth-archive-keyring.gpg
 	install -D -m 0644 packaging/keys/amd-rocm.gpg \
 		debian/smoothllm-apt-config/usr/share/keyrings/amd-rocm-archive-keyring.gpg
+	install -d -m 0755 debian/smoothllm-ui/usr/share/smoothllm/ui
+	if [ -d ui-smoothgui/dist ] && [ -f ui-smoothgui/dist/index.html ]; then \
+		cp -a ui-smoothgui/dist/. debian/smoothllm-ui/usr/share/smoothllm/ui/; \
+	else \
+		cp -a ui/index.html ui/app.js ui/style.css debian/smoothllm-ui/usr/share/smoothllm/ui/; \
+	fi
 
 override_dh_installsystemd:
+	dh_installsystemd --name=smoothllm-hostctl
 	dh_installsystemd --name=smoothllm-admin
 	dh_installsystemd --name=smoothllm-sleepd --no-enable --no-start

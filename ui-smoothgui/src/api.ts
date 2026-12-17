@@ -1,8 +1,41 @@
+/** Typed OpenAPI client for smoothllm-admin /api/v1/* with cookie sessions + CSRF header. */
+
 export interface HealthResponse {
   status: string;
   service: string;
   version: string;
   mutations_enabled: boolean;
+  auth_required?: boolean;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  username: string;
+  role: string;
+  auth_method: string;
+  csrf_token: string | null;
+  must_change_password: boolean;
+  auth_required: boolean;
+  mutations_enabled: boolean;
+}
+
+export interface LoginResponse {
+  authenticated: boolean;
+  username: string;
+  role: string;
+  must_change_password: boolean;
+  csrf_token: string;
+  idle_timeout_seconds: number;
+}
+
+export interface ApiTokenItem {
+  id: string;
+  name: string;
+  actor: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  active: boolean;
 }
 
 export interface CheckResult {
@@ -62,21 +95,171 @@ export interface NetworkStatusResponse {
   default_routes: Array<Record<string, unknown>>;
 }
 
-export interface RadianceStatusResponse {
-  schema_version: number;
-  installed: boolean;
-  binary_path: string;
-  config_path: string;
-  config_exists: boolean;
+export interface InventoryDevice {
+  device_id: string;
+  vendor: string;
+  pci_vendor_id: string | null;
+  pci_device_id: string | null;
+  arch: string | null;
+  numa_node: number | null;
+  total_vram_bytes: number | null;
+  used_vram_bytes: number | null;
+  free_vram_bytes: number | null;
+  uuid?: string | null;
+  compute_capability?: [number, number] | null;
+  reserved_vram_bytes?: number;
+  available_for_admission_bytes?: number | null;
+}
+
+export interface InventoryResponse {
+  total_ram_bytes: number | null;
+  available_ram_bytes: number | null;
+  devices: InventoryDevice[];
+}
+
+export interface SupportedAimeeModel {
+  adapter_id: string;
+  display_name: string;
+  family: string;
+  architecture_summary: string;
+  is_hybrid_deltanet: boolean;
+  recommended_prefix_cache_mib: number;
+  checkpoint_slots: number;
+  estimated_slot_snapshot_bytes: number;
+  default_qualification_tier: string;
+  is_moe: boolean;
+}
+
+export interface AimeeNativePolicyInput {
+  enabled: boolean;
+  store?: "all" | "user" | "kb";
+  limit_tokens?: number;
+  native_tools?: boolean;
+  native_budget_tokens?: number;
+  warm_on_cold?: boolean;
+}
+
+export interface ModelItem {
+  id: string;
+  name: string;
+  source_uri: string;
+  revision: string;
+  license: string;
+  architecture: string;
+  metadata: Record<string, unknown>;
+  aimee_native_adapter_id: string | null;
+  local_path: string;
+  size_bytes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeploymentRuntime {
+  systemd_unit: string;
+  pid: number | null;
+  actual_vram_bytes: number;
+  actual_ram_bytes: number;
+  readiness: string;
+  health_checked_at: string | null;
+  aimee_native_unit: string;
+  aimee_native_health: string;
+  last_error: string;
+  updated_at: string;
+}
+
+export interface DeploymentItem {
+  id: string;
+  alias: string;
+  model_id: string;
+  artifact_id: string | null;
+  engine: "llamacpp" | "radiance" | "strata";
+  engine_version: string;
   config: Record<string, unknown>;
-  raw_yaml: string;
-  service: {
-    unit: string;
-    enabled: boolean;
-    active: boolean;
-    enabled_state: string;
-    active_state: string;
+  device_pool: string[];
+  priority: number;
+  startup_policy: string;
+  wake_policy: string;
+  desired_state: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  runtime: DeploymentRuntime | null;
+  revisions?: Array<{ revision: number; created_at: string; actor: string }>;
+}
+
+export interface OperationItem {
+  id: string;
+  kind: string;
+  target_id: string;
+  state: "queued" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled";
+  progress_current: number;
+  progress_total: number;
+  progress_message: string;
+  error_code: string;
+  error_summary: string;
+  log_path: string;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+
+export interface ScheduleItem {
+  id: string;
+  deployment_id: string;
+  kind: "manual" | "startup" | "on_demand" | "window";
+  spec: Record<string, unknown>;
+  timezone: string;
+  missed_event_policy: "skip" | "run_once_if_within_window";
+  preemption_policy: "never_preempt" | "drain_lower_priority";
+  enabled: boolean;
+  evaluation?: Record<string, unknown>;
+}
+
+export interface EngineSummary {
+  engine_id: "llamacpp" | "radiance" | "strata";
+  installation: {
+    installed: boolean;
+    binary_path: string;
+    version: string;
+    backends: string[];
+    plugins: Record<string, string[]>;
   };
+  capabilities: {
+    highest_tier: string;
+    entries: Array<{
+      backend: string;
+      device_arch: string;
+      feature: string;
+      qualification_tier: string;
+      notes: string;
+    }>;
+    supported_options: string[];
+    aimee_native_subcommand: string;
+  };
+}
+
+export interface AimeeStatusResponse {
+  cli: { installed: boolean; binary_path: string; version: string | null };
+  native_launcher: { installed: boolean; binary_path: string; version: string | null };
+  local_server: { unit: string; active_state: string; active: boolean; mtls_port: number; web_port: number };
+  enrollment: {
+    mode: "local" | "remote";
+    endpoint_host: string;
+    endpoint_port: number;
+    profile_dir: string;
+    status: string;
+    last_verified_at: string | null;
+  };
+  mtls_profile: { enrolled: boolean; secure: boolean; issues: string[] };
+  fail_closed_warning: string | null;
+  supported_models: SupportedAimeeModel[];
+  active_bridges: Array<{
+    deployment_id: string;
+    alias: string;
+    engine: string;
+    unit: string;
+    health: string;
+  }>;
 }
 
 export interface PowerConfigPayload {
@@ -93,15 +276,22 @@ export interface PowerConfigPayload {
 }
 
 export class SmoothLLMApiClient {
-  constructor(private readonly getToken: () => string) {}
+  private csrfToken: string | null = null;
+
+  setCsrfToken(token: string | null): void {
+    this.csrfToken = token;
+  }
 
   private async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
     const headers: Record<string, string> = {};
-    const token = this.getToken().trim();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (this.csrfToken && method !== "GET" && method !== "HEAD") {
+      headers["X-SmoothLLM-CSRF"] = this.csrfToken;
     }
-    const init: RequestInit = { method, headers };
+    const init: RequestInit = {
+      method,
+      headers,
+      credentials: "same-origin",
+    };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -114,8 +304,213 @@ export class SmoothLLMApiClient {
     return data as T;
   }
 
+  // Auth & tokens
   health(): Promise<HealthResponse> {
     return this.request("/api/v1/health");
+  }
+
+  async login(username: string, password: string): Promise<LoginResponse> {
+    const res = await this.request<LoginResponse>("/api/v1/auth/login", "POST", { username, password });
+    this.csrfToken = res.csrf_token;
+    return res;
+  }
+
+  async logout(): Promise<void> {
+    await this.request("/api/v1/auth/logout", "POST", {});
+    this.csrfToken = null;
+  }
+
+  async authMe(): Promise<AuthMeResponse> {
+    const res = await this.request<AuthMeResponse>("/api/v1/auth/me");
+    if (res.csrf_token) {
+      this.csrfToken = res.csrf_token;
+    }
+    return res;
+  }
+
+  changePassword(current_password: string, new_password: string): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/auth/password", "POST", { current_password, new_password });
+  }
+
+  listApiTokens(): Promise<{ tokens: ApiTokenItem[] }> {
+    return this.request("/api/v1/auth/tokens");
+  }
+
+  createApiToken(name: string): Promise<ApiTokenItem & { token: string }> {
+    return this.request("/api/v1/auth/tokens", "POST", { name });
+  }
+
+  revokeApiToken(tokenId: string): Promise<{ revoked: boolean }> {
+    return this.request(`/api/v1/auth/tokens/${encodeURIComponent(tokenId)}`, "DELETE");
+  }
+
+  // Managed inference: engines, models, deployments, scheduling, operations, Aimee
+  engines(): Promise<{ engines: EngineSummary[]; legacy_radiance: Record<string, unknown> }> {
+    return this.request("/api/v1/engines");
+  }
+
+  installEnginePackages(
+    engineId: string,
+    packages: string[],
+    dryRun = false
+  ): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/engines/${encodeURIComponent(engineId)}/install`, "POST", {
+      packages,
+      action: "install",
+      dry_run: dryRun,
+    });
+  }
+
+  models(): Promise<{ models: ModelItem[] }> {
+    return this.request("/api/v1/models");
+  }
+
+  modelDetail(modelId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/models/${encodeURIComponent(modelId)}`);
+  }
+
+  importModel(payload: {
+    local_path: string;
+    name?: string;
+    license?: string;
+    quantization?: string;
+  }): Promise<{ model: ModelItem }> {
+    return this.request("/api/v1/models/import", "POST", payload);
+  }
+
+  downloadModel(payload: {
+    source_uri: string;
+    name?: string;
+    revision?: string;
+    hf_token?: string;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/models/download", "POST", payload);
+  }
+
+  deleteModel(modelId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/models/${encodeURIComponent(modelId)}`, "DELETE");
+  }
+
+  prepareArtifact(
+    modelId: string,
+    payload: { engine: string; quantization?: string; target_arch?: string; dry_run?: boolean }
+  ): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/models/${encodeURIComponent(modelId)}/prepare`, "POST", payload);
+  }
+
+  artifacts(): Promise<{ artifacts: Array<Record<string, unknown>>; reclaim_preview: Record<string, unknown> }> {
+    return this.request("/api/v1/artifacts");
+  }
+
+  reclaimArtifacts(dryRun = false): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/artifacts/reclaim", "POST", { dry_run: dryRun });
+  }
+
+  deployments(): Promise<{ deployments: DeploymentItem[]; reservations: Array<Record<string, unknown>> }> {
+    return this.request("/api/v1/deployments");
+  }
+
+  previewDeployment(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/deployments/preview", "POST", payload);
+  }
+
+  createDeployment(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/deployments", "POST", payload);
+  }
+
+  startDeployment(deploymentId: string, dryRun = false): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/start`, "POST", {
+      dry_run: dryRun,
+    });
+  }
+
+  stopDeployment(deploymentId: string, drain = true): Promise<Record<string, unknown>> {
+    const suffix = drain ? "drain" : "stop";
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/${suffix}`, "POST", {});
+  }
+
+  rollbackDeployment(deploymentId: string, revision?: number): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/rollback`, "POST", {
+      ...(revision !== undefined ? { revision } : {}),
+    });
+  }
+
+  deleteDeployment(deploymentId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}`, "DELETE");
+  }
+
+  adoptLegacyRadiance(dryRun = false): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/deployments/adopt-radiance", "POST", { dry_run: dryRun });
+  }
+
+  schedulingResources(): Promise<{
+    devices: InventoryDevice[];
+    total_ram_bytes: number | null;
+    available_ram_bytes: number | null;
+    reservations: Array<Record<string, unknown>>;
+    sleep_inhibition: Record<string, unknown>;
+  }> {
+    return this.request("/api/v1/scheduling/resources");
+  }
+
+  schedules(): Promise<{ schedules: ScheduleItem[] }> {
+    return this.request("/api/v1/schedules");
+  }
+
+  saveSchedule(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/schedules", "POST", payload);
+  }
+
+  deleteSchedule(scheduleId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/schedules/${encodeURIComponent(scheduleId)}`, "DELETE");
+  }
+
+  operations(activeOnly = false): Promise<{ operations: OperationItem[] }> {
+    return this.request(`/api/v1/operations${activeOnly ? "?active=1" : ""}`);
+  }
+
+  cancelOperation(operationId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/operations/${encodeURIComponent(operationId)}/cancel`, "POST", {});
+  }
+
+  operationLogs(operationId: string): Promise<{ operation_id: string; redacted: boolean; logs: string }> {
+    return this.request(`/api/v1/operations/${encodeURIComponent(operationId)}/logs`);
+  }
+
+  aimeeStatus(): Promise<AimeeStatusResponse> {
+    return this.request("/api/v1/aimee");
+  }
+
+  updateAimeeEnrollment(payload: {
+    mode: "local" | "remote";
+    endpoint_host: string;
+    endpoint_port: number;
+    profile_dir?: string;
+    status?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/aimee/enrollment", "POST", payload);
+  }
+
+  gatewayRoutes(): Promise<{ routes: Array<Record<string, unknown>> }> {
+    return this.request("/api/v1/gateway/routes");
+  }
+
+  recommendEngine(payload: {
+    model_id: string;
+    device_pool?: string[];
+    manual_override_engine?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/recommendations/engine", "POST", payload);
+  }
+
+  auditEvents(): Promise<{ events: Array<Record<string, unknown>> }> {
+    return this.request("/api/v1/audit");
+  }
+
+  // Host inventory, diagnostics, network, power, tuples, profiles, benchmarks
+  inventory(): Promise<InventoryResponse> {
+    return this.request("/api/v1/inventory");
   }
 
   diagnostics(): Promise<Record<string, unknown>> {
@@ -137,7 +532,7 @@ export class SmoothLLMApiClient {
   enableWol(interfaceName?: string, dryRun = false): Promise<Record<string, unknown>> {
     return this.request("/api/v1/power/enable-wol", "POST", {
       ...(interfaceName ? { interface: interfaceName } : {}),
-      dry_run: dryRun
+      dry_run: dryRun,
     });
   }
 
@@ -167,29 +562,6 @@ export class SmoothLLMApiClient {
     dry_run?: boolean;
   }): Promise<Record<string, unknown>> {
     return this.request("/api/v1/network/configure", "POST", payload);
-  }
-
-  radiance(): Promise<RadianceStatusResponse> {
-    return this.request("/api/v1/radiance");
-  }
-
-  configureRadiance(payload: {
-    kv_cache_dtype?: string;
-    max_num_seqs?: number;
-    max_model_len?: number;
-    tp?: number;
-    raw_yaml?: string;
-    restart?: boolean;
-    dry_run?: boolean;
-  }): Promise<Record<string, unknown>> {
-    return this.request("/api/v1/radiance/configure", "POST", payload);
-  }
-
-  controlRadianceService(
-    action: "start" | "stop" | "restart" | "enable" | "disable",
-    dryRun = false
-  ): Promise<Record<string, unknown>> {
-    return this.request("/api/v1/radiance/service", "POST", { action, dry_run: dryRun });
   }
 
   tuples(): Promise<{ tuples: TupleSummary[] }> {
@@ -224,11 +596,12 @@ export class SmoothLLMApiClient {
     return this.request("/api/v1/profiles/select", "POST", { profile, dry_run: dryRun });
   }
 
-  benchmarks(): Promise<{ benchmarks: Array<Record<string, unknown>> }> {
+  benchmarks(): Promise<{
+    benchmarks: Array<Record<string, unknown>>;
+    managed_benchmarks?: Array<Record<string, unknown>>;
+  }> {
     return this.request("/api/v1/benchmarks");
   }
-
-  benchmarkDetail(filename: string): Promise<Record<string, unknown>> {
-    return this.request(`/api/v1/benchmarks/${encodeURIComponent(filename)}`);
-  }
 }
+
+export const api = new SmoothLLMApiClient();

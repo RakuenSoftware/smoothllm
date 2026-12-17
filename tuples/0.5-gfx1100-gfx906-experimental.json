@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "tuple_id": "smoothllm-0.5-gfx1100-gfx906-experimental",
+  "milestone": "0.5",
+  "tier": "experimental",
+  "checked_date": "2026-12-17",
+  "notes": "Experimental heterogeneous AMD tuple (ADR-0006) targeting 2x RX 7900 XTX (gfx1100, 24 GiB each) + 1x Instinct MI50 (gfx906, 32 GiB) using isolated ROCm/TheRock under /opt/smoothllm/therock. AMD Debian 13 ROCm 10.2 omits gfx906; never spoof with HSA_OVERRIDE_GFX_VERSION. Remains experimental until physical MI50 arrival, same-process HIP ABI verification, P2P matrix, and 24-hour soak pass.",
+  "os": {
+    "id": "debian",
+    "version_codename": "trixie",
+    "architecture": "amd64"
+  },
+  "hardware": {
+    "vendor": "amd",
+    "gpu_arch": "gfx1100+gfx906",
+    "reference_devices": [
+      "AMD Radeon RX 7900 XTX",
+      "AMD Instinct MI50 32GB"
+    ]
+  },
+  "kernel": {
+    "provider": "smoothkernel",
+    "release_pattern": "7.2.15-93-smoothkernel",
+    "image_package": "linux-image-7.2.15-93-smoothkernel",
+    "headers_package": "linux-headers-7.2.15-93-smoothkernel",
+    "allow_unpinned_metapackage": false,
+    "allow_experimental_variant": true,
+    "required_modules": [
+      "amdgpu"
+    ]
+  },
+  "stacks": {
+    "rocm": {
+      "enabled": true,
+      "repo_uri": "https://updates.rakuensoftware.com/public/",
+      "repo_suite": "smoothllm",
+      "minor_release": "therock-1a6e9b33",
+      "install_prefix": "/opt/smoothllm/therock",
+      "runtime_packages": [
+        "smoothllm-rocm-therock-gfx906"
+      ],
+      "sdk_packages": [
+        "smoothllm-backend-radiance",
+        "smoothllm-backend-radiance-r3d",
+        "smoothllm-backend-radiance-v20"
+      ]
+    },
+    "vulkan": {
+      "enabled": true,
+      "source": "trixie-backports",
+      "mesa_min_version": "26.1.0",
+      "firmware_min_version": "20260916",
+      "packages": [
+        "mesa-vulkan-drivers",
+        "libvulkan1",
+        "vulkan-tools",
+        "firmware-amd-graphics"
+      ]
+    },
+    "cpu": {
+      "enabled": true,
+      "fallback_required": true
+    }
+  },
+  "forbidden_packages": [
+    "linux-image-smoothkernel",
+    "linux-headers-smoothkernel",
+    "amdgpu-dkms",
+    "amdrocm",
+    "amdrocm-core-sdk",
+    "libamdhip64-5"
+  ],
+  "guardrails": {
+    "forbid_global_env": [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "HSA_OVERRIDE_GFX_VERSION"
+    ],
+    "require_device_nodes": [
+      "/dev/kfd"
+    ],
+    "require_render_nodes": true
+  }
+}

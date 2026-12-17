@@ -23,6 +23,7 @@ CORE_DEBS=()
 for pattern in \
   "${STAGE_DIR}/debs"/smoothllm-apt-config_*.deb \
   "${STAGE_DIR}/debs"/smoothllm-tools_*.deb \
+  "${STAGE_DIR}/debs"/smoothllm-ui_*.deb \
   "${STAGE_DIR}/debs"/smoothllm-tuned-profiles_*.deb; do
   if [[ -f "$pattern" ]]; then
     CORE_DEBS+=("$pattern")
@@ -43,7 +44,7 @@ if [[ -x /usr/share/smoothllm/scripts/setup-rocm-keyring.sh ]]; then
   /usr/share/smoothllm/scripts/setup-rocm-keyring.sh || true
 fi
 
-# 3. Refresh APT and install pinned SmoothKernel + backports Mesa/firmware
+# 3. Refresh APT and install pinned SmoothKernel + backports Mesa/firmware + optional Aimee stack
 if apt-get update; then
   apt-get install -y --no-install-recommends \
     "${SMOOTHLLM_KERNEL_IMAGE}" \
@@ -54,6 +55,14 @@ if apt-get update; then
 
   if [[ "${SMOOTHLLM_INCLUDE_ROCM:-0}" == "1" ]]; then
     apt-get install -y --no-install-recommends "${SMOOTHLLM_ROCM_RUNTIME}" || true
+  fi
+
+  # First-class Aimee & aimee-native appliance defaults (ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)
+  if [[ "${SMOOTHLLM_INCLUDE_AIMEE:-1}" == "1" ]]; then
+    apt-get install -y --no-install-recommends \
+      smoothllm-aimee-cli \
+      smoothllm-aimee-server \
+      smoothllm-aimee-native || true
   fi
 else
   echo "WARNING: apt-get update failed; check ${LOG_FILE}" >&2
@@ -71,15 +80,19 @@ fi
 
 # 5. Enable SmoothLLM services for first boot
 if command -v systemctl >/dev/null 2>&1; then
+  systemctl enable smoothllm-hostctl.service || true
   systemctl enable smoothllm-admin.service || true
   systemctl enable tuned.service || true
+  if [[ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ]] && command -v aimee-server >/dev/null 2>&1; then
+    systemctl enable smoothllm-aimee-server.service || true
+  fi
 fi
 
 # 6. Write SmoothLLM console/SSH branding
 cat > /etc/issue <<EOF
 ${PRODUCT_NAME} ${PRODUCT_VERSION} (Debian Trixie) \n \l
 
-Admin Web UI: http://\4:8420
+Admin Web UI: https://\4/
 Diagnostics:  smoothllm-diag inspect
 
 EOF
@@ -87,7 +100,7 @@ EOF
 cat > /etc/motd <<EOF
 
 Welcome to ${PRODUCT_NAME} ${PRODUCT_VERSION} (Debian Trixie + SmoothKernel)
-  Admin Web UI: http://<host-ip>:8420
+  Admin Web UI: https://<host-ip>/ (API loopback: http://127.0.0.1:8420)
   Diagnostics:  smoothllm-diag inspect
   Install log:  ${LOG_FILE}
 

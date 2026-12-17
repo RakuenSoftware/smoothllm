@@ -1,30 +1,59 @@
-"""Local-only HTTP administration service for SmoothLLM (Milestone 0.2).
+"""Local-only HTTP administration and managed inference control plane for SmoothLLM.
 
-Scope strictly follows docs/ARCHITECTURE.md:
-- Read-only hardware and driver diagnostics
-- Packaged TuneD profile listing and optional selection
-- Kernel and runtime tuple status & rollback inspection
-- Exported benchmark manifest listing
-
-Never starts, stops, or configures inference applications.
+Preserves all Milestone 0.2-0.4 diagnostics, profile, tuple, network, power, and Radiance routes
+while extending in-place per ADR-0001..0007 with:
+- Durable SQLite WAL state (models, artifacts, deployments, revisions, reservations, operations,
+  schedules, capabilities cache, benchmarks, audit log, zero-secret Aimee enrollment)
+- Dual auth (HttpOnly/SameSite=Strict cookie sessions + CSRF + revocable Bearer API tokens +
+  legacy static --auth-token)
+- Versioned EngineAdapters (llama.cpp, Radiance, Strata) and first-class Aimee / aimee-native
+- Cooperative per-device admission, scheduling, sleep inhibition, and SSE event streaming
 """
 
 from __future__ import annotations
 
-import hmac
 import json
+import re
+import shutil
+import tempfile
 from dataclasses import asdict, dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from smoothllm import __version__
+from smoothllm.adapters import (
+    DeploymentIntent,
+    EngineRegistry,
+    HostInventory,
+    ModelRecord,
+    build_host_inventory_from_snapshot,
+    create_default_registry,
+    detect_legacy_radiance_setup,
+)
+from smoothllm.aimee import (
+    DEFAULT_AIMEE_CLI_BIN,
+    DEFAULT_AIMEE_NATIVE_BIN,
+    SUPPORTED_AIMEE_MODELS,
+    inspect_aimee_status,
+)
 from smoothllm.apt_check import inspect_apt_config
+from smoothllm.auth import (
+    CSRF_HEADER_NAME,
+    DEFAULT_SESSION_IDLE_SECONDS,
+    AuthManager,
+    AuthPrincipal,
+    build_session_cookie_header,
+    parse_session_cookie,
+)
+from smoothllm.engine_recommend import recommend_engine_for_model
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET, HostCtlClient, validate_apt_package
 from smoothllm.inventory import discover_inventory
 from smoothllm.manifest import build_runtime_manifest
+from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT, ModelLibrary
 from smoothllm.network import DEFAULT_NETWORKD_DIR, configure_interface, inspect_network
 from smoothllm.power import (
     AMD_DPM_POLICIES,
@@ -47,6 +76,8 @@ from smoothllm.radiance import (
     configure_radiance,
     control_radiance_service,
     inspect_radiance,
+    parse_radiance_yaml_all_models,
+    snapshot_radiance_config,
 )
 from smoothllm.recommend import recommend_tuples
 from smoothllm.rollback import (
@@ -55,9 +86,19 @@ from smoothllm.rollback import (
     inspect_rollback_status,
     load_last_known_good,
 )
+from smoothllm.scheduler import (
+    DeploymentScheduler,
+    compute_sleep_inhibition,
+    evaluate_schedule_window,
+)
+from smoothllm.state import StateStore
 from smoothllm.system import collect_sleep_eligibility_report, collect_system_report
 from smoothllm.topology import probe_topology
 from smoothllm.tuples import load_tuple, verify_system_against_tuple
+
+_SECRET_REDACT_RE = re.compile(
+    r"(?i)(authorization:\s*bearer\s+\S+|hf_[A-Za-z0-9]{8,}|smllm_[A-Za-z0-9_-]{8,})"
+)
 
 
 @dataclass
@@ -76,6 +117,17 @@ class AdminConfig:
     radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH
     radiance_binary_path: Path = DEFAULT_RADIANCE_BINARY
     system_root: Path = Path("/")
+    state_db_path: Path | None = None
+    models_root: Path = DEFAULT_MODELS_ROOT
+    artifacts_root: Path = DEFAULT_ARTIFACTS_ROOT
+    hostctl_socket_path: Path = DEFAULT_HOSTCTL_SOCKET
+    session_idle_timeout_s: int = DEFAULT_SESSION_IDLE_SECONDS
+    cookie_secure: bool = True
+    aimee_cli_bin: Path = DEFAULT_AIMEE_CLI_BIN
+    aimee_native_bin: Path = DEFAULT_AIMEE_NATIVE_BIN
+    therock_root: Path = Path("/opt/smoothllm/therock")
+    engine_registry: EngineRegistry | None = None
+    host_inventory_override: HostInventory | None = None
 
 
 def _load_all_tuples(tuples_dir: Path) -> dict[str, dict[str, Any]]:
@@ -105,8 +157,10 @@ def _list_benchmarks(benchmarks_dir: Path) -> list[dict[str, Any]]:
             continue
         model_field = data.get("model")
         model_sha256 = model_field.get("sha256") if isinstance(model_field, dict) else None
-        model_name = model_field if isinstance(model_field, str) else (
-            model_field.get("name") if isinstance(model_field, dict) else None
+        model_name = (
+            model_field
+            if isinstance(model_field, str)
+            else (model_field.get("name") if isinstance(model_field, dict) else None)
         )
         system_field = data.get("system")
         kernel_release = (
@@ -136,12 +190,79 @@ def _list_benchmarks(benchmarks_dir: Path) -> list[dict[str, Any]]:
     return items
 
 
+def _redact_log_text(text: str) -> str:
+    return _SECRET_REDACT_RE.sub("[REDACTED]", text)
+
+
 class SmoothLLMAdminServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, config: AdminConfig):
         self.config = config
+        self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        if config.state_db_path is not None:
+            db_path = Path(config.state_db_path)
+            models_root = config.models_root
+            artifacts_root = config.artifacts_root
+            sleep_inhibit_path = config.system_root / "run/smoothllm/sleep-inhibit.json"
+        else:
+            self._temp_dir = tempfile.TemporaryDirectory(prefix="smoothllm-admin-")
+            troot = Path(self._temp_dir.name)
+            db_path = troot / "state.db"
+            models_root = troot / "models"
+            artifacts_root = troot / "artifacts"
+            sleep_inhibit_path = troot / "sleep-inhibit.json"
+
+        self.store = StateStore(db_path)
+        self.store.reconcile_on_startup(active_units=set())
+        self.auth = AuthManager(
+            self.store,
+            static_bearer_token=config.auth_token,
+            idle_timeout_seconds=config.session_idle_timeout_s,
+        )
+        self.registry = config.engine_registry or create_default_registry()
+        self.hostctl = HostCtlClient(config.hostctl_socket_path)
+        self.models = ModelLibrary(
+            self.store,
+            models_root=models_root,
+            artifacts_root=artifacts_root,
+            aimee_native_installed=config.aimee_native_bin.is_file(),
+        )
+        self.scheduler = DeploymentScheduler(
+            self.store,
+            self.registry,
+            hostctl=self.hostctl,
+            sleep_inhibit_path=sleep_inhibit_path,
+        )
         super().__init__((config.host, config.port), _AdminRequestHandler)
+
+    def current_host_inventory(self) -> HostInventory:
+        if self.config.host_inventory_override is not None:
+            return self.config.host_inventory_override
+        snap = discover_inventory(self.config.system_root)
+        staging_free: int | None = None
+        try:
+            root_for_disk = (
+                self.models.artifacts_root
+                if self.models.artifacts_root.exists()
+                else self.models.artifacts_root.parent
+            )
+            if root_for_disk.exists():
+                staging_free = shutil.disk_usage(root_for_disk).free
+        except OSError:
+            staging_free = None
+        return build_host_inventory_from_snapshot(
+            snap,
+            aimee_native_binary=self.config.aimee_native_bin,
+            therock_root=self.config.therock_root,
+            staging_free_disk_bytes=staging_free,
+        )
+
+    def server_close(self) -> None:
+        super().server_close()
+        if self._temp_dir is not None:
+            self._temp_dir.cleanup()
+            self._temp_dir = None
 
 
 class _AdminRequestHandler(BaseHTTPRequestHandler):
@@ -150,14 +271,36 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
-    def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+    def _send_json(
+        self,
+        status: HTTPStatus | int,
+        payload: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         body = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
         self.send_response(int(status))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON request body"})
+            return None
+        if not isinstance(body, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON request body must be an object"})
+            return None
+        return body
 
     def _try_serve_static(self, path: str) -> bool:
         ui_dir = self.server.config.ui_dir
@@ -173,7 +316,11 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid static asset path"})
             return True
         if not target.is_file():
-            return False
+            # SPA BrowserRouter fallback for extensionless non-API routes
+            if "." not in Path(rel).name and (ui_dir / "index.html").is_file():
+                target = (ui_dir / "index.html").resolve()
+            else:
+                return False
         content_types = {
             ".html": "text/html; charset=utf-8",
             ".css": "text/css; charset=utf-8",
@@ -197,22 +344,36 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         return True
 
-    def _check_auth(self) -> bool:
-        expected = self.server.config.auth_token
-        if not expected:
-            return True
-        auth = self.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
-            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "missing bearer token"})
-            return False
-        provided = auth[len("Bearer ") :]
-        if not hmac.compare_digest(provided, expected):
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": "invalid bearer token"})
+    def _authenticate(self, *, is_mutation: bool) -> AuthPrincipal | None:
+        principal, code, err = self.server.auth.authenticate_request(
+            authorization_header=self.headers.get("Authorization"),
+            cookie_header=self.headers.get("Cookie"),
+            csrf_header=self.headers.get(CSRF_HEADER_NAME),
+            is_mutation=is_mutation,
+        )
+        if principal is None:
+            self._send_json(code, {"error": err})
+            return None
+        return principal
+
+    def _require_mutations_enabled(self) -> bool:
+        if not self.server.config.allow_mutations:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "mutation disabled (start smoothllm-admin with --allow-mutations)"},
+            )
             return False
         return True
 
+    # ------------------------------------------------------------------
+    # GET
+    # ------------------------------------------------------------------
+
     def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path.rstrip("/") or "/"
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path.rstrip("/") or "/"
+        query = parse_qs(parsed_url.query)
+
         if not path.startswith("/api/") and self._try_serve_static(path):
             return
 
@@ -224,13 +385,37 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "service": "smoothllm-admin",
                     "version": __version__,
                     "mutations_enabled": self.server.config.allow_mutations,
+                    "auth_required": self.server.auth.has_users_or_tokens(),
                 },
             )
             return
 
-        if not self._check_auth():
+        principal = self._authenticate(is_mutation=False)
+        if principal is None:
             return
 
+        # Auth session introspection
+        if path == "/api/v1/auth/me":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "authenticated": principal.authenticated,
+                    "username": principal.actor,
+                    "role": principal.role,
+                    "auth_method": principal.auth_method,
+                    "csrf_token": principal.csrf_token,
+                    "must_change_password": principal.must_change_password,
+                    "auth_required": self.server.auth.has_users_or_tokens(),
+                    "mutations_enabled": self.server.config.allow_mutations,
+                },
+            )
+            return
+
+        if path == "/api/v1/auth/tokens":
+            self._send_json(HTTPStatus.OK, {"tokens": self.server.auth.list_api_tokens()})
+            return
+
+        # Existing M0.2-0.4 endpoints (preserved intact)
         if path == "/api/v1/diagnostics":
             self._send_json(HTTPStatus.OK, collect_system_report())
             return
@@ -286,6 +471,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "config": cfg.to_dict(),
                     "sleep_daemon": inspect_sleep_daemon(),
                     "sleep_eligibility": elig,
+                    "sleep_inhibition": compute_sleep_inhibition(self.server.store),
                     "amd_dpm_state": read_amd_dpm_state(root=self.server.config.system_root),
                     "amd_dpm_policies": sorted(AMD_DPM_POLICIES),
                 },
@@ -373,7 +559,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/benchmarks":
             self._send_json(
                 HTTPStatus.OK,
-                {"benchmarks": _list_benchmarks(self.server.config.benchmarks_dir)},
+                {
+                    "benchmarks": _list_benchmarks(self.server.config.benchmarks_dir),
+                    "managed_benchmarks": self.server.store.list_benchmarks(limit=100),
+                },
             )
             return
 
@@ -398,46 +587,755 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, payload)
             return
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
-
-    def do_POST(self) -> None:  # noqa: N802
-        if not self._check_auth():
-            return
-
-        path = urlparse(self.path).path.rstrip("/")
-        post_endpoints = {
-            "/api/v1/profiles/select",
-            "/api/v1/power/enable-wol",
-            "/api/v1/power/config",
-            "/api/v1/power/sleep-daemon",
-            "/api/v1/power/dpm",
-            "/api/v1/network/configure",
-            "/api/v1/radiance/configure",
-            "/api/v1/radiance/service",
-        }
-        if path not in post_endpoints:
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
-            return
-
-        if not self.server.config.allow_mutations:
+        # Managed engines & capabilities (ADR-0002)
+        if path == "/api/v1/engines":
+            host = self.server.current_host_inventory()
+            engines_out: list[dict[str, Any]] = []
+            for adapter in self.server.registry.all():
+                install = adapter.probe_installation(host)
+                caps = adapter.describe_capabilities(install, host)
+                cache_key = f"{adapter.engine_id}:{install.binary_sha256}:{install.plugin_manifest_hash}:{host.runtime_tuple_hash}"
+                self.server.store.put_capabilities_cache(
+                    cache_key=cache_key,
+                    engine=adapter.engine_id,
+                    binary_sha256=install.binary_sha256,
+                    plugin_manifest_hash=install.plugin_manifest_hash,
+                    runtime_tuple_hash=host.runtime_tuple_hash,
+                    capabilities=caps.to_dict(),
+                    qualification_tier=caps.highest_tier,
+                )
+                engines_out.append(
+                    {
+                        "engine_id": adapter.engine_id,
+                        "installation": install.to_dict(),
+                        "capabilities": caps.to_dict(),
+                    }
+                )
+            legacy_rad = detect_legacy_radiance_setup(
+                config_path=self.server.config.radiance_config_path,
+                systemd_etc_dir=self.server.config.system_root / "etc/systemd/system",
+            )
             self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {"error": "mutation disabled (start smoothllm-admin with --allow-mutations)"},
+                HTTPStatus.OK,
+                {
+                    "engines": engines_out,
+                    "legacy_radiance": legacy_rad,
+                },
             )
             return
 
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            body = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON request body"})
+        if path.startswith("/api/v1/engines/") and path.endswith("/capabilities"):
+            eng_id = path[len("/api/v1/engines/") : -len("/capabilities")].strip("/")
+            try:
+                adapter = self.server.registry.get(eng_id)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            host = self.server.current_host_inventory()
+            install = adapter.probe_installation(host)
+            caps = adapter.describe_capabilities(install, host)
+            self._send_json(
+                HTTPStatus.OK,
+                {"installation": install.to_dict(), "capabilities": caps.to_dict()},
+            )
             return
 
-        if not isinstance(body, dict):
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON request body must be an object"})
+        # Models & artifacts (M3)
+        if path == "/api/v1/models":
+            self._send_json(HTTPStatus.OK, {"models": self.server.store.list_models()})
             return
 
+        if path.startswith("/api/v1/models/"):
+            model_id = path[len("/api/v1/models/") :].strip("/")
+            if "/" in model_id:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+                return
+            model = self.server.store.get_model(model_id)
+            if not model:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{model_id}' not found"})
+                return
+            host = self.server.current_host_inventory()
+            mrec = ModelRecord.from_dict(model)
+            compat: dict[str, Any] = {}
+            for adapter in self.server.registry.all():
+                inst = adapter.probe_installation(host)
+                compat[adapter.engine_id] = adapter.inspect_model(mrec, inst, host).to_dict()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "model": model,
+                    "compatibility": compat,
+                    "artifacts": self.server.store.list_artifacts(parent_model_id=model_id),
+                },
+            )
+            return
+
+        if path == "/api/v1/artifacts":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "artifacts": self.server.store.list_artifacts(),
+                    "reclaim_preview": self.server.models.preview_reclaim(),
+                },
+            )
+            return
+
+        # Deployments (M2/M4)
+        if path == "/api/v1/deployments":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "deployments": self.server.store.list_deployments(),
+                    "reservations": self.server.store.list_active_reservations(),
+                },
+            )
+            return
+
+        if path.startswith("/api/v1/deployments/"):
+            dep_id = path[len("/api/v1/deployments/") :].strip("/")
+            if "/" in dep_id:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+                return
+            dep = self.server.store.get_deployment(dep_id)
+            if not dep:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
+                return
+            self._send_json(HTTPStatus.OK, {"deployment": dep})
+            return
+
+        # Scheduling & resources (M4)
+        if path == "/api/v1/scheduling/resources":
+            host = self.server.current_host_inventory()
+            reservations = self.server.store.list_active_reservations()
+            res_by_dev: dict[str, int] = {}
+            for r in reservations:
+                res_by_dev[r["device_id"]] = res_by_dev.get(r["device_id"], 0) + int(
+                    r["reserved_vram_bytes"]
+                )
+            devices_view = []
+            for dev in host.devices:
+                reserved = res_by_dev.get(dev.device_id, 0)
+                avail = (
+                    max(0, dev.free_vram_bytes - reserved)
+                    if dev.free_vram_bytes is not None
+                    else None
+                )
+                devices_view.append(
+                    {
+                        **dev.to_dict(),
+                        "reserved_vram_bytes": reserved,
+                        "available_for_admission_bytes": avail,
+                    }
+                )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "devices": devices_view,
+                    "total_ram_bytes": host.total_ram_bytes,
+                    "available_ram_bytes": host.available_ram_bytes,
+                    "reservations": reservations,
+                    "sleep_inhibition": compute_sleep_inhibition(self.server.store),
+                },
+            )
+            return
+
+        if path == "/api/v1/schedules":
+            scheds = self.server.store.list_schedules()
+            enriched = [{**s, "evaluation": evaluate_schedule_window(s)} for s in scheds]
+            self._send_json(HTTPStatus.OK, {"schedules": enriched})
+            return
+
+        # Operations & logs (ADR-0001)
+        if path == "/api/v1/operations":
+            active_only = query.get("active", ["0"])[0] in ("1", "true", "yes")
+            self._send_json(
+                HTTPStatus.OK,
+                {"operations": self.server.store.list_operations(active_only=active_only)},
+            )
+            return
+
+        if path.startswith("/api/v1/operations/") and path.endswith("/logs"):
+            op_id = path[len("/api/v1/operations/") : -len("/logs")].strip("/")
+            op = self.server.store.get_operation(op_id)
+            if not op:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"operation '{op_id}' not found"})
+                return
+            log_text = ""
+            if op.get("log_path") and Path(op["log_path"]).is_file():
+                log_text = _redact_log_text(Path(op["log_path"]).read_text(encoding="utf-8", errors="replace"))
+            else:
+                log_text = _redact_log_text(
+                    f"[{op['updated_at']}] {op['kind']} ({op['state']}): {op['progress_message']}\n"
+                    + (f"ERROR {op['error_code']}: {op['error_summary']}\n" if op.get("error_summary") else "")
+                )
+            self._send_json(
+                HTTPStatus.OK,
+                {"operation_id": op_id, "redacted": True, "logs": log_text},
+            )
+            return
+
+        if path.startswith("/api/v1/operations/"):
+            op_id = path[len("/api/v1/operations/") :].strip("/")
+            op = self.server.store.get_operation(op_id)
+            if not op:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"operation '{op_id}' not found"})
+                return
+            self._send_json(HTTPStatus.OK, {"operation": op})
+            return
+
+        # SSE stream (ADR-0001 §3)
+        if path == "/api/v1/events":
+            payload = {
+                "operations": self.server.store.list_operations(limit=25),
+                "deployments": self.server.store.list_deployments(),
+                "sleep_inhibition": compute_sleep_inhibition(self.server.store),
+            }
+            chunk = f"event: snapshot\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode(
+                "utf-8"
+            )
+            self.send_response(int(HTTPStatus.OK))
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers()
+            self.wfile.write(chunk)
+            self.wfile.flush()
+            return
+
+        # First-class Aimee & Aimee Native (ADR-0007)
+        if path == "/api/v1/aimee":
+            enr = self.server.store.get_aimee_enrollment()
+            status = inspect_aimee_status(
+                enrollment=enr,
+                aimee_cli_bin=self.server.config.aimee_cli_bin,
+                aimee_native_bin=self.server.config.aimee_native_bin,
+            )
+            bridges = [
+                {
+                    "deployment_id": d["id"],
+                    "alias": d["alias"],
+                    "engine": d["engine"],
+                    "unit": (d.get("runtime") or {}).get("aimee_native_unit", ""),
+                    "health": (d.get("runtime") or {}).get("aimee_native_health", "disabled"),
+                }
+                for d in self.server.store.list_deployments()
+                if (d.get("config") or {}).get("aimee_native", {}).get("enabled")
+            ]
+            status["active_bridges"] = bridges
+            self._send_json(HTTPStatus.OK, status)
+            return
+
+        if path == "/api/v1/aimee/models":
+            self._send_json(
+                HTTPStatus.OK,
+                {"supported_models": [m.to_dict() for m in SUPPORTED_AIMEE_MODELS]},
+            )
+            return
+
+        if path == "/api/v1/audit":
+            self._send_json(HTTPStatus.OK, {"events": self.server.store.list_audit_events(limit=100)})
+            return
+
+        if path == "/api/v1/gateway/routes":
+            routes = []
+            for d in self.server.store.list_deployments():
+                cfg = d.get("config") or {}
+                port = int(cfg.get("listen_port") or 8081)
+                an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
+                an_enabled = bool(an_cfg.get("enabled"))
+                an_port = int(an_cfg.get("listen_port") or (port + 100))
+                routes.append(
+                    {
+                        "deployment_id": d["id"],
+                        "alias": d["alias"],
+                        "engine": d["engine"],
+                        "readiness": (d.get("runtime") or {}).get("readiness", "stopped"),
+                        "direct_endpoint": f"http://127.0.0.1:{port}/v1",
+                        "aimee_native_enabled": an_enabled,
+                        "managed_endpoint": f"http://127.0.0.1:{an_port}/v1" if an_enabled else f"http://127.0.0.1:{port}/v1",
+                    }
+                )
+            self._send_json(HTTPStatus.OK, {"routes": routes})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+
+    # ------------------------------------------------------------------
+    # POST
+    # ------------------------------------------------------------------
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path.rstrip("/")
+
+        # Unauthenticated browser login endpoint
+        if path == "/api/v1/auth/login":
+            body = self._read_json_body()
+            if body is None:
+                return
+            username = str(body.get("username") or "")
+            password = str(body.get("password") or "")
+            try:
+                raw_session, payload = self.server.auth.login(username, password)
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
+                return
+            cookie_hdr = build_session_cookie_header(
+                raw_session,
+                max_age=self.server.config.session_idle_timeout_s,
+                secure=self.server.config.cookie_secure,
+            )
+            self._send_json(HTTPStatus.OK, payload, extra_headers={"Set-Cookie": cookie_hdr})
+            return
+
+        # Non-mutating read-only POST previews (still require auth, do not require --allow-mutations)
+        is_readonly_post = path in (
+            "/api/v1/deployments/preview",
+            "/api/v1/recommendations/engine",
+            "/api/v1/auth/logout",
+        )
+        principal = self._authenticate(is_mutation=not is_readonly_post)
+        if principal is None:
+            return
+
+        if path == "/api/v1/auth/logout":
+            raw_sess = parse_session_cookie(self.headers.get("Cookie"))
+            self.server.auth.logout(raw_sess)
+            clear_hdr = build_session_cookie_header("", max_age=0, secure=self.server.config.cookie_secure)
+            self._send_json(HTTPStatus.OK, {"ok": True}, extra_headers={"Set-Cookie": clear_hdr})
+            return
+
+        if path == "/api/v1/deployments/preview":
+            body = self._read_json_body()
+            if body is None:
+                return
+            try:
+                intent = DeploymentIntent.from_dict(body)
+                model_dict = self.server.store.get_model(intent.model_id)
+                if model_dict:
+                    model = ModelRecord.from_dict(model_dict)
+                elif isinstance(body.get("model"), dict):
+                    model = ModelRecord.from_dict(body["model"])
+                else:
+                    raise KeyError(f"model '{intent.model_id}' not found")
+                host = self.server.current_host_inventory()
+                res = self.server.scheduler.preview_deployment(intent, model, host)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/api/v1/recommendations/engine":
+            body = self._read_json_body()
+            if body is None:
+                return
+            model_id = str(body.get("model_id") or "")
+            model_dict = self.server.store.get_model(model_id)
+            if model_dict:
+                model = ModelRecord.from_dict(model_dict)
+            elif isinstance(body.get("model"), dict):
+                model = ModelRecord.from_dict(body["model"])
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{model_id}' not found"})
+                return
+            host = self.server.current_host_inventory()
+            res = recommend_engine_for_model(
+                store=self.server.store,
+                registry=self.server.registry,
+                model=model,
+                host=host,
+                device_pool=body.get("device_pool"),
+                max_tokens_per_seq=int(body.get("max_tokens_per_seq") or 8192),
+                max_num_seqs=int(body.get("max_num_seqs") or 1),
+                kv_cache_dtype=str(body.get("kv_cache_dtype") or "q8_0"),
+                manual_override_engine=body.get("manual_override_engine"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        # Route existence check before mutation guard (keeps unknown POST -> 404 per test_admin.py)
+        known_mutating = self._match_mutating_post(path)
+        if not known_mutating:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+            return
+
+        if not self._require_mutations_enabled():
+            return
+
+        body = self._read_json_body()
+        if body is None:
+            return
+
+        # Password change & API token creation
+        if path == "/api/v1/auth/password":
+            try:
+                res = self.server.auth.change_password(
+                    principal.actor,
+                    str(body.get("current_password") or ""),
+                    str(body.get("new_password") or ""),
+                )
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/api/v1/auth/tokens":
+            try:
+                raw_tok, meta = self.server.auth.create_api_token(
+                    str(body.get("name") or ""), actor=principal.actor
+                )
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor, source="api", action="auth.token.create", target_id=meta["id"]
+            )
+            self._send_json(HTTPStatus.CREATED, {**meta, "token": raw_tok})
+            return
+
+        # Engines install via hostctl
+        if path.startswith("/api/v1/engines/") and path.endswith("/install"):
+            eng_id = path[len("/api/v1/engines/") : -len("/install")].strip("/")
+            pkgs = body.get("packages") or [f"smoothllm-backend-{eng_id}"]
+            subaction = str(body.get("action") or "install")
+            dry_run = bool(body.get("dry_run", False))
+            try:
+                validated = [validate_apt_package(str(p)) for p in pkgs]
+            except (PermissionError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            if dry_run or not self.server.hostctl.is_available():
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "action": subaction,
+                        "packages": validated,
+                        "hostctl_available": self.server.hostctl.is_available(),
+                    },
+                )
+                return
+            res = self.server.hostctl.call(
+                {"action": "apt", "subaction": subaction, "packages": validated, "dry_run": False}
+            )
+            self.server.store.invalidate_capabilities_cache(eng_id)
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR, res)
+            return
+
+        # Models import / download / prepare / artifacts reclaim
+        if path == "/api/v1/models/import":
+            try:
+                model = self.server.models.import_local(
+                    str(body.get("local_path") or ""),
+                    name=body.get("name"),
+                    source_uri=body.get("source_uri"),
+                    revision=str(body.get("revision") or ""),
+                    license_name=str(body.get("license") or ""),
+                    quantization=str(body.get("quantization") or ""),
+                    extra_metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+                )
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor, source="api", action="model.import", target_id=model["id"]
+            )
+            self._send_json(HTTPStatus.CREATED, {"model": model})
+            return
+
+        if path == "/api/v1/models/download":
+            try:
+                res = self.server.models.download_model(
+                    str(body.get("source_uri") or ""),
+                    name=body.get("name"),
+                    revision=str(body.get("revision") or "main"),
+                    license_name=str(body.get("license") or ""),
+                    hf_token=body.get("hf_token"),
+                    expected_sha256=body.get("expected_sha256"),
+                    dry_run=bool(body.get("dry_run", False)),
+                )
+            except (ValueError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path.startswith("/api/v1/models/") and path.endswith("/prepare"):
+            model_id = path[len("/api/v1/models/") : -len("/prepare")].strip("/")
+            try:
+                res = self.server.models.prepare_artifact(
+                    model_id,
+                    engine=str(body.get("engine") or "radiance"),
+                    quantization=str(body.get("quantization") or "q8_0"),
+                    target_arch=str(body.get("target_arch") or "gfx1100"),
+                    converter_version=str(body.get("converter_version") or "1"),
+                    options=body.get("options") if isinstance(body.get("options"), dict) else None,
+                    dry_run=bool(body.get("dry_run", False)),
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except (ValueError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/api/v1/artifacts/reclaim":
+            res = self.server.models.reclaim_unused_artifacts(dry_run=bool(body.get("dry_run", False)))
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        # Deployments create / adopt / start / stop / drain / rollback
+        if path == "/api/v1/deployments":
+            try:
+                intent = DeploymentIntent.from_dict(body)
+                model_dict = self.server.store.get_model(intent.model_id)
+                if not model_dict:
+                    raise KeyError(f"model '{intent.model_id}' not found")
+                host = self.server.current_host_inventory()
+                preview = self.server.scheduler.preview_deployment(
+                    intent, ModelRecord.from_dict(model_dict), host
+                )
+                if not preview["launch_spec"]["valid"]:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid deployment config", **preview})
+                    return
+                if bool(body.get("dry_run", False)):
+                    self._send_json(HTTPStatus.OK, {"dry_run": True, **preview})
+                    return
+                saved_cfg = {
+                    "max_tokens_per_seq": intent.max_tokens_per_seq,
+                    "max_num_seqs": intent.max_num_seqs,
+                    "kv_cache_dtype": intent.kv_cache_dtype,
+                    "listen_port": intent.listen_port,
+                    "backend": intent.backend,
+                    "quantization": intent.quantization,
+                    "aimee_native": preview["resource_plan"]["aimee_native_policy"],
+                    "extra_options": intent.extra_options,
+                }
+                dep = self.server.store.save_deployment(
+                    deployment_id=body.get("id") or body.get("deployment_id"),
+                    alias=intent.alias,
+                    model_id=intent.model_id,
+                    engine=intent.engine_id,
+                    config=saved_cfg,
+                    device_pool=list(intent.device_pool),
+                    rendered_spec=preview["launch_spec"],
+                    priority=int(body.get("priority", 50)),
+                    startup_policy=str(body.get("startup_policy", "manual")),
+                    wake_policy=str(body.get("wake_policy", "keep_stopped")),
+                    desired_state="validated",
+                    actor=principal.actor,
+                )
+                self.server.store.record_audit_event(
+                    actor=principal.actor,
+                    source="api",
+                    action="deployment.create",
+                    target_id=dep["id"],
+                    detail={"engine": dep["engine"], "alias": dep["alias"]},
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.CREATED, {"deployment": dep, **preview})
+            return
+
+        if path == "/api/v1/deployments/adopt-radiance":
+            dry_run = bool(body.get("dry_run", False))
+            cfg_path = self.server.config.radiance_config_path
+            if not cfg_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"legacy Radiance config not found: {cfg_path}"})
+                return
+            raw = cfg_path.read_text(encoding="utf-8", errors="replace")
+            parsed_all = parse_radiance_yaml_all_models(raw)
+            models_map = parsed_all.get("models") or {}
+            if not models_map:
+                models_map = {"radiance-default": parsed_all.get("top_level") or {}}
+            if dry_run:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"dry_run": True, "config_path": str(cfg_path), "models_detected": list(models_map.keys())},
+                )
+                return
+            snap = snapshot_radiance_config(cfg_path)
+            adopted: list[dict[str, Any]] = []
+            for m_alias, m_cfg in models_map.items():
+                m_rec = self.server.store.upsert_model(
+                    {
+                        "id": f"mdl-adopted-{m_alias}",
+                        "name": m_alias,
+                        "source_uri": f"radiance://{cfg_path}#{m_alias}",
+                        "local_path": str(m_cfg.get("model") or ""),
+                        "metadata": {"format": "rad", **m_cfg},
+                    }
+                )
+                dep = self.server.store.save_deployment(
+                    deployment_id=f"dep-adopted-{m_alias}",
+                    alias=m_alias,
+                    model_id=m_rec["id"],
+                    engine="radiance",
+                    config={
+                        "max_tokens_per_seq": int(m_cfg.get("max-model-len") or 8192),
+                        "max_num_seqs": int(m_cfg.get("max-num-seqs") or 1),
+                        "kv_cache_dtype": str(m_cfg.get("kv-cache-dtype") or "i8"),
+                        "listen_port": int((parsed_all.get("server") or {}).get("port") or 8000),
+                    },
+                    device_pool=[d.device_id for d in self.server.current_host_inventory().devices if d.vendor == "amd"],
+                    actor=principal.actor,
+                )
+                adopted.append(dep)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "snapshot_path": str(snap) if snap else None,
+                    "adopted_deployments": adopted,
+                },
+            )
+            return
+
+        if path.startswith("/api/v1/deployments/") and path.endswith("/start"):
+            dep_id = path[len("/api/v1/deployments/") : -len("/start")].strip("/")
+            try:
+                res = self.server.scheduler.start_deployment(
+                    dep_id,
+                    self.server.current_host_inventory(),
+                    actor=principal.actor,
+                    dry_run=bool(body.get("dry_run", False)),
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT, res)
+            return
+
+        if path.startswith("/api/v1/deployments/") and (path.endswith("/stop") or path.endswith("/drain")):
+            is_drain = path.endswith("/drain")
+            suffix = "/drain" if is_drain else "/stop"
+            dep_id = path[len("/api/v1/deployments/") : -len(suffix)].strip("/")
+            try:
+                res = self.server.scheduler.stop_deployment(
+                    dep_id,
+                    drain=is_drain or bool(body.get("drain", True)),
+                    actor=principal.actor,
+                    dry_run=bool(body.get("dry_run", False)),
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path.startswith("/api/v1/deployments/") and path.endswith("/rollback"):
+            dep_id = path[len("/api/v1/deployments/") : -len("/rollback")].strip("/")
+            try:
+                target_rev = body.get("revision")
+                dep = self.server.store.rollback_deployment(
+                    dep_id,
+                    target_revision=int(target_rev) if target_rev is not None else None,
+                    actor=principal.actor,
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"deployment": dep})
+            return
+
+        # Schedules
+        if path == "/api/v1/schedules":
+            try:
+                sched = self.server.store.save_schedule(
+                    schedule_id=body.get("id"),
+                    deployment_id=str(body.get("deployment_id") or ""),
+                    kind=str(body.get("kind") or "window"),
+                    spec=body.get("spec") if isinstance(body.get("spec"), dict) else {},
+                    timezone_name=str(body.get("timezone") or "UTC"),
+                    missed_event_policy=str(body.get("missed_event_policy") or "skip"),
+                    preemption_policy=str(body.get("preemption_policy") or "never_preempt"),
+                    enabled=bool(body.get("enabled", True)),
+                )
+                ev = evaluate_schedule_window(sched)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.CREATED, {"schedule": sched, "evaluation": ev})
+            return
+
+        # Operation cancel
+        if path.startswith("/api/v1/operations/") and path.endswith("/cancel"):
+            op_id = path[len("/api/v1/operations/") : -len("/cancel")].strip("/")
+            op = self.server.store.get_operation(op_id)
+            if not op:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"operation '{op_id}' not found"})
+                return
+            if op["state"] in ("succeeded", "failed", "cancelled"):
+                self._send_json(HTTPStatus.OK, {"operation": op})
+                return
+            next_state = "cancelled" if op["state"] == "queued" else "cancelling"
+            updated = self.server.store.update_operation(
+                op_id, state=next_state, progress_message="Cancellation requested by operator"
+            )
+            self._send_json(HTTPStatus.OK, {"operation": updated})
+            return
+
+        # Aimee enrollment (zero-secret boundary)
+        if path == "/api/v1/aimee/enrollment":
+            try:
+                enr = self.server.store.set_aimee_enrollment(body)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="aimee.enrollment.update",
+                target_id=enr["endpoint_host"],
+            )
+            self._send_json(HTTPStatus.OK, {"enrollment": enr})
+            return
+
+        # Managed benchmark record
+        if path == "/api/v1/benchmarks/record":
+            try:
+                rec = self.server.store.record_benchmark(
+                    engine=str(body.get("engine") or ""),
+                    model_id=str(body.get("model_id") or ""),
+                    metrics=body.get("metrics") if isinstance(body.get("metrics"), dict) else {},
+                    deployment_id=body.get("deployment_id"),
+                    hardware_arch=str(body.get("hardware_arch") or ""),
+                    profile=str(body.get("profile") or ""),
+                    aimee_native_enabled=bool(body.get("aimee_native_enabled", False)),
+                    measured=bool(body.get("measured", True)),
+                    source_file=str(body.get("source_file") or ""),
+                )
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.CREATED, {"benchmark": rec})
+            return
+
+        # Legacy M0.2-0.4 POST endpoints (preserved intact)
         if path == "/api/v1/power/enable-wol":
             interface = body.get("interface")
             dry_run = bool(body.get("dry_run", False))
@@ -464,7 +1362,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(policy, str):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'policy' must be a string"})
                 return
-            state_path = self.server.config.system_root / "run/smoothllm-amd-dpm-state.json"
+            state_path = self.server.config.system_root / "run/smoothllm/amd-dpm-state.json"
             if policy == "restore":
                 result = restore_amd_dpm_state(
                     root=self.server.config.system_root,
@@ -596,12 +1494,12 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, result)
             return
 
+        # /api/v1/profiles/select
         profile_name = body.get("profile")
         dry_run = bool(body.get("dry_run", False))
         if not isinstance(profile_name, str) or not profile_name:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'profile' is required"})
             return
-
         try:
             result = select_profile(
                 profile_name,
@@ -614,8 +1512,174 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
             return
-
         self._send_json(HTTPStatus.OK, result)
+
+    # ------------------------------------------------------------------
+    # PUT & DELETE
+    # ------------------------------------------------------------------
+
+    def do_PUT(self) -> None:  # noqa: N802
+        principal = self._authenticate(is_mutation=True)
+        if principal is None:
+            return
+        path = urlparse(self.path).path.rstrip("/")
+        if not path.startswith("/api/v1/deployments/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+            return
+        if not self._require_mutations_enabled():
+            return
+        dep_id = path[len("/api/v1/deployments/") :].strip("/")
+        existing = self.server.store.get_deployment(dep_id)
+        if not existing:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        merged = {
+            **existing.get("config", {}),
+            **body,
+            "deployment_id": dep_id,
+            "alias": body.get("alias", existing["alias"]),
+            "engine": body.get("engine", existing["engine"]),
+            "model_id": body.get("model_id", existing["model_id"]),
+            "device_pool": body.get("device_pool", existing["device_pool"]),
+        }
+        try:
+            intent = DeploymentIntent.from_dict(merged)
+            model_dict = self.server.store.get_model(intent.model_id)
+            if not model_dict:
+                raise KeyError(f"model '{intent.model_id}' not found")
+            host = self.server.current_host_inventory()
+            preview = self.server.scheduler.preview_deployment(
+                intent, ModelRecord.from_dict(model_dict), host
+            )
+            if not preview["launch_spec"]["valid"]:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid deployment config", **preview})
+                return
+            saved_cfg = {
+                "max_tokens_per_seq": intent.max_tokens_per_seq,
+                "max_num_seqs": intent.max_num_seqs,
+                "kv_cache_dtype": intent.kv_cache_dtype,
+                "listen_port": intent.listen_port,
+                "backend": intent.backend,
+                "quantization": intent.quantization,
+                "aimee_native": preview["resource_plan"]["aimee_native_policy"],
+                "extra_options": intent.extra_options,
+            }
+            dep = self.server.store.save_deployment(
+                deployment_id=dep_id,
+                alias=intent.alias,
+                model_id=intent.model_id,
+                engine=intent.engine_id,
+                config=saved_cfg,
+                device_pool=list(intent.device_pool),
+                rendered_spec=preview["launch_spec"],
+                priority=int(body.get("priority", existing["priority"])),
+                startup_policy=str(body.get("startup_policy", existing["startup_policy"])),
+                wake_policy=str(body.get("wake_policy", existing["wake_policy"])),
+                desired_state=existing["desired_state"],
+                actor=principal.actor,
+            )
+        except Exception as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        self._send_json(HTTPStatus.OK, {"deployment": dep, **preview})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        principal = self._authenticate(is_mutation=True)
+        if principal is None:
+            return
+        path = urlparse(self.path).path.rstrip("/")
+        if not self._require_mutations_enabled():
+            return
+
+        if path.startswith("/api/v1/auth/tokens/"):
+            tok_id = path[len("/api/v1/auth/tokens/") :].strip("/")
+            revoked = self.server.auth.revoke_api_token(tok_id)
+            if not revoked:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"token '{tok_id}' not found"})
+                return
+            self._send_json(HTTPStatus.OK, {"revoked": True, "id": tok_id})
+            return
+
+        if path.startswith("/api/v1/models/"):
+            model_id = path[len("/api/v1/models/") :].strip("/")
+            try:
+                res = self.server.models.delete_model(model_id)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path.startswith("/api/v1/deployments/"):
+            dep_id = path[len("/api/v1/deployments/") :].strip("/")
+            dep = self.server.store.get_deployment(dep_id)
+            if not dep:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
+                return
+            rt = dep.get("runtime") or {}
+            if rt.get("readiness") in ("starting", "ready", "draining"):
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": "cannot delete active deployment; stop or drain it first"},
+                )
+                return
+            self.server.store.delete_deployment(dep_id)
+            self._send_json(HTTPStatus.OK, {"deleted": True, "deployment_id": dep_id})
+            return
+
+        if path.startswith("/api/v1/schedules/"):
+            sched_id = path[len("/api/v1/schedules/") :].strip("/")
+            if not self.server.store.delete_schedule(sched_id):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"schedule '{sched_id}' not found"})
+                return
+            self._send_json(HTTPStatus.OK, {"deleted": True, "schedule_id": sched_id})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+
+    def _match_mutating_post(self, path: str) -> bool:
+        exact = {
+            "/api/v1/profiles/select",
+            "/api/v1/power/enable-wol",
+            "/api/v1/power/config",
+            "/api/v1/power/sleep-daemon",
+            "/api/v1/power/dpm",
+            "/api/v1/network/configure",
+            "/api/v1/radiance/configure",
+            "/api/v1/radiance/service",
+            "/api/v1/auth/password",
+            "/api/v1/auth/tokens",
+            "/api/v1/models/import",
+            "/api/v1/models/download",
+            "/api/v1/artifacts/reclaim",
+            "/api/v1/deployments",
+            "/api/v1/deployments/adopt-radiance",
+            "/api/v1/schedules",
+            "/api/v1/aimee/enrollment",
+            "/api/v1/benchmarks/record",
+        }
+        if path in exact:
+            return True
+        if path.startswith("/api/v1/engines/") and path.endswith("/install"):
+            return True
+        if path.startswith("/api/v1/models/") and path.endswith("/prepare"):
+            return True
+        if path.startswith("/api/v1/deployments/") and (
+            path.endswith("/start")
+            or path.endswith("/stop")
+            or path.endswith("/drain")
+            or path.endswith("/rollback")
+        ):
+            return True
+        if path.startswith("/api/v1/operations/") and path.endswith("/cancel"):
+            return True
+        return False
 
 
 def create_server(config: AdminConfig) -> SmoothLLMAdminServer:

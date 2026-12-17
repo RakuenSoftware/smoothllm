@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,75 @@ def _format_yaml_scalar(value: Any) -> str:
         escaped = text.replace("\\", "\\\\").replace('"', '\\"')
         return f'"{escaped}"'
     return text
+
+
+def parse_radiance_yaml_all_models(content: str) -> dict[str, Any]:
+    """Parse structured Radiance YAML preserving server settings and ALL sibling models.
+
+    Unlike legacy parse_radiance_yaml(), this never drops sibling models under `models:`
+    and supports non-destructive fleet adoption (ADR-0002).
+    """
+    server: dict[str, Any] = {}
+    models: dict[str, dict[str, Any]] = {}
+    top_level: dict[str, Any] = {}
+    section: str | None = None
+    active_model: str | None = None
+    model_indent: int | None = None
+
+    for raw_line in content.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _INDENTED_KV_RE.match(raw_line)
+        if not match:
+            continue
+        indent_str, key, raw_val = match.group(1), match.group(2), match.group(3)
+        indent = len(indent_str)
+        val_clean = _strip_inline_comment(raw_val)
+
+        if indent == 0:
+            active_model = None
+            model_indent = None
+            if not val_clean:
+                section = key
+            else:
+                section = None
+                top_level[key] = _parse_yaml_scalar(raw_val)
+            continue
+
+        if section == "server" and val_clean:
+            server[key] = _parse_yaml_scalar(raw_val)
+        elif section == "models":
+            if active_model is None or (model_indent is not None and indent <= model_indent):
+                if not val_clean:
+                    active_model = key
+                    model_indent = indent
+                    models.setdefault(active_model, {})
+                else:
+                    active_model = None
+                    model_indent = None
+            elif active_model is not None and val_clean:
+                models[active_model][key] = _parse_yaml_scalar(raw_val)
+
+    return {
+        "server": server,
+        "models": models,
+        "top_level": top_level,
+    }
+
+
+def snapshot_radiance_config(
+    config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH,
+    snapshot_dir: Path | None = None,
+) -> Path | None:
+    """Create a timestamped non-destructive backup snapshot of an existing radiance.yaml."""
+    if not config_path.is_file():
+        return None
+    target_dir = snapshot_dir or (config_path.parent / "snapshots")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = target_dir / f"{config_path.name}.{int(time.time())}.bak"
+    shutil.copy2(config_path, snap_path)
+    return snap_path
 
 
 def parse_radiance_yaml(content: str) -> dict[str, Any]:
@@ -236,9 +306,11 @@ def inspect_radiance(
     config_exists = config_path.is_file()
     raw_yaml = ""
     parsed: dict[str, Any] = {}
+    all_models: dict[str, Any] = {}
     if config_exists:
         raw_yaml = config_path.read_text(encoding="utf-8", errors="replace")
         parsed = parse_radiance_yaml(raw_yaml)
+        all_models = parse_radiance_yaml_all_models(raw_yaml).get("models", {})
 
     return {
         "schema_version": 1,
@@ -247,6 +319,8 @@ def inspect_radiance(
         "config_path": str(config_path),
         "config_exists": config_exists,
         "config": parsed,
+        "models": list(all_models.keys()),
+        "has_sibling_models": len(all_models) > 1,
         "raw_yaml": raw_yaml,
         "service": inspect_radiance_service(unit=unit),
     }

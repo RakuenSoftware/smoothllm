@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SmoothLLM — Bare-Metal AI Host Administration</title>
+  <title>SmoothLLM — Emergency Recovery UI (Fallback)</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -18,14 +18,14 @@
       </div>
 
       <nav class="nav-sections" id="sidebar-nav">
-        <div class="section-label">Overview</div>
+        <div class="section-label">Recovery Overview</div>
         <button class="nav-item active" data-route="dashboard" type="button">
           <span class="nav-icon">■</span><span class="nav-label">Dashboard</span>
         </button>
 
-        <div class="section-label">Inference</div>
+        <div class="section-label">Legacy Service</div>
         <button class="nav-item" data-route="radiance" type="button">
-          <span class="nav-icon">◆</span><span class="nav-label">Radiance</span>
+          <span class="nav-icon">◆</span><span class="nav-label">Radiance (Legacy)</span>
         </button>
 
         <div class="section-label">Hardware</div>
@@ -36,9 +36,9 @@
           <span class="nav-icon">⊞</span><span class="nav-label">Topology</span>
         </button>
 
-        <div class="section-label">System</div>
+        <div class="section-label">Emergency Recovery</div>
         <button class="nav-item" data-route="network" type="button">
-          <span class="nav-icon">🌐</span><span class="nav-label">Network</span>
+          <span class="nav-icon">⬡</span><span class="nav-label">Network</span>
         </button>
         <button class="nav-item" data-route="power" type="button">
           <span class="nav-icon">⚡</span><span class="nav-label">Power &amp; WoL</span>
@@ -57,14 +57,15 @@
         </button>
       </nav>
 
-      <div id="sidebar-footer" class="sidebar-footer">SmoothLLM Admin</div>
+      <div id="sidebar-footer" class="sidebar-footer">SmoothLLM Recovery Fallback</div>
     </aside>
 
     <div class="main-area">
       <header class="top-bar">
-        <div id="topbar-host" class="top-bar-host">Connecting...</div>
+        <div id="topbar-host" class="top-bar-host">Emergency Recovery Mode — Connecting...</div>
         <div class="top-bar-spacer"></div>
         <div class="top-bar-actions">
+          <span class="badge">recovery-ui</span>
           <span id="mutation-badge" class="badge">read-only</span>
           <input id="token-input" class="token-input" type="password" placeholder="Bearer token" aria-label="Bearer token">
           <button id="theme-toggle" class="btn sm" type="button" title="Toggle light/dark theme">Theme</button>
@@ -74,7 +75,7 @@
 
       <main class="content">
         <div id="page-root" class="content-inner">
-          <div class="sg-notice">Loading SmoothLLM host telemetry...</div>
+          <div class="sg-notice">Zero-Node Emergency Recovery Mode (/usr/share/smoothllm/ui-fallback). Install smoothllm-ui for full managed inference workflows.</div>
         </div>
       </main>
     </div>

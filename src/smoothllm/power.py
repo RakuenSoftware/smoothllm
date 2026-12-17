@@ -604,13 +604,58 @@ def pre_warm_page_cache(paths: list[str]) -> list[str]:
     return warmed
 
 
+
+DEFAULT_SLEEP_INHIBIT_REL = "run/smoothllm/sleep-inhibit.json"
+
+
+def read_sleep_inhibit_state(root: Path = Path("/")) -> dict[str, Any] | None:
+    """Read unified sleep inhibition state emitted by smoothllm-admin (ADR-0004)."""
+    path = root / DEFAULT_SLEEP_INHIBIT_REL
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def order_services_for_pre_sleep_stop(services: list[str]) -> list[str]:
+    """Ensure aimee-native bridges are always stopped BEFORE upstream inference engines (ADR-0004/0007)."""
+    bridges: list[str] = []
+    engines: list[str] = []
+    seen: set[str] = set()
+    for svc in services:
+        if svc in seen:
+            continue
+        seen.add(svc)
+        if svc.startswith("smoothllm-aimee-native@") or svc.startswith("aimee-native-"):
+            bridges.append(svc)
+        else:
+            engines.append(svc)
+    return [*bridges, *engines]
+
+
+order_services_for_suspend = order_services_for_pre_sleep_stop
+
+
 def execute_suspend_with_hooks(
     config: PowerConfig,
     dry_run: bool = False,
+    root: Path = Path("/"),
 ) -> dict[str, Any]:
     """Stop active GPU/inference services before suspend and restart them on wake."""
+    inhibit_state = read_sleep_inhibit_state(root=root) or {}
+    managed_stop = list(
+        inhibit_state.get("stop_order_before_sleep")
+        or inhibit_state.get("ordered_stop_units")
+        or []
+    )
+    ordered_candidates = order_services_for_pre_sleep_stop(
+        [*managed_stop, *config.stop_services_before_sleep]
+    )
     active_services: list[str] = []
-    for svc in config.stop_services_before_sleep:
+    for svc in ordered_candidates:
         rc, out, _ = _run_cmd(["systemctl", "is-active", svc], timeout=10.0)
         if rc == 0 and out.strip() == "active":
             active_services.append(svc)
@@ -680,8 +725,19 @@ def execute_suspend_with_hooks(
 
         # 3. Start stopped services immediately (--no-block) so model loading begins
         #    without waiting for WoL re-arm or slow tuned-adm D-Bus reloads.
+        #    Honor selective wake_policy (restore_order_on_wake) for managed deployments.
         t_step = time.monotonic()
-        for svc in reversed(stopped_services):
+        managed_restore = inhibit_state.get("restore_order_on_wake")
+        managed_stop_set = set(managed_stop)
+        if isinstance(managed_restore, list) and managed_stop_set:
+            restore_allowed = set(str(s) for s in managed_restore)
+            to_restart = [
+                svc for svc in reversed(stopped_services)
+                if svc not in managed_stop_set or svc in restore_allowed
+            ]
+        else:
+            to_restart = list(reversed(stopped_services))
+        for svc in to_restart:
             rc, out, err = _run_cmd(["systemctl", "start", "--no-block", svc], timeout=60.0)
             if rc == 0:
                 restarted_services.append(svc)
@@ -771,6 +827,12 @@ def evaluate_sleep_eligibility(
     if active_conns:
         desc = ", ".join(f"port {p} ({n})" for p, n in sorted(active_conns.items()))
         blockers.append(f"active TCP connections: {desc}")
+
+    # Unified sleep inhibition from smoothllm-admin (active ops & imminent scheduled windows)
+    inhibit_state = read_sleep_inhibit_state(root=root)
+    if inhibit_state and (inhibit_state.get("inhibited") or inhibit_state.get("inhibit_sleep")):
+        for reason in inhibit_state.get("reasons") or ["managed operation or schedule active"]:
+            blockers.append(f"managed sleep inhibitor: {reason}")
 
     return {
         "eligible": len(blockers) == 0,

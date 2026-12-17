@@ -30,6 +30,14 @@ KNOWN_PCI_MATCHES: dict[tuple[str, str], dict[str, Any]] = {
         "runtime_packages": ["amdrocm10.2-gfx1100", "mesa-vulkan-drivers", "firmware-amd-graphics"],
         "requires_proprietary_consent": False,
     },
+    ("0x1002", "0x66a1"): {
+        "gpu_arch": "gfx906",
+        "label": "AMD Instinct MI50 / Radeon VII (Vega 20, 32 GiB)",
+        "tuple_id": "smoothllm-0.5-gfx1100-gfx906-experimental",
+        "channel_packages": ["smoothllm-mesa-backports"],
+        "runtime_packages": ["smoothllm-rocm-therock-gfx906", "smoothllm-backend-radiance-v20"],
+        "requires_proprietary_consent": False,
+    },
     ("0x10de", "0x2c02"): {
         "gpu_arch": "sm_120",
         "label": "NVIDIA GeForce RTX 5080 (GB203, Blackwell)",
@@ -115,4 +123,118 @@ def recommend_tuples(report: dict[str, Any]) -> dict[str, Any]:
         ),
         "matched_devices": matches,
         "unmatched_devices": unmatched,
+    }
+
+
+_TIER_RANK = {
+    "physically_qualified": 4,
+    "software_verified": 3,
+    "package_built": 2,
+    "upstream_supported": 1,
+}
+
+
+def recommend_engine_for_model(
+    *,
+    model: Any,
+    host: Any,
+    registry: Any,
+    benchmarks: list[dict[str, Any]],
+    preference: str = "throughput",
+    manual_override: str | None = None,
+) -> dict[str, Any]:
+    """Recommend an inference engine using observed capabilities and measured benchmarks (M6).
+
+    Strictly separates measured benchmark records from unmeasured capability-only candidates
+    and always supports explicit operator manual_override.
+    """
+    valid_prefs = ("throughput", "latency", "efficiency", "long_context")
+    if preference not in valid_prefs:
+        raise ValueError(f"preference must be one of {', '.join(valid_prefs)}")
+
+    host_arches = sorted({d.arch for d in host.devices if getattr(d, "arch", None)})
+    candidates: list[dict[str, Any]] = []
+
+    for adapter in registry.all():
+        install = adapter.probe_installation(host)
+        caps = adapter.describe_capabilities(install, host)
+        compat = adapter.inspect_model(model, install, host)
+
+        matched_bmk = [
+            b
+            for b in benchmarks
+            if b.get("engine") == adapter.engine_id
+            and b.get("model_id") == model.id
+            and bool(b.get("measured", True))
+            and (not host_arches or not b.get("hardware_arch") or b.get("hardware_arch") in host_arches)
+        ]
+
+        best_metrics: dict[str, Any] | None = None
+        score = 0.0
+        if matched_bmk:
+            def _metric_key(rec: dict[str, Any]) -> float:
+                m = rec.get("metrics") or {}
+                if preference == "latency":
+                    ttft = float(m.get("ttft_ms") or 1e9)
+                    return -ttft
+                if preference == "efficiency":
+                    return float(m.get("tok_per_joule") or 0.0)
+                if preference == "long_context":
+                    return float(m.get("long_ctx_tok_s") or m.get("tg_tok_s") or 0.0)
+                return float(m.get("tg_tok_s") or 0.0)
+
+            best_rec = max(matched_bmk, key=_metric_key)
+            best_metrics = dict(best_rec.get("metrics") or {})
+            score = _metric_key(best_rec)
+
+        evidence_basis = (
+            "measured_benchmark" if matched_bmk else "capability_only_no_measurements"
+        )
+        candidates.append(
+            {
+                "engine": adapter.engine_id,
+                "installed": install.installed,
+                "compatible": compat.compatible,
+                "requires_conversion": compat.requires_conversion,
+                "qualification_tier": caps.highest_tier,
+                "aimee_native_supported": compat.aimee_native.supported,
+                "aimee_native_default_enabled": compat.aimee_native.default_enabled,
+                "evidence_basis": evidence_basis,
+                "measured_sample_count": len(matched_bmk),
+                "measured_metrics": best_metrics,
+                "preference_score": score if matched_bmk else None,
+                "reasons": list(compat.reasons),
+                "required_packages": list(compat.required_packages),
+            }
+        )
+
+    def _rank_key(c: dict[str, Any]) -> tuple[int, int, float, int]:
+        return (
+            1 if c["compatible"] else 0,
+            1 if c["evidence_basis"] == "measured_benchmark" else 0,
+            float(c["preference_score"] if c["preference_score"] is not None else -1e12),
+            _TIER_RANK.get(c["qualification_tier"], 0),
+        )
+
+    ranked = sorted(candidates, key=_rank_key, reverse=True)
+    recommended = ranked[0]["engine"] if ranked else None
+    selected = manual_override if manual_override else recommended
+    if manual_override and manual_override not in {c["engine"] for c in ranked}:
+        raise ValueError(f"unknown manual_override engine {manual_override!r}")
+
+    has_measured = any(c["evidence_basis"] == "measured_benchmark" for c in ranked)
+    return {
+        "model_id": model.id,
+        "preference": preference,
+        "host_arches": host_arches,
+        "recommended_engine": recommended,
+        "selected_engine": selected,
+        "manual_override_applied": bool(manual_override),
+        "has_measured_evidence": has_measured,
+        "notice": (
+            "Recommendation backed by measured benchmark records."
+            if has_measured
+            else "No measured benchmark data recorded yet for this model/hardware; ranked by observed capability tier only."
+        ),
+        "candidates": ranked,
     }

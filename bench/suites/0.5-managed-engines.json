@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "suite_id": "smoothllm-0.5-managed-engines",
+  "description": "Milestone M6 matched multi-engine benchmark suite comparing llama.cpp, Radiance, and Strata across short/long context, concurrent agentic load, energy telemetry, and aimee-native overhead.",
+  "repeats": 3,
+  "engines": ["llamacpp", "radiance", "strata"],
+  "profiles": [
+    {
+      "id": "short_ctx_single",
+      "description": "Single-stream baseline (pp512 / tg128) with deterministic greedy seed",
+      "prompt_tokens": 512,
+      "gen_tokens": 128,
+      "concurrency": 1,
+      "kv_cache_dtype": "q8_0",
+      "aimee_native": false,
+      "collect_energy_watts": true
+    },
+    {
+      "id": "long_ctx_64k",
+      "description": "Long-context prefill and decode stability at 64K tokens",
+      "prompt_tokens": 65536,
+      "gen_tokens": 256,
+      "concurrency": 1,
+      "kv_cache_dtype": "q8_0",
+      "aimee_native": false,
+      "collect_energy_watts": true
+    },
+    {
+      "id": "concurrent_agentic_c8",
+      "description": "Concurrent agentic workload (8 parallel slots) measuring aggregate tok/s and p95 TTFT",
+      "prompt_tokens": 4096,
+      "gen_tokens": 256,
+      "concurrency": 8,
+      "kv_cache_dtype": "q8_0",
+      "aimee_native": false,
+      "collect_energy_watts": true
+    },
+    {
+      "id": "aimee_native_warm_bank",
+      "description": "Matched agentic workload through aimee-native bridge measuring warm bank hit latency and overhead",
+      "prompt_tokens": 4096,
+      "gen_tokens": 256,
+      "concurrency": 4,
+      "kv_cache_dtype": "q8_0",
+      "aimee_native": true,
+      "collect_energy_watts": true
+    }
+  ]
+}

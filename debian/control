@@ -21,16 +21,29 @@ Recommends:
  ethtool,
  numactl,
  pciutils,
+ smoothllm-ui,
  vulkan-tools
-Description: SmoothLLM diagnostics, tuple verification, and benchmark CLI
+Description: SmoothLLM diagnostics, managed inference API, and benchmark CLI
  SmoothLLM is a bare-metal Linux distribution for local LLM inference based on
  Debian Trixie and SmoothKernel.
  .
- This package provides the headless CLI tools and local admin API:
+ This package provides the headless CLI tools, engine adapters, and local admin API:
   - smoothllm-diag: hardware, kernel, driver, tuple, and rollback diagnostics
   - smoothllm-bench: reproducible llama.cpp qualification and A/B comparator
-  - smoothllm-admin: local-only read-only/profile-switching HTTP API
-  - Qualified/candidate tuple manifests under /usr/share/smoothllm/tuples
+  - smoothllm-admin: local-only management and managed inference HTTP API
+  - smoothllm-hostctl: constrained privileged host mutation helper
+  - Qualified/candidate/experimental tuple manifests under /usr/share/smoothllm/tuples
+  - Zero-Node emergency recovery UI under /usr/share/smoothllm/ui-fallback
+
+Package: smoothllm-ui
+Architecture: all
+Depends:
+ ${misc:Depends},
+ smoothllm-tools
+Description: Compiled SmoothGUI web interface for SmoothLLM
+ Installs the compiled @rakuensoftware/smoothgui React/TypeScript web console
+ under /usr/share/smoothllm/ui while preserving the zero-Node emergency recovery
+ fallback at /usr/share/smoothllm/ui-fallback.
 
 Package: smoothllm-tuned-profiles
 Architecture: all

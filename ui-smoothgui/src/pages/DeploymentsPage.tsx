@@ -1,0 +1,381 @@
+import React, { useMemo, useState } from "react";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  DataTable,
+  DiffViewer,
+  Disclosure,
+  EmptyState,
+  Field,
+  PageHeader,
+  Panel,
+  useToast,
+} from "@rakuensoftware/smoothgui";
+import type { Column } from "@rakuensoftware/smoothgui";
+import { AimeeNativePolicyInput, api, DeploymentItem } from "../api";
+import { AimeeNativeCheckbox } from "../components/AimeeNativeCheckbox";
+import { usePolledResource } from "../hooks/usePolledResource";
+
+export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
+  const toast = useToast();
+  const state = usePolledResource(
+    async () => {
+      const [deps, models, inv, engines] = await Promise.all([
+        api.deployments(),
+        api.models(),
+        api.inventory(),
+        api.engines(),
+      ]);
+      return { deps: deps.deployments, models: models.models, inv, legacyRadiance: engines.legacy_radiance };
+    },
+    5000
+  );
+
+  // Local deployment draft (isolated from polling so edits are never overwritten)
+  const [alias, setAlias] = useState("primary");
+  const [engine, setEngine] = useState<"llamacpp" | "radiance" | "strata">("radiance");
+  const [modelId, setModelId] = useState("");
+  const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  const [maxTokens, setMaxTokens] = useState(8192);
+  const [maxSeqs, setMaxSeqs] = useState(2);
+  const [kvDtype, setKvDtype] = useState("q8_0");
+  const [listenPort, setListenPort] = useState(8081);
+  const [wakePolicy, setWakePolicy] = useState("restore_on_wake");
+  const [aimeePolicy, setAimeePolicy] = useState<AimeeNativePolicyInput>({
+    enabled: true,
+    store: "all",
+    limit_tokens: 6144,
+    native_tools: true,
+    native_budget_tokens: 16384,
+    warm_on_cold: true,
+  });
+  const [preview, setPreview] = useState<Record<string, unknown> | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ kind: "drain" | "rollback" | "delete"; dep: DeploymentItem } | null>(null);
+
+  const selectedModel = useMemo(
+    () => (state.data?.models ?? []).find((m) => m.id === modelId) ?? null,
+    [state.data?.models, modelId]
+  );
+
+  const toggleDevice = (bdf: string): void => {
+    setSelectedDevices((prev) => (prev.includes(bdf) ? prev.filter((x) => x !== bdf) : [...prev, bdf]));
+  };
+
+  const buildPayload = (): Record<string, unknown> => ({
+    alias,
+    engine,
+    model_id: modelId,
+    device_pool: selectedDevices,
+    max_tokens_per_seq: maxTokens,
+    max_num_seqs: maxSeqs,
+    kv_cache_dtype: kvDtype,
+    listen_port: listenPort,
+    wake_policy: wakePolicy,
+    aimee_native: selectedModel?.aimee_native_adapter_id ? aimeePolicy : { enabled: false },
+  });
+
+  const runPreview = async (): Promise<void> => {
+    try {
+      const res = await api.previewDeployment(buildPayload());
+      setPreview(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const createDeployment = async (): Promise<void> => {
+    try {
+      await api.createDeployment(buildPayload());
+      toast.success(`Saved deployment "${alias}"`);
+      setPreview(null);
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const adoptLegacyRadiance = async (): Promise<void> => {
+    try {
+      const res = await api.adoptLegacyRadiance(false);
+      toast.success(`Adopted legacy Radiance config (backup: ${String(res.snapshot_path ?? "saved")})`);
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const columns: Column<DeploymentItem>[] = [
+    { key: "alias", label: "Alias" },
+    { key: "engine", label: "Engine" },
+    {
+      key: "device_pool",
+      label: "Devices (PCI BDF)",
+      render: (d) => <span className="sg-mono">{d.device_pool.join(", ") || "cpu"}</span>,
+    },
+    {
+      key: "runtime",
+      label: "State",
+      render: (d) => (
+        <Badge
+          label={d.runtime?.readiness ?? d.desired_state}
+          variant={d.runtime?.readiness === "ready" ? "success" : d.runtime?.readiness === "failed" ? "error" : "neutral"}
+        />
+      ),
+    },
+    {
+      key: "aimee",
+      label: "Aimee Native",
+      render: (d) =>
+        d.runtime?.aimee_native_unit ? (
+          <Badge label={d.runtime.aimee_native_health} variant="info" />
+        ) : (
+          <span className="sg-muted">off</span>
+        ),
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (d) => (
+        <div className="sg-actions">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!mutationsEnabled || d.runtime?.readiness === "ready"}
+            onClick={() =>
+              void api
+                .startDeployment(d.id)
+                .then(() => {
+                  toast.success(`Started ${d.alias}`);
+                  return state.refresh();
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            Start
+          </Button>
+          <Button
+            size="sm"
+            disabled={!mutationsEnabled || d.runtime?.readiness !== "ready"}
+            onClick={() => setConfirmAction({ kind: "drain", dep: d })}
+          >
+            Drain/Stop
+          </Button>
+          <Button
+            size="sm"
+            disabled={!mutationsEnabled || d.revision <= 1}
+            onClick={() => setConfirmAction({ kind: "rollback", dep: d })}
+          >
+            Rollback (r{d.revision})
+          </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={!mutationsEnabled || d.runtime?.readiness === "ready"}
+            onClick={() => setConfirmAction({ kind: "delete", dep: d })}
+          >
+            Delete
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  const diffPreview = preview
+    ? JSON.stringify((preview.launch_spec as Record<string, unknown> | undefined)?.effective_config ?? preview, null, 2)
+        .split("\n")
+        .map((line) => `+ ${line}`)
+        .join("\n")
+    : "";
+
+  const legacyPresent = Boolean(state.data?.legacyRadiance?.present);
+
+  return (
+    <div className="sg-page">
+      <PageHeader title="Deployments" count={state.data?.deps.length ?? 0} />
+
+      {legacyPresent && (
+        <div className="sg-banner warn">
+          <div className="sg-actions" style={{ justifyContent: "space-between" }}>
+            <span>
+              Detected existing unmanaged <span className="sg-mono">/etc/smoothllm/radiance.yaml</span>. Adopt
+              non-destructively with an automatic backup snapshot without clobbering sibling models.
+            </span>
+            <Button size="sm" disabled={!mutationsEnabled} onClick={() => void adoptLegacyRadiance()}>
+              Adopt Legacy Radiance
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <Panel title="Create & Validate Managed Deployment">
+        <div className="sg-stack">
+          <div className="sg-form-grid">
+            <Field label="Deployment Alias">
+              <input className="sg-input" value={alias} onChange={(e) => setAlias(e.target.value)} />
+            </Field>
+            <Field label="Engine">
+              <select
+                className="sg-select"
+                value={engine}
+                onChange={(e) => setEngine(e.target.value as "llamacpp" | "radiance" | "strata")}
+              >
+                <option value="radiance">Radiance (AMD)</option>
+                <option value="llamacpp">llama.cpp (GGUF)</option>
+                <option value="strata">Strata (NVIDIA / MoE)</option>
+              </select>
+            </Field>
+            <Field label="Model">
+              <select className="sg-select" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+                <option value="">Select model...</option>
+                {(state.data?.models ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.id})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Wake Policy">
+              <select className="sg-select" value={wakePolicy} onChange={(e) => setWakePolicy(e.target.value)}>
+                <option value="restore_on_wake">Restore on wake</option>
+                <option value="keep_stopped">Keep stopped after sleep</option>
+              </select>
+            </Field>
+          </div>
+
+          <AimeeNativeCheckbox
+            supported={Boolean(selectedModel?.aimee_native_adapter_id)}
+            adapterId={selectedModel?.aimee_native_adapter_id ?? null}
+            policy={aimeePolicy}
+            onChange={setAimeePolicy}
+          />
+
+          <Disclosure summary="Advanced placement, context, KV cache, and effective config">
+            <div className="sg-stack">
+              <div className="sg-form-grid">
+                <Field label="Context per Slot (max_tokens_per_seq)">
+                  <input
+                    className="sg-input"
+                    type="number"
+                    value={maxTokens}
+                    onChange={(e) => setMaxTokens(Number(e.target.value) || 8192)}
+                  />
+                </Field>
+                <Field label="Concurrent Slots (max_num_seqs)">
+                  <input
+                    className="sg-input"
+                    type="number"
+                    value={maxSeqs}
+                    onChange={(e) => setMaxSeqs(Number(e.target.value) || 1)}
+                  />
+                </Field>
+                <Field label="KV Cache Dtype">
+                  <select className="sg-select" value={kvDtype} onChange={(e) => setKvDtype(e.target.value)}>
+                    <option value="q8_0">q8_0</option>
+                    <option value="i8">i8</option>
+                    <option value="f16">f16</option>
+                    <option value="bf16">bf16</option>
+                    <option value="fp8">fp8</option>
+                  </select>
+                </Field>
+                <Field label="Loopback Listen Port">
+                  <input
+                    className="sg-input"
+                    type="number"
+                    value={listenPort}
+                    onChange={(e) => setListenPort(Number(e.target.value) || 8081)}
+                  />
+                </Field>
+              </div>
+              <Field label="Target GPU Pool (stable PCI BDF)">
+                <div className="sg-actions">
+                  {(state.data?.inv.devices ?? []).map((dev) => (
+                    <label key={dev.device_id} className="sg-actions">
+                      <input
+                        type="checkbox"
+                        checked={selectedDevices.includes(dev.device_id)}
+                        onChange={() => toggleDevice(dev.device_id)}
+                      />
+                      <span className="sg-mono">
+                        {dev.device_id} ({dev.vendor} {dev.arch ?? "unknown"})
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </Field>
+            </div>
+          </Disclosure>
+
+          <div className="sg-actions">
+            <Button disabled={!modelId} onClick={() => void runPreview()}>
+              Dry-Run Resource &amp; Config Preview
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!mutationsEnabled || !modelId}
+              onClick={() => void createDeployment()}
+            >
+              Save Deployment
+            </Button>
+          </div>
+
+          {preview && (
+            <div className="sg-stack">
+              <div className={`sg-banner ${preview.valid ? "" : "error"}`}>
+                <strong>
+                  {preview.valid ? "Validation & per-device admission passed" : "Validation or admission conflict detected"}
+                </strong>
+              </div>
+              <DiffViewer diff={diffPreview} maxHeight={260} />
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel title="Managed Deployments" count={state.data?.deps.length ?? 0}>
+        <DataTable
+          columns={columns}
+          rows={state.data?.deps ?? []}
+          rowKey={(d) => d.id}
+          empty={<EmptyState title="No managed deployments" description="Create a deployment above or adopt legacy Radiance." />}
+        />
+      </Panel>
+
+      <ConfirmDialog
+        visible={confirmAction !== null}
+        title={
+          confirmAction?.kind === "drain"
+            ? "Drain and Stop Deployment"
+            : confirmAction?.kind === "rollback"
+              ? "Rollback Deployment Revision"
+              : "Delete Deployment"
+        }
+        message={
+          confirmAction?.kind === "drain"
+            ? `Gracefully drain and stop "${confirmAction.dep.alias}" (stops Aimee Native bridge before upstream engine)?`
+            : confirmAction?.kind === "rollback"
+              ? `Roll back "${confirmAction.dep.alias}" to the previous immutable config revision?`
+              : `Delete stopped deployment "${confirmAction?.dep.alias ?? ""}"?`
+        }
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          const act = confirmAction;
+          setConfirmAction(null);
+          if (!act) return;
+          const run =
+            act.kind === "drain"
+              ? api.stopDeployment(act.dep.id, true)
+              : act.kind === "rollback"
+                ? api.rollbackDeployment(act.dep.id)
+                : api.deleteDeployment(act.dep.id);
+          void run
+            .then(() => {
+              toast.success(`${act.kind} completed for ${act.dep.alias}`);
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
+    </div>
+  );
+}

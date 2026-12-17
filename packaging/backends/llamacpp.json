@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "component": "llamacpp",
+  "upstream_repo": "https://github.com/ggml-org/llama.cpp",
+  "upstream_tag": "v1.2.0",
+  "upstream_commit": "d05926e610ea",
+  "license": "MIT",
+  "license_files": ["LICENSE"],
+  "architecture": "amd64",
+  "build_system": "cmake",
+  "cmake_flags": [
+    "-DGGML_BACKEND_DL=ON",
+    "-DGGML_CPU_ALL_VARIANTS=ON",
+    "-DGGML_NATIVE=OFF",
+    "-DLLAMA_BUILD_SERVER=ON",
+    "-DLLAMA_BUILD_TESTS=OFF"
+  ],
+  "install_prefix": "/usr/lib/smoothllm/llamacpp",
+  "packages": [
+    {
+      "name": "smoothllm-backend-llamacpp",
+      "role": "base",
+      "description": "Pinned llama.cpp server/bench/cli binaries and CPU ISA dynamic backend plugins",
+      "depends": ["libc6", "libstdc++6"],
+      "binaries": ["/usr/bin/llama-server", "/usr/bin/llama-bench", "/usr/bin/llama-cli"],
+      "plugins": ["libggml-cpu-*.so"]
+    },
+    {
+      "name": "smoothllm-backend-llamacpp-vulkan",
+      "role": "gpu-plugin",
+      "backend": "vulkan",
+      "depends": ["smoothllm-backend-llamacpp (= ${binary:Version})", "libvulkan1", "mesa-vulkan-drivers"],
+      "plugins": ["libggml-vulkan.so"]
+    },
+    {
+      "name": "smoothllm-backend-llamacpp-hip",
+      "role": "gpu-plugin",
+      "backend": "hip",
+      "depends": ["smoothllm-backend-llamacpp (= ${binary:Version})"],
+      "runtime_family": "rocm-10.2",
+      "plugins": ["libggml-hip.so"]
+    },
+    {
+      "name": "smoothllm-backend-llamacpp-cuda",
+      "role": "gpu-plugin",
+      "backend": "cuda",
+      "depends": ["smoothllm-backend-llamacpp (= ${binary:Version})", "cuda-cudart-13-5"],
+      "runtime_family": "cuda-13.5",
+      "plugins": ["libggml-cuda.so"]
+    },
+    {
+      "name": "smoothllm-backend-llamacpp-sycl",
+      "role": "gpu-plugin",
+      "backend": "sycl",
+      "depends": ["smoothllm-backend-llamacpp (= ${binary:Version})"],
+      "runtime_family": "intel-sycl",
+      "tier": "experimental",
+      "plugins": ["libggml-sycl.so"]
+    }
+  ],
+  "smoke_checks": [
+    "llama-server --version",
+    "llama-bench --help"
+  ],
+  "global_env_forbidden": ["LD_LIBRARY_PATH", "LD_PRELOAD", "HSA_OVERRIDE_GFX_VERSION"]
+}

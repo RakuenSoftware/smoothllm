@@ -1,11 +1,11 @@
-# Build SmoothLLM's channel packages (packaging/), SmoothLLM tools/config
+# Build SmoothLLM's channel packages (packaging/), SmoothLLM tools/UI/config
 # Debian packages (debian/), and hybrid BIOS+UEFI installer ISO (iso/).
 #
 # - On every push to main (including merged PRs) and on v* tags: builds and
-#   verifies the GPU channel packages, builds the SmoothLLM Debian Trixie
-#   packages and hybrid BIOS+UEFI installer ISO, and publishes all .deb files,
-#   the .iso, SHA256SUMS, and provenance attestations to a GitHub Release for
-#   smoothapt ingestion into the `smoothllm` suite.
+#   verifies the GPU channel packages, builds SmoothGUI (smoothllm-ui), builds
+#   the SmoothLLM Debian Trixie packages and hybrid BIOS+UEFI installer ISO,
+#   and publishes all .deb files, the .iso, SHA256SUMS, and provenance
+#   attestations to a GitHub Release for smoothapt ingestion into `smoothllm`.
 # - On PRs touching packaging/ or this workflow (and weekly schedule): builds
 #   and checks the vendor channel packages against live repositories.
 # - On workflow_dispatch: runs the full build (channel .debs, SmoothLLM .debs,
@@ -57,6 +57,9 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
+      - name: Validate backend packaging manifests
+        run: ./packaging/build-backends.sh --validate-only
+
       - name: Build
         run: |
           docker run --rm -v "$PWD/packaging:/p" -e VERSION="${{ steps.meta.outputs.version }}" \
@@ -74,15 +77,42 @@ jobs:
           path: packaging/out/*.deb
           if-no-files-found: error
 
+  build-ui:
+    name: Build SmoothGUI frontend bundle (smoothllm-ui)
+    needs: [build]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies, typecheck, and build SmoothGUI
+        working-directory: ui-smoothgui
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-ui-dist
+          path: ui-smoothgui/dist
+
   build-debs:
     name: Build SmoothLLM Debian Trixie packages
-    needs: [build]
+    needs: [build, build-ui]
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download compiled SmoothGUI bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-ui-dist
+          path: ui-smoothgui/dist
 
       - name: Install Debian build dependencies
         run: |

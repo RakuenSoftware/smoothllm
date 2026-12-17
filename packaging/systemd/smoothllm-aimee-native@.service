@@ -1,0 +1,30 @@
+[Unit]
+Description=SmoothLLM Aimee Native Memory & Tool Bank Bridge (%i)
+Documentation=https://github.com/RakuenSoftware/smoothllm
+After=network-online.target smoothllm-deploy@%i.service
+BindsTo=smoothllm-deploy@%i.service
+PartOf=smoothllm-deploy@%i.service
+
+[Service]
+Type=simple
+User=smoothllm-aimee-native
+Group=smoothllm-aimee-native
+EnvironmentFile=/etc/smoothllm/aimee-native/%i.env
+# Fail-closed authority: reads owner-only (0600, non-symlink) mTLS profile files
+# under /var/lib/smoothllm/aimee-client/ owned exclusively by smoothllm-aimee-native.
+ExecStart=/usr/bin/aimee-native ${AIMEE_NATIVE_ARGS}
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/
+ReadWritePaths=/var/lib/smoothllm/aimee-native
+StateDirectory=smoothllm/aimee-native
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

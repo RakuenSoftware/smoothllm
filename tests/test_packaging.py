@@ -1,4 +1,4 @@
-"""Validation tests for Debian packaging, APT pin alignment, and closure script."""
+"""Validation tests for Debian packaging, APT pin alignment, backend manifests, and systemd/nginx."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("Package: smoothllm-tools", control)
         self.assertIn("Package: smoothllm-tuned-profiles", control)
         self.assertIn("Package: smoothllm-apt-config", control)
+        self.assertIn("smoothllm-ui", control)
 
     def test_apt_pins_block_every_forbidden_package_in_tuple(self) -> None:
         tuple_spec = json.loads((REPO_ROOT / "tuples/0.1-gfx1100.json").read_text(encoding="utf-8"))
@@ -54,32 +55,25 @@ class TestPackaging(unittest.TestCase):
             )
 
     def test_scripts_pass_shell_syntax_check(self) -> None:
-        subprocess.run(
-            ["bash", "-n", str(REPO_ROOT / "scripts/verify-apt-closure.sh")],
-            check=True,
-        )
-        subprocess.run(
-            ["bash", "-n", str(REPO_ROOT / "scripts/smoke-test-compute.sh")],
-            check=True,
-        )
-        subprocess.run(
-            ["bash", "-n", str(REPO_ROOT / "scripts/setup-rocm-keyring.sh")],
-            check=True,
-        )
-        subprocess.run(
-            ["bash", "-n", str(REPO_ROOT / "scripts/setup-smoothapt-keyring.sh")],
-            check=True,
-        )
-        subprocess.run(
-            ["bash", "-n", str(REPO_ROOT / "scripts/refresh-kernel-snapshot.sh")],
-            check=True,
-        )
-        subprocess.run(
-            ["bash", "-n", str(REPO_ROOT / "scripts/qualify-vllm-rocm.sh")],
-            check=True,
-        )
+        for script in (
+            "scripts/verify-apt-closure.sh",
+            "scripts/smoke-test-compute.sh",
+            "scripts/setup-rocm-keyring.sh",
+            "scripts/setup-smoothapt-keyring.sh",
+            "scripts/refresh-kernel-snapshot.sh",
+            "scripts/qualify-vllm-rocm.sh",
+            "packaging/build-backends.sh",
+            "iso/post-install.sh",
+        ):
+            subprocess.run(["bash", "-n", str(REPO_ROOT / script)], check=True)
         subprocess.run(
             ["sh", "-n", str(REPO_ROOT / "debian/smoothllm-apt-config.postinst")],
+            check=True,
+        )
+
+    def test_backend_and_aimee_manifests_pass_verification(self) -> None:
+        subprocess.run(
+            ["bash", str(REPO_ROOT / "packaging/build-backends.sh"), "--verify-only"],
             check=True,
         )
 
@@ -96,7 +90,12 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("SMOOTHLLM_ADMIN_PORT=8420", unit)
         self.assertIn("SMOOTHLLM_ADMIN_EXTRA_ARGS", unit)
         self.assertIn("ReadWritePaths=/etc/smoothllm /etc/systemd/network", unit)
+        self.assertIn("RuntimeDirectory=smoothllm", unit)
         self.assertIn("--ui-dir", unit)
+
+        aimee_unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-native@.service").read_text(encoding="utf-8")
+        self.assertIn("BindsTo=smoothllm-deploy@%i.service", aimee_unit)
+        self.assertIn("User=smoothllm-aimee-native", aimee_unit)
 
         nginx = (REPO_ROOT / "packaging/nginx/smoothllm-admin.conf").read_text(encoding="utf-8")
         self.assertNotIn("listen 127.0.0.1:8080", nginx)
@@ -104,6 +103,9 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("http2 on;", nginx)
         self.assertIn("listen 80;", nginx)
         self.assertIn("http://127.0.0.1:8420", nginx)
+        self.assertIn("location = /api/v1/events", nginx)
+        self.assertIn("proxy_buffering off;", nginx)
+        self.assertIn("proxy_read_timeout 3600s;", nginx)
 
         dpm_script = REPO_ROOT / "packaging/tuned/profiles/smoothllm-performance/script.sh"
         self.assertTrue(dpm_script.is_file())

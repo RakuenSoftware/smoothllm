@@ -1,0 +1,30 @@
+[Unit]
+Description=SmoothLLM Managed Inference Deployment (%i)
+Documentation=https://github.com/RakuenSoftware/smoothllm
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=smoothllm-admin
+Group=smoothllm-admin
+SupplementaryGroups=render video
+EnvironmentFile=/etc/smoothllm/deployments/%i.env
+# Unit-scoped runtime paths (e.g. /opt/smoothllm/therock for experimental
+# heterogeneous AMD) are injected strictly inside %i.env, never globally.
+ExecStart=/usr/bin/env ${SMOOTHLLM_EXEC_ARGV}
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/smoothllm /run/smoothllm
+StateDirectory=smoothllm
+RuntimeDirectory=smoothllm
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -10,13 +10,17 @@ from pathlib import Path
 
 from smoothllm import __version__
 from smoothllm.admin_api import AdminConfig, create_server
+from smoothllm.auth import DEFAULT_SESSION_IDLE_SECONDS
+from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET
+from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS
+from smoothllm.state import DEFAULT_STATE_DB_PATH
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-admin",
-        description="Local-only SmoothLLM administration and diagnostics HTTP API.",
+        description="Local-only SmoothLLM administration, diagnostics, and managed inference HTTP API.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
@@ -30,6 +34,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--benchmarks-dir",
         default="/var/lib/smoothllm/benchmarks",
         help="Directory containing exported benchmark JSON results",
+    )
+    parser.add_argument(
+        "--state-db",
+        default=str(DEFAULT_STATE_DB_PATH),
+        help="SQLite WAL state database path (default: /var/lib/smoothllm/state.db)",
+    )
+    parser.add_argument(
+        "--models-root",
+        default=str(DEFAULT_MODELS_ROOT),
+        help="Managed model library directory (default: /var/lib/smoothllm/models)",
+    )
+    parser.add_argument(
+        "--artifacts-root",
+        default=str(DEFAULT_ARTIFACTS_ROOT),
+        help="Derived engine artifact cache directory (default: /var/lib/smoothllm/artifacts)",
+    )
+    parser.add_argument(
+        "--hostctl-socket",
+        default=str(DEFAULT_HOSTCTL_SOCKET),
+        help="smoothllm-hostctl UNIX socket path (default: /run/smoothllm/hostctl.sock)",
+    )
+    parser.add_argument(
+        "--session-idle-timeout",
+        type=int,
+        default=DEFAULT_SESSION_IDLE_SECONDS,
+        help="Browser session idle timeout in seconds (default: 1800)",
     )
     parser.add_argument(
         "--profile-dir",
@@ -47,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-mutations",
         action="store_true",
-        help="Allow POST /api/v1/profiles/select (read-only by default)",
+        help="Allow mutating API operations (read-only by default)",
     )
     return parser
 
@@ -66,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
         ui_dir=Path(args.ui_dir) if args.ui_dir else None,
         auth_token=args.auth_token,
         allow_mutations=args.allow_mutations,
+        state_db_path=Path(args.state_db),
+        models_root=Path(args.models_root),
+        artifacts_root=Path(args.artifacts_root),
+        hostctl_socket_path=Path(args.hostctl_socket),
+        session_idle_timeout_s=args.session_idle_timeout,
     )
     server = create_server(config)
 
