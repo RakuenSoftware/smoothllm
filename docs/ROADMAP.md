@@ -51,7 +51,7 @@ Indicative planning envelope: 24 weeks for a focused effort with parallel workst
 
 ### M1 implementation notes
 
-The read-only `smoothllm-diag inventory` command emits a JSON snapshot of PCI display/accelerator devices keyed by PCI bus address and host RAM. It correlates AMD KFD architecture targets and sysfs VRAM counters, augments NVIDIA devices with UUID, compute capability and framebuffer telemetry when the system `nvidia-smi` query succeeds, and labels the reference Intel UHD 770 PCI ID as `rpl-s` without inferring VRAM or runtime support. Unavailable fields are `null`; detection alone does not establish backend support, memory admission, or qualification. Intel driver-backed telemetry, adapter integration, and verification on reference hosts remain follow-up work.
+The read-only `smoothllm-diag inventory` command and `GET /api/v1/inventory` (under the existing admin API auth policy) emit a JSON snapshot of PCI display/accelerator devices keyed by PCI bus address and host RAM. It correlates AMD KFD architecture targets and sysfs VRAM counters, augments NVIDIA devices with UUID, compute capability and framebuffer telemetry when the system `nvidia-smi` query succeeds, and labels the reference Intel UHD 770 PCI ID as `rpl-s` without inferring VRAM or runtime support. Unavailable fields are `null`; detection alone does not establish backend support, memory admission, or qualification. Intel driver-backed telemetry, adapter integration, and verification on reference hosts remain follow-up work.
 
 ### Implementation workstreams and dependencies
 

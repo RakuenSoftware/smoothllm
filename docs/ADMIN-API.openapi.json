@@ -12,6 +12,34 @@
     }
   ],
   "components": {
+    "schemas": {
+      "InventorySnapshot": {
+        "type": "object",
+        "required": ["total_ram_bytes", "available_ram_bytes", "devices"],
+        "properties": {
+          "total_ram_bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "available_ram_bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "devices": { "type": "array", "items": { "$ref": "#/components/schemas/DeviceObservation" } }
+        }
+      },
+      "DeviceObservation": {
+        "type": "object",
+        "required": ["device_id", "vendor", "pci_vendor_id", "pci_device_id", "arch", "numa_node", "total_vram_bytes", "used_vram_bytes", "free_vram_bytes", "uuid", "compute_capability"],
+        "properties": {
+          "device_id": { "type": "string", "description": "Stable PCI bus address" },
+          "vendor": { "type": "string" },
+          "pci_vendor_id": { "type": ["string", "null"] },
+          "pci_device_id": { "type": ["string", "null"] },
+          "arch": { "type": ["string", "null"] },
+          "numa_node": { "type": ["integer", "null"], "minimum": 0 },
+          "total_vram_bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "used_vram_bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "free_vram_bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "uuid": { "type": ["string", "null"] },
+          "compute_capability": { "type": ["array", "null"], "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 }
+        }
+      }
+    },
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
@@ -57,6 +85,24 @@
         "summary": "PCIe link health, NUMA GPU locality, and NVMe storage topology",
         "responses": {
           "200": { "description": "Hardware topology report" }
+        }
+      }
+    },
+    "/api/v1/inventory": {
+      "get": {
+        "summary": "Read-only managed inference hardware inventory",
+        "description": "Reports the same snapshot as smoothllm-diag inventory. Missing telemetry is null. Observations do not establish engine compatibility, resource admission, or qualification.",
+        "responses": {
+          "200": {
+            "description": "Host and PCI device observations",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InventorySnapshot" }
+              }
+            }
+          },
+          "401": { "description": "Missing bearer token when authentication is configured" },
+          "403": { "description": "Invalid bearer token" }
         }
       }
     },

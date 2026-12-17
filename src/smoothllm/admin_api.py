@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hmac
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from smoothllm import __version__
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.inventory import discover_inventory
 from smoothllm.manifest import build_runtime_manifest
 from smoothllm.network import DEFAULT_NETWORKD_DIR, configure_interface, inspect_network
 from smoothllm.power import (
@@ -240,6 +241,11 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1/topology":
             self._send_json(HTTPStatus.OK, probe_topology())
+            return
+
+        if path == "/api/v1/inventory":
+            snapshot = discover_inventory(self.server.config.system_root)
+            self._send_json(HTTPStatus.OK, asdict(snapshot))
             return
 
         if path == "/api/v1/apt":
