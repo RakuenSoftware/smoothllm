@@ -1,6 +1,6 @@
 # Heterogeneous AMD inference: Radiance and MI50 qualification
 
-Status: engineering plan and acceptance targets (2026-12-17), not a claim of existing mixed-architecture support. This workstream starts alongside the [managed inference platform](INFERENCE-PLATFORM.md) and must preserve the [qualified compute environment and evidence rules](SCOPE.md).
+Status: engineering plan and acceptance targets (2026-12-17), not a claim of existing mixed-architecture support. This workstream starts alongside the [managed inference platform](INFERENCE-PLATFORM.md) and must preserve the [qualified compute environment and evidence rules](SCOPE.md). See [M0 audit §3](M0-AUDIT.md#3-heterogeneous-amd-gfx1100--gfx906-stack-and-blocker-audit) and [ADR-0006](adr/0006-heterogeneous-amd-radiance-qualification.md) for the verified ROCm 10.2 / TheRock `gfx906` findings and exact Radiance `2.10.1` blockers.
 
 ## 1. Motivation and hardware scope
 

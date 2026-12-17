@@ -1,6 +1,6 @@
 # SmoothGUI: ecosystem design convergence and SmoothLLM UX roadmap
 
-Status: product requirement and planned implementation (2026-12-17). The three products must have a recognizable common look, feel and interaction model. SmoothNAS and SmoothRouter are the design references, not competing examples to be rewritten around a new SmoothLLM identity. SmoothLLM extends the shared ecosystem design language with inference-specific functionality. See [managed inference platform](INFERENCE-PLATFORM.md) and [roadmap](ROADMAP.md).
+Status: product requirement and planned implementation (2026-12-17). The three products must have a recognizable common look, feel and interaction model. SmoothNAS and SmoothRouter are the design references, not competing examples to be rewritten around a new SmoothLLM identity. SmoothLLM extends the shared ecosystem design language with inference-specific functionality. See [managed inference platform](INFERENCE-PLATFORM.md), [roadmap](ROADMAP.md), the completed [M0 GUI audit](M0-GUI-AUDIT.md) (17 reference screenshots and migration matrix), [ADR-0005](adr/0005-smoothgui-ecosystem-alignment.md), and [ADR-0007](adr/0007-aimee-and-aimee-native-integration.md).
 
 ## 1. Repository-grounded starting point
 
@@ -55,6 +55,7 @@ The normal operator experience is one authenticated SmoothLLM web application at
 | Deployments | Create/validate/configure/clone, resource preview, placement, start/stop/drain/restart, endpoint, logs and health |
 | Scheduling & resources | GPU/RAM reservations, queue and priorities, schedule windows/autostart/on-demand, admission/conflicts, simultaneous models, live allocation and contention |
 | Engines | Install/update/rollback llama.cpp, Radiance and Strata, compatibility, runtime and versions; advanced engine settings through deployment editor |
+| Aimee & Native (`/aimee`) | Local Aimee Server health or remote host mTLS enrollment, active `aimee-native` bridges, supported-model registry, and single default-on `Enable Aimee Native` checkbox during model install/deployment ([ADR-0007](adr/0007-aimee-and-aimee-native-integration.md)) |
 | Benchmarks | Calibrate hardware, compare engines/configurations, run workloads with progress, raw results and history |
 | API access | Endpoint aliases, key lifecycle, supported protocols and a test request; direct engine endpoints remain available when configured |
 | Hardware | Devices/topology, per-GPU VRAM, memory tiers, CPU/RAM, PCIe/NUMA, health, thermals and qualified capabilities |
