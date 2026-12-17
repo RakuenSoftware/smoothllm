@@ -108,12 +108,16 @@ class TestIsoWrapper(unittest.TestCase):
         self.assertIn("SMOOTHLLM_ADMIN_HOST=127.0.0.1", hooks_configure)
         self.assertIn("SMOOTHLLM_HOSTCTL_SOCKET=/run/smoothllm/hostctl.sock", hooks_configure)
         self.assertIn("chmod 0751 \"$TARGET/var/lib/smoothllm\"", hooks_configure)
+        self.assertIn("smoothllm-admin.conf", hooks_configure)
+        self.assertIn("/etc/nginx/sites-available/smoothllm", hooks_configure)
         self.assertIn("systemctl enable smoothllm-hostctl.service", hooks_configure)
         self.assertIn("systemctl enable smoothllm-admin.service", hooks_configure)
+        self.assertIn("smoothllm-aimee-server.service", hooks_configure)
 
         hooks_firstboot = (REPO_ROOT / "iso/hooks/firstboot.sh").read_text(encoding="utf-8")
         self.assertIn("systemctl enable smoothllm-hostctl.service", hooks_firstboot)
         self.assertIn("systemctl --no-block restart smoothllm-hostctl.service", hooks_firstboot)
+        self.assertIn("smoothllm-aimee-server.service", hooks_firstboot)
 
         release_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("build-iso:", release_wf)

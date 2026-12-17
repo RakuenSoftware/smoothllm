@@ -190,6 +190,9 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
           <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handlePrepare(m, "radiance")}>
             Prepare RAD
           </Button>
+          <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handlePreviewPrepare(m, "strata")}>
+            Preview Strata
+          </Button>
           <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handlePrepare(m, "strata")}>
             Prepare Strata
           </Button>

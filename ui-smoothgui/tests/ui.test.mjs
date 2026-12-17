@@ -244,6 +244,18 @@ describe("Stale-sample annotations and read-only mutation guards (ADR-0001 / ADR
       React.createElement(ToastProvider, null, React.createElement(ModelsPage, { mutationsEnabled: false }))
     );
     assert.match(modelsHtml, /disabled=""[^>]*>Reclaim Unused Artifacts<\/button>/);
+    const modelsSrc = fs.readFileSync(path.join(ROOT, "src/pages/ModelsPage.tsx"), "utf-8");
+    assert.ok(modelsSrc.includes("Preview Strata"), "ModelsPage must expose Strata disk/staging preview");
+
+    const { SchedulingPage } = await vite.ssrLoadModule("/src/pages/SchedulingPage.tsx");
+    const schedHtml = renderToStaticMarkup(
+      React.createElement(ToastProvider, null, React.createElement(SchedulingPage, { mutationsEnabled: false }))
+    );
+    assert.ok(schedHtml.includes("Active, Queued"), "SchedulingPage must display Active, Queued & Prioritized Deployments");
+    assert.match(schedHtml, /disabled=""[^>]*>Save Schedule<\/button>/);
+    const schedSrc = fs.readFileSync(path.join(ROOT, "src/pages/SchedulingPage.tsx"), "utf-8");
+    assert.ok(schedSrc.includes("toggleScheduleEnabled"), "SchedulingPage must support enabling/disabling schedules");
+    assert.ok(schedSrc.includes("Drain &amp; Release") || schedSrc.includes("Drain & Release"), "SchedulingPage must expose Drain & Release action");
   });
 });
 

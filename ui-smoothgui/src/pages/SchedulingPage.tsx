@@ -11,7 +11,7 @@ import {
   useToast,
 } from "@rakuensoftware/smoothgui";
 import type { Column } from "@rakuensoftware/smoothgui";
-import { api, ScheduleItem } from "../api";
+import { api, DeploymentItem, ScheduleItem } from "../api";
 import { ResourceMeter } from "../components/ResourceMeter";
 import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
@@ -37,6 +37,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
   const [missedPolicy, setMissedPolicy] = useState<"skip" | "run_once_if_within_window">("skip");
   const [preemptPolicy, setPreemptPolicy] = useState<"never_preempt" | "drain_lower_priority">("never_preempt");
   const [deleteTarget, setDeleteTarget] = useState<ScheduleItem | null>(null);
+  const [drainTarget, setDrainTarget] = useState<DeploymentItem | null>(null);
 
   const saveSchedule = async (): Promise<void> => {
     try {
@@ -49,6 +50,25 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
         spec: kind === "window" ? { start: startHHMM, end: endHHMM, days: [0, 1, 2, 3, 4, 5, 6] } : {},
       });
       toast.success("Schedule saved");
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const toggleScheduleEnabled = async (sched: ScheduleItem): Promise<void> => {
+    try {
+      await api.saveSchedule({
+        id: sched.id,
+        deployment_id: sched.deployment_id,
+        kind: sched.kind,
+        timezone: sched.timezone,
+        missed_event_policy: sched.missed_event_policy,
+        preemption_policy: sched.preemption_policy,
+        spec: sched.spec,
+        enabled: !sched.enabled,
+      });
+      toast.success(sched.enabled ? "Schedule disabled" : "Schedule enabled");
       await state.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -85,19 +105,85 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
       key: "actions",
       label: "Actions",
       render: (s) => (
-        <Button
-          size="sm"
-          variant="danger"
-          disabled={!mutationsEnabled}
-          onClick={() => setDeleteTarget(s)}
-        >
-          Delete
-        </Button>
+        <div className="sg-actions">
+          <Button
+            size="sm"
+            disabled={!mutationsEnabled}
+            onClick={() => void toggleScheduleEnabled(s)}
+          >
+            {s.enabled ? "Disable" : "Enable"}
+          </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={!mutationsEnabled}
+            onClick={() => setDeleteTarget(s)}
+          >
+            Delete
+          </Button>
+        </div>
       ),
     },
   ];
 
-  const inhibited = Boolean(state.data?.resources.sleep_inhibition?.inhibited);
+  const queueCols: Column<DeploymentItem>[] = [
+    { key: "alias", label: "Deployment" },
+    { key: "engine", label: "Engine" },
+    {
+      key: "priority",
+      label: "Priority / Mutex",
+      render: (d) => (
+        <span className="sg-mono">
+          p{d.priority}
+          {d.mutex_group ? ` · ${d.mutex_group}` : ""}
+        </span>
+      ),
+    },
+    {
+      key: "wake_policy",
+      label: "Wake Policy",
+      render: (d) => <span className="sg-mono">{d.wake_policy || "restore_on_wake"}</span>,
+    },
+    {
+      key: "runtime",
+      label: "State",
+      render: (d) => (
+        <Badge
+          label={d.runtime?.readiness ?? d.desired_state}
+          variant={
+            d.runtime?.readiness === "ready"
+              ? "success"
+              : d.runtime?.readiness === "queued"
+                ? "warning"
+                : d.runtime?.readiness === "failed"
+                  ? "error"
+                  : "neutral"
+          }
+        />
+      ),
+    },
+    {
+      key: "actions",
+      label: "Queue / Lease Actions",
+      render: (d) => {
+        const st = d.runtime?.readiness ?? d.desired_state;
+        const canRelease = st === "ready" || st === "queued" || st === "starting";
+        return (
+          <Button
+            size="sm"
+            disabled={!mutationsEnabled || !canRelease}
+            onClick={() => setDrainTarget(d)}
+          >
+            {st === "queued" ? "Cancel Queue" : "Drain & Release"}
+          </Button>
+        );
+      },
+    },
+  ];
+
+  const sleepInhibit = state.data?.resources.sleep_inhibition;
+  const inhibited = Boolean(sleepInhibit?.inhibited);
+  const inhibitReasons = Array.isArray(sleepInhibit?.reasons) ? sleepInhibit.reasons : [];
 
   return (
     <div className="sg-page">
@@ -105,6 +191,15 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
         title="Scheduling & Resources"
         status={formatPollStatus(state, inhibited ? "Sleep inhibited by active jobs or imminent schedule window" : "Cooperative per-device planner active")}
       />
+
+      {inhibited && (
+        <div className="sg-banner warn">
+          <strong>Auto-Sleep Inhibited:</strong>{" "}
+          {inhibitReasons.length > 0
+            ? inhibitReasons.join("; ")
+            : "Active managed workload, background job, or imminent schedule window."}
+        </div>
+      )}
 
       <Panel title="Cooperative Per-Device Resource Leases" count={state.data?.resources.devices.length ?? 0}>
         <div className="sg-stack">
@@ -118,6 +213,15 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
             />
           ))}
         </div>
+      </Panel>
+
+      <Panel title="Active, Queued & Prioritized Deployments" count={state.data?.deployments.length ?? 0}>
+        <DataTable
+          columns={queueCols}
+          rows={state.data?.deployments ?? []}
+          rowKey={(d) => d.id}
+          empty={<EmptyState inline message="No deployments registered. Create a deployment to manage queues and resource leases." />}
+        />
       </Panel>
 
       <Panel title="Create Deterministic Schedule">
@@ -216,6 +320,30 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
             .deleteSchedule(target.id)
             .then(() => {
               toast.success("Deleted schedule");
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
+
+      <ConfirmDialog
+        visible={drainTarget !== null}
+        title={drainTarget?.runtime?.readiness === "queued" ? "Cancel Queued Start" : "Drain Deployment & Release Leases"}
+        message={
+          drainTarget?.runtime?.readiness === "queued"
+            ? `Cancel queued launch for "${drainTarget?.alias ?? ""}"?`
+            : `Gracefully drain "${drainTarget?.alias ?? ""}" (stopping bound Aimee Native bridge first) and release its cooperative VRAM leases?`
+        }
+        confirmText={drainTarget?.runtime?.readiness === "queued" ? "Cancel Queue" : "Drain & Release"}
+        onCancel={() => setDrainTarget(null)}
+        onConfirm={() => {
+          const target = drainTarget;
+          setDrainTarget(null);
+          if (!target) return;
+          void api
+            .stopDeployment(target.id, true)
+            .then(() => {
+              toast.success(`Drained "${target.alias}" and released leases`);
               return state.refresh();
             })
             .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));

@@ -2,7 +2,7 @@
 # Shared nginx HTTPS (443 + 80 redirect), admin groups (sudo,render,video), and
 # Smooth* branding are handled by smoothiso via iso/product.env.
 
-ui_status "Configuring system" "Configuring SmoothLLM admin, hostctl, and TuneD." 4 6
+ui_status "Configuring system" "Configuring SmoothLLM admin, hostctl, nginx SSE, and TuneD." 4 6
 
 mkdir -p "$TARGET/var/lib/smoothllm/benchmarks"
 # 0751 preserves traversal for smoothllm-aimee-native into its 0700 subdirectories
@@ -19,6 +19,15 @@ SMOOTHLLM_HOSTCTL_SOCKET=/run/smoothllm/hostctl.sock
 SMOOTHLLM_ADMIN_EXTRA_ARGS=--allow-mutations
 ENV
 
+# Install SmoothLLM's nginx reverse-proxy template (with unbuffered SSE streaming for
+# /api/v1/events & /api/v1/operations/*/logs plus /fallback/ recovery UI; ADR-0001 / ADR-0005).
+if [ -f "$TARGET/usr/share/doc/smoothllm-tools/examples/smoothllm-admin.conf" ] && [ -d "$TARGET/etc/nginx/sites-available" ]; then
+    cp "$TARGET/usr/share/doc/smoothllm-tools/examples/smoothllm-admin.conf" \
+        "$TARGET/etc/nginx/sites-available/smoothllm"
+    chroot "$TARGET" ln -sf /etc/nginx/sites-available/smoothllm /etc/nginx/sites-enabled/smoothllm 2>/dev/null || true
+    chroot "$TARGET" rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
+fi
+
 # Enable IOMMU passthrough (iommu=pt) on dedicated bare-metal inference hosts.
 # Measured +6.8% to +9.4% multi-GPU TP=2 serving throughput and +7.3% P2P/H2D bandwidth.
 if [ -f "$TARGET/etc/default/grub" ] && ! grep -q 'iommu=pt' "$TARGET/etc/default/grub"; then
@@ -30,3 +39,6 @@ fi
 chroot "$TARGET" systemctl enable smoothllm-hostctl.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable smoothllm-admin.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable tuned.service 2>/dev/null || true
+if [ -f "$TARGET/usr/lib/systemd/system/smoothllm-aimee-server.service" ] && [ -x "$TARGET/usr/bin/aimee-server" ]; then
+    chroot "$TARGET" systemctl enable smoothllm-aimee-server.service 2>/dev/null || true
+fi
