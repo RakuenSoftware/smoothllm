@@ -536,7 +536,22 @@
           "403": {
             "description": "Invalid bearer token"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "export",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            },
+            "description": "When set to 1, returns an attachment-downloadable, secret- and prompt-redacted diagnostics bundle."
+          }
+        ]
       }
     },
     "/api/v1/engines": {

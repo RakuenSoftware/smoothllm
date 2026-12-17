@@ -326,3 +326,28 @@ describe("Dirty-form preservation, stale status coverage, and CSS alignment (ADR
     assert.ok(css.includes("@media (max-width: 768px)"), "smoothgui.css must include mobile responsive sidebar rules");
   });
 });
+
+describe("Diagnostics export, Scheduling edit/priority, Benchmark metrics, and Dashboard links (M2-M7)", () => {
+  it("wires redacted diagnostics export, partial failure isolation, inline priority/schedule edit, and matched benchmark metrics", () => {
+    const sysSrc = fs.readFileSync(path.join(ROOT, "src/pages/SystemPages.tsx"), "utf-8");
+    assert.ok(sysSrc.includes("Promise.allSettled"), "DiagnosticsPage must isolate partial API failures");
+    assert.ok(sysSrc.includes("diagnosticsExport"), "DiagnosticsPage must wire redacted diagnostics export");
+    assert.ok(sysSrc.includes("Export Redacted Diagnostics"), "DiagnosticsPage must expose export button");
+    assert.ok(sysSrc.includes("<ErrorBoundary"), "DiagnosticsPage must wrap tabs in ErrorBoundary");
+
+    const schedSrc = fs.readFileSync(path.join(ROOT, "src/pages/SchedulingPage.tsx"), "utf-8");
+    assert.ok(schedSrc.includes("beginEditSchedule"), "SchedulingPage must allow editing existing schedules");
+    assert.ok(schedSrc.includes("adjustPriority"), "SchedulingPage must allow inline priority adjustments");
+
+    const benchSrc = fs.readFileSync(path.join(ROOT, "src/pages/BenchmarksPage.tsx"), "utf-8");
+    assert.ok(benchSrc.includes("runRepeats"), "BenchmarksPage must expose repeats parameter");
+    assert.ok(benchSrc.includes("runConcurrency"), "BenchmarksPage must expose concurrency parameter");
+    assert.ok(benchSrc.includes("ttft_p95_ms"), "BenchmarksPage must display TTFT p50/p95/p99");
+    assert.ok(benchSrc.includes("tok_per_joule"), "BenchmarksPage must display energy tok/J");
+
+    const dashSrc = fs.readFileSync(path.join(ROOT, "src/pages/DashboardPage.tsx"), "utf-8");
+    assert.ok(dashSrc.includes("Promise.allSettled"), "DashboardPage must degrade gracefully on partial failure");
+    assert.ok(dashSrc.includes('to="/deployments"'), "DashboardPage must provide direct resolution links");
+    assert.ok(dashSrc.includes('to="/aimee"'), "DashboardPage must link to Aimee enrollment");
+  });
+});

@@ -6,6 +6,7 @@ import {
   DataTable,
   Disclosure,
   EmptyState,
+  ErrorBoundary,
   Field,
   KeyValue,
   PageHeader,
@@ -556,24 +557,72 @@ export function ProfilesPage({ mutationsEnabled }: { mutationsEnabled: boolean }
 }
 
 export function DiagnosticsPage(): React.JSX.Element {
+  const toast = useToast();
   const [tab, setTab] = useState("rollback");
+  const [exporting, setExporting] = useState(false);
+
   const state = usePolledResource(
     async () => {
-      const [diag, apt, rollback, rollbackPlan, audit] = await Promise.all([
+      const [diagRes, aptRes, rollbackRes, rollbackPlanRes, auditRes] = await Promise.allSettled([
         api.diagnostics(),
         api.aptStatus(),
         api.rollback(),
         api.rollbackPlan(),
         api.auditEvents(),
       ]);
-      return { diag, apt, rollback, rollbackPlan, audit: audit.events };
+      const errors: Record<string, string> = {};
+      if (diagRes.status === "rejected") errors.diag = String(diagRes.reason);
+      if (aptRes.status === "rejected") errors.apt = String(aptRes.reason);
+      if (rollbackRes.status === "rejected") errors.rollback = String(rollbackRes.reason);
+      if (rollbackPlanRes.status === "rejected") errors.rollbackPlan = String(rollbackPlanRes.reason);
+      if (auditRes.status === "rejected") errors.audit = String(auditRes.reason);
+      return {
+        diag: diagRes.status === "fulfilled" ? diagRes.value : null,
+        apt: aptRes.status === "fulfilled" ? aptRes.value : null,
+        rollback: rollbackRes.status === "fulfilled" ? rollbackRes.value : null,
+        rollbackPlan: rollbackPlanRes.status === "fulfilled" ? rollbackPlanRes.value : null,
+        audit: auditRes.status === "fulfilled" ? auditRes.value.events : [],
+        errors,
+      };
     },
     15000
   );
 
+  const exportRedactedBundle = async (): Promise<void> => {
+    setExporting(true);
+    try {
+      const bundle = await api.diagnosticsExport();
+      const jsonText = JSON.stringify(bundle, null, 2) + "\n";
+      const blob = new Blob([jsonText], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "smoothllm-diagnostics-redacted.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Downloaded secret- and prompt-redacted diagnostics bundle");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const errs = state.data?.errors ?? {};
+
   return (
     <div className="sg-page">
-      <PageHeader title="Diagnostics & Recovery" status={formatPollStatus(state)} />
+      <PageHeader
+        title="Diagnostics & Recovery"
+        status={formatPollStatus(state, "Secrets and prompts are redacted on export")}
+        actions={
+          <Button size="sm" disabled={exporting} onClick={() => void exportRedactedBundle()}>
+            {exporting ? "Exporting..." : "Export Redacted Diagnostics"}
+          </Button>
+        }
+      />
 
       <Tabs
         ariaLabel="Diagnostics sections"
@@ -587,39 +636,61 @@ export function DiagnosticsPage(): React.JSX.Element {
       />
 
       {tab === "rollback" && (
-        <Panel title="APT Pinning & LKG Rollback Plan">
-          <div className="sg-stack">
-            <KeyValue label="APT Policy Healthy" value={String(state.data?.apt.healthy ?? "unknown")} />
-            <KeyValue label="Current Kernel" value={String(state.data?.rollback.current_kernel ?? "unknown")} mono />
-            <Disclosure summary="Last-Known-Good (LKG) Rollback Plan" defaultOpen>
-              <pre className="sg-log-pre">{JSON.stringify(state.data?.rollbackPlan ?? {}, null, 2)}</pre>
-            </Disclosure>
-            <Disclosure summary="APT Pinning & Channel Inspection">
-              <pre className="sg-log-pre">{JSON.stringify(state.data?.apt ?? {}, null, 2)}</pre>
-            </Disclosure>
-          </div>
-        </Panel>
+        <ErrorBoundary
+          label="DiagnosticsRollbackPanel"
+          fallback={<div className="sg-banner error">Rollback panel failed to render; switch tabs to inspect audit or diagnostics.</div>}
+        >
+          <Panel title="APT Pinning & LKG Rollback Plan">
+            <div className="sg-stack">
+              {(errs.apt || errs.rollback || errs.rollbackPlan) && (
+                <div className="sg-banner warn">
+                  Partial API failure isolated: {[errs.apt, errs.rollback, errs.rollbackPlan].filter(Boolean).join(" | ")}
+                </div>
+              )}
+              <KeyValue label="APT Policy Healthy" value={String(state.data?.apt?.healthy ?? "unknown")} />
+              <KeyValue label="Current Kernel" value={String(state.data?.rollback?.current_kernel ?? "unknown")} mono />
+              <Disclosure summary="Last-Known-Good (LKG) Rollback Plan" defaultOpen>
+                <pre className="sg-log-pre">{JSON.stringify(state.data?.rollbackPlan ?? {}, null, 2)}</pre>
+              </Disclosure>
+              <Disclosure summary="APT Pinning & Channel Inspection">
+                <pre className="sg-log-pre">{JSON.stringify(state.data?.apt ?? {}, null, 2)}</pre>
+              </Disclosure>
+            </div>
+          </Panel>
+        </ErrorBoundary>
       )}
 
       {tab === "audit" && (
-        <Panel title="Audit Trail (Append-Only)" count={state.data?.audit.length ?? 0}>
-          <LogViewer
-            title="Recent Mutation Audit Events"
-            redacted
-            logs={(state.data?.audit ?? [])
-              .map((e) => `[${String(e.timestamp)}] ${String(e.actor)} ${String(e.action)} target=${String(e.target_id)} outcome=${String(e.outcome)}`)
-              .join("\n")}
-            onRefresh={() => void state.refresh()}
-          />
-        </Panel>
+        <ErrorBoundary
+          label="DiagnosticsAuditPanel"
+          fallback={<div className="sg-banner error">Audit panel failed to render; rollback and raw diagnostics remain available.</div>}
+        >
+          <Panel title="Audit Trail (Append-Only)" count={state.data?.audit.length ?? 0}>
+            {errs.audit && <div className="sg-banner warn">Audit endpoint error: {errs.audit}</div>}
+            <LogViewer
+              title="Recent Mutation Audit Events"
+              redacted
+              logs={(state.data?.audit ?? [])
+                .map((e) => `[${String(e.timestamp)}] ${String(e.actor)} ${String(e.action)} target=${String(e.target_id)} outcome=${String(e.outcome)}`)
+                .join("\n")}
+              onRefresh={() => void state.refresh()}
+            />
+          </Panel>
+        </ErrorBoundary>
       )}
 
       {tab === "raw" && (
-        <Panel title="Raw System Diagnostics">
-          <Disclosure summary="Inspect redacted host JSON" defaultOpen>
-            <pre className="sg-log-pre">{JSON.stringify(state.data?.diag ?? {}, null, 2)}</pre>
-          </Disclosure>
-        </Panel>
+        <ErrorBoundary
+          label="DiagnosticsRawPanel"
+          fallback={<div className="sg-banner error">Raw diagnostics panel failed to render.</div>}
+        >
+          <Panel title="Raw System Diagnostics">
+            {errs.diag && <div className="sg-banner warn">Diagnostics endpoint error: {errs.diag}</div>}
+            <Disclosure summary="Inspect redacted host JSON" defaultOpen>
+              <pre className="sg-log-pre">{JSON.stringify(state.data?.diag ?? {}, null, 2)}</pre>
+            </Disclosure>
+          </Panel>
+        </ErrorBoundary>
       )}
     </div>
   );

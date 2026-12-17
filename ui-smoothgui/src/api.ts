@@ -659,6 +659,10 @@ export class SmoothLLMApiClient {
     engine: string;
     model_id: string;
     profile?: string;
+    hardware_arch?: string;
+    repeats?: number;
+    concurrency?: number;
+    max_tokens?: number;
     dry_run?: boolean;
     force?: boolean;
   }): Promise<Record<string, unknown>> {
@@ -676,6 +680,10 @@ export class SmoothLLMApiClient {
 
   diagnostics(): Promise<Record<string, unknown>> {
     return this.request("/api/v1/diagnostics");
+  }
+
+  diagnosticsExport(): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/diagnostics?export=1");
   }
 
   topology(): Promise<Record<string, unknown>> {

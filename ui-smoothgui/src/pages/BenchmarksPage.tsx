@@ -32,6 +32,9 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
 
   const [runEngine, setRunEngine] = useState<"radiance" | "llamacpp" | "strata">("radiance");
   const [runProfile, setRunProfile] = useState("short_ctx_single");
+  const [runRepeats, setRunRepeats] = useState("3");
+  const [runConcurrency, setRunConcurrency] = useState("1");
+  const [runMaxTokens, setRunMaxTokens] = useState("128");
   const [conflictConfirm, setConflictConfirm] = useState<Array<Record<string, unknown>> | null>(null);
   const [recordTokS, setRecordTokS] = useState("65.0");
   const [recordArch, setRecordArch] = useState("gfx1100");
@@ -59,25 +62,27 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
     }
   };
 
+  const buildRunPayload = (dryRun: boolean, force = false) => ({
+    engine: runEngine,
+    model_id: modelId,
+    profile: runProfile,
+    hardware_arch: recordArch || undefined,
+    repeats: Math.max(1, Number(runRepeats) || 3),
+    concurrency: Math.max(1, Number(runConcurrency) || 1),
+    max_tokens: Math.max(1, Number(runMaxTokens) || 128),
+    dry_run: dryRun,
+    ...(force ? { force: true } : {}),
+  });
+
   const requestBenchmarkRun = async (): Promise<void> => {
     try {
-      const check = await api.runBenchmark({
-        engine: runEngine,
-        model_id: modelId,
-        profile: runProfile,
-        dry_run: true,
-      });
+      const check = await api.runBenchmark(buildRunPayload(true));
       const conflicts = (check.active_deployment_conflicts as Array<Record<string, unknown>> | undefined) ?? [];
       if (conflicts.length > 0) {
         setConflictConfirm(conflicts);
         return;
       }
-      const res = await api.runBenchmark({
-        engine: runEngine,
-        model_id: modelId,
-        profile: runProfile,
-        dry_run: false,
-      });
+      const res = await api.runBenchmark(buildRunPayload(false));
       const op = res.operation as { id?: string } | undefined;
       toast.success(`Queued benchmark ${runProfile} on ${runEngine}${op?.id ? ` (${op.id})` : ""}`);
       await state.refresh();
@@ -158,6 +163,7 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
   const managedCols: Column<Record<string, unknown>>[] = [
     { key: "engine", label: "Engine" },
     { key: "model_id", label: "Model ID" },
+    { key: "profile", label: "Profile", render: (r) => <span className="sg-mono">{String(r.profile ?? "—")}</span> },
     { key: "hardware_arch", label: "Hardware" },
     {
       key: "measured",
@@ -168,11 +174,39 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
     },
     {
       key: "metrics",
-      label: "Decode tok/s",
+      label: "Per-Stream / Aggregate tok/s (±SD)",
       align: "right",
       render: (r) => {
         const m = r.metrics as Record<string, unknown> | undefined;
-        return m?.decode_tok_s !== undefined ? String(m.decode_tok_s) : "—";
+        if (!m || m.decode_tok_s === undefined) return "—";
+        const perStream = Number(m.decode_tok_s).toFixed(1);
+        const agg = m.aggregate_decode_tok_s !== undefined ? ` / ${Number(m.aggregate_decode_tok_s).toFixed(1)}` : "";
+        const sd = m.decode_tok_s_sd !== undefined ? ` ±${Number(m.decode_tok_s_sd).toFixed(1)}` : "";
+        return `${perStream}${agg}${sd}`;
+      },
+    },
+    {
+      key: "ttft",
+      label: "TTFT p50 / p95 / p99 (ms)",
+      align: "right",
+      render: (r) => {
+        const m = r.metrics as Record<string, unknown> | undefined;
+        if (!m || m.ttft_p50_ms === undefined || m.ttft_p50_ms === null) return "—";
+        const p50 = Number(m.ttft_p50_ms).toFixed(1);
+        const p95 = m.ttft_p95_ms != null ? Number(m.ttft_p95_ms).toFixed(1) : "—";
+        const p99 = m.ttft_p99_ms != null ? Number(m.ttft_p99_ms).toFixed(1) : "—";
+        return `${p50} / ${p95} / ${p99}`;
+      },
+    },
+    {
+      key: "energy",
+      label: "Energy (tok/J · W)",
+      align: "right",
+      render: (r) => {
+        const m = r.metrics as Record<string, unknown> | undefined;
+        if (!m || m.tok_per_joule == null) return "—";
+        const watts = m.avg_power_watts != null ? ` · ${Number(m.avg_power_watts).toFixed(0)}W` : "";
+        return `${Number(m.tok_per_joule).toFixed(3)}${watts}`;
       },
     },
   ];
@@ -268,6 +302,15 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
                 <option value="aimee_native_warm_bank">aimee_native_warm_bank (4 slots + native banks)</option>
               </select>
             </Field>
+            <Field label="Repeats">
+              <input className="sg-input" type="number" min={1} max={10} value={runRepeats} onChange={(e) => setRunRepeats(e.target.value)} />
+            </Field>
+            <Field label="Concurrency (streams)">
+              <input className="sg-input" type="number" min={1} max={32} value={runConcurrency} onChange={(e) => setRunConcurrency(e.target.value)} />
+            </Field>
+            <Field label="Decode Tokens (max_tokens)">
+              <input className="sg-input" type="number" min={16} max={4096} value={runMaxTokens} onChange={(e) => setRunMaxTokens(e.target.value)} />
+            </Field>
             <Field label="Hardware Arch">
               <input className="sg-input" value={recordArch} onChange={(e) => setRecordArch(e.target.value)} />
             </Field>
@@ -332,13 +375,7 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
         onConfirm={() => {
           setConflictConfirm(null);
           void api
-            .runBenchmark({
-              engine: runEngine,
-              model_id: modelId,
-              profile: runProfile,
-              dry_run: false,
-              force: true,
-            })
+            .runBenchmark(buildRunPayload(false, true))
             .then(() => {
               toast.success(`Queued benchmark ${runProfile} on ${runEngine}`);
               return state.refresh();
