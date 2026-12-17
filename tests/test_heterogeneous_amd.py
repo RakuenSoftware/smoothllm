@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+import sys
 import unittest
 
 from smoothllm.adapters.base import HostDevice
@@ -209,6 +213,19 @@ class TestHeterogeneousAMD(unittest.TestCase):
         self.assertEqual(failing["qualification_tier"], "software_verified")
         failed_names = {c["name"] for c in failing["checks"] if c["status"] == "fail"}
         self.assertEqual(failed_names, {"overhead_budget", "soak_24h"})
+
+
+    def test_standalone_import_without_circular_dependency(self) -> None:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        proc = subprocess.run(
+            [sys.executable, "-c", "import smoothllm.heterogeneous_amd"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":

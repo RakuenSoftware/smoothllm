@@ -13,13 +13,12 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from smoothllm.adapters.base import (
-    DEFAULT_OVERHEAD_RESERVE_BYTES,
-    HostDevice,
-    QualificationTier,
-)
+if TYPE_CHECKING:
+    from smoothllm.adapters.base import HostDevice, QualificationTier
+
+DEFAULT_OVERHEAD_RESERVE_BYTES = 1024 * 1024 * 1024  # 1 GiB/GPU baseline (ADR-0004/0006)
 
 # Radiance 2.10.1 kernel plugin mapping per AMD target architecture
 AMD_ARCH_KERNEL_PLUGINS: dict[str, dict[str, Any]] = {
