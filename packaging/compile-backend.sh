@@ -196,7 +196,7 @@ case "${COMPONENT}" in
       plug_pkg="smoothllm-backend-llamacpp-${backend}"
       if compgen -G "${BUILD_DIR}/bin/libggml-${backend}*.so*" >/dev/null; then
         mkdir -p "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/llamacpp"
-        cp -a "${BUILD_DIR}/bin"/libggml-"${backend}"*.so* "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/llamacpp/"
+        cp -a "${BUILD_DIR}/bin/libggml-${backend}"*.so* "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/llamacpp/"
         stage_licenses "${plug_pkg}"
       fi
     done
