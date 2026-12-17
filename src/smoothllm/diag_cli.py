@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from smoothllm import __version__
 from smoothllm.abi import audit_binary_abi, audit_process_maps
 from smoothllm.apt_check import inspect_apt_config
 from smoothllm.gate import evaluate_qualification_gate
+from smoothllm.inventory import discover_inventory
 from smoothllm.manifest import build_runtime_manifest
 from smoothllm.matrix import render_support_matrix
 from smoothllm.profiles import DEFAULT_PROFILE_DIRS, get_active_profile, list_profiles, select_profile
@@ -298,6 +300,11 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_inventory(args: argparse.Namespace) -> int:
+    print(json.dumps(asdict(discover_inventory()), indent=2))
+    return 0
+
+
 def _cmd_topology(args: argparse.Namespace) -> int:
     topo = probe_topology()
     if args.json:
@@ -530,6 +537,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_topo = sub.add_parser("topology", help="Inspect PCIe, NUMA, GPU locality, and NVMe storage topology")
     p_topo.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     p_topo.set_defaults(func=_cmd_topology)
+
+    p_inventory = sub.add_parser("inventory", help="Report managed-inference host and PCI devices as JSON")
+    p_inventory.set_defaults(func=_cmd_inventory)
 
     p_abi = sub.add_parser("abi", help="Audit an ELF binary or running PID for missing libs or mixed runtimes")
     p_abi.add_argument("binary", nargs="?", help="Path to ELF binary (e.g. llama-cli, llama-bench)")

@@ -49,6 +49,10 @@ Indicative planning envelope: 24 weeks for a focused effort with parallel workst
 | M6 — Benchmark-driven selection | W16–22 | Extend existing harness/UI with matched engine and hardware profiles, long context, concurrent/agentic workload and energy tests. Recommendations use observed capabilities and performance, with manual override; distinguish targets/no data from measurements. |
 | M7 — Production release | W20–24 | Auth/security, signed reproducible upgrades/rollback, CI and physical qualification, soak, regression/visual/accessibility tests, end-to-end workflows, operator documentation. Promote only passing packages and tuples. |
 
+### M1 implementation notes
+
+The read-only `smoothllm-diag inventory` command emits a JSON snapshot of PCI display/accelerator devices keyed by PCI bus address and host RAM. It correlates AMD KFD architecture targets and sysfs VRAM counters, augments NVIDIA devices with UUID, compute capability and framebuffer telemetry when the system `nvidia-smi` query succeeds, and labels the reference Intel UHD 770 PCI ID as `rpl-s` without inferring VRAM or runtime support. Unavailable fields are `null`; detection alone does not establish backend support, memory admission, or qualification. Intel driver-backed telemetry, adapter integration, and verification on reference hosts remain follow-up work.
+
 ### Implementation workstreams and dependencies
 
 - **Platform/packaging (P0):** audit existing Debian/smoothapt build flow, engine source and third-party licenses; package all three native engines and integrate exact runtime tuples; preserve independent application use. Coordinate SmoothKernel/smoothapt, pin versions, APT closure, CI attestations and rollback.
