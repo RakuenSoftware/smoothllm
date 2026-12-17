@@ -532,6 +532,17 @@ class StateStore:
     # Deployments, revisions, runtime & reservations
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _sync_artifact_refcounts(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            UPDATE artifacts
+            SET refcount = (
+                SELECT COUNT(*) FROM deployments d WHERE d.artifact_id = artifacts.id
+            )
+            """
+        )
+
     def save_deployment(
         self,
         *,
@@ -655,6 +666,7 @@ class StateStore:
                 """,
                 (dep_id, next_rev, _json_dumps(config), _json_dumps(rendered), now, actor),
             )
+            self._sync_artifact_refcounts(conn)
         return self.get_deployment(dep_id)  # type: ignore[return-value]
 
     def rollback_deployment(
@@ -1365,6 +1377,8 @@ class StateStore:
     def delete_deployment(self, deployment_id: str) -> bool:
         with self._tx() as conn:
             cur = conn.execute("DELETE FROM deployments WHERE id = ?", (deployment_id,))
+            if cur.rowcount > 0:
+                self._sync_artifact_refcounts(conn)
             return cur.rowcount > 0
 
     def release_reservations(self, deployment_id: str) -> int:

@@ -82,6 +82,7 @@ fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl enable smoothllm-hostctl.service || true
   systemctl enable smoothllm-admin.service || true
+  systemctl enable smoothllm-gateway.service || true
   systemctl enable tuned.service || true
   if [[ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ]] && command -v aimee-server >/dev/null 2>&1; then
     systemctl enable smoothllm-aimee-server.service || true

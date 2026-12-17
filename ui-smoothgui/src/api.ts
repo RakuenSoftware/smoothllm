@@ -295,8 +295,8 @@ export class SmoothLLMApiClient {
     this.csrfToken = token;
   }
 
-  private async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {};
+  private async request<T>(path: string, method = "GET", body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+    const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
     if (this.csrfToken && method !== "GET" && method !== "HEAD") {
       headers["X-SmoothLLM-CSRF"] = this.csrfToken;
     }
@@ -636,6 +636,23 @@ export class SmoothLLMApiClient {
     metrics: Record<string, unknown>;
   }): Promise<Record<string, unknown>> {
     return this.request("/api/v1/benchmarks/record", "POST", payload);
+  }
+
+  discoverModels(
+    query: string,
+    limit = 12,
+    hfToken?: string
+  ): Promise<{ query: string; count: number; results: Array<Record<string, unknown>> }> {
+    const headers: Record<string, string> = {};
+    if (hfToken) {
+      headers["X-HF-Token"] = hfToken;
+    }
+    const qs = new URLSearchParams({ q: query, limit: String(limit) });
+    return this.request(`/api/v1/models/discover?${qs.toString()}`, "GET", undefined, headers);
+  }
+
+  retryOperation(opId: string, payload: Record<string, unknown> = {}): Promise<{ operation: OperationItem }> {
+    return this.request(`/api/v1/operations/${encodeURIComponent(opId)}/retry`, "POST", payload);
   }
 
   runBenchmark(payload: {

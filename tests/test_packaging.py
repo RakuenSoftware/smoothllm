@@ -246,5 +246,32 @@ class TestPackaging(unittest.TestCase):
             self.assertIn("THIRD_PARTY_NOTICES.md", manifest["license_files"])
 
 
+
+    def test_compile_backend_plan_only_all_six_components(self) -> None:
+        script = REPO_ROOT / "packaging/compile-backend.sh"
+        self.assertTrue(script.is_file())
+        for comp in ("llamacpp", "radiance", "strata", "aimee", "aimee-native", "therock-gfx906"):
+            proc = subprocess.run(
+                [str(script), "--component", comp, "--plan-only"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{comp}: {proc.stderr}")
+            plan = json.loads(proc.stdout)
+            self.assertEqual(plan["component"], comp)
+            self.assertEqual(len(plan["upstream_commit"]), 40)
+            self.assertGreaterEqual(len(plan["packages"]), 1)
+
+    def test_gateway_service_and_nginx_streaming_v1_route(self) -> None:
+        gw_unit = (REPO_ROOT / "packaging/systemd/smoothllm-gateway.service").read_text(encoding="utf-8")
+        self.assertIn("/usr/bin/smoothllm-gateway", gw_unit)
+        self.assertIn("User=smoothllm-admin", gw_unit)
+        nginx = (REPO_ROOT / "packaging/nginx/smoothllm-admin.conf").read_text(encoding="utf-8")
+        self.assertIn("location /v1/", nginx)
+        self.assertIn("proxy_pass http://127.0.0.1:8421;", nginx)
+        self.assertIn("proxy_buffering off;", nginx)
+
+
 if __name__ == "__main__":
     unittest.main()

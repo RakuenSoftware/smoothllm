@@ -154,6 +154,87 @@ def validate_download_uri(source_uri: str, *, revision: str = "main") -> tuple[s
     return clean, filename
 
 
+
+
+def discover_hf_models(
+    query: str,
+    *,
+    limit: int = 12,
+    hf_token: str | None = None,
+    aimee_native_installed: bool = True,
+    api_base: str = "https://huggingface.co/api/models",
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Query Hugging Face Hub API for discoverable models and annotate Aimee Native support.
+
+    Tokens are passed strictly in-memory for the outbound request and never logged or stored.
+    """
+    clean_q = query.strip()
+    if not clean_q:
+        raise ValueError("search query must be non-empty")
+    lim = max(1, min(50, int(limit)))
+    params = urllib.parse.urlencode({"search": clean_q, "limit": str(lim), "full": "true"})
+    url = f"{api_base}?{params}"
+    headers = {"User-Agent": "SmoothLLM/model-discovery", "Accept": "application/json"}
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(raw, list):
+        raw = []
+
+    results: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        repo_id = str(item.get("id") or item.get("modelId") or "").strip()
+        if not repo_id:
+            continue
+        tags = [str(x) for x in (item.get("tags") or []) if isinstance(x, str)]
+        siblings = item.get("siblings") if isinstance(item.get("siblings"), list) else []
+        gguf_files = [
+            str(s.get("rfilename"))
+            for s in siblings
+            if isinstance(s, dict) and str(s.get("rfilename") or "").lower().endswith(".gguf")
+        ]
+        lic = ""
+        for tg in tags:
+            if tg.startswith("license:"):
+                lic = tg.split(":", 1)[1]
+                break
+        cfg_meta = item.get("config") if isinstance(item.get("config"), dict) else {}
+        match = match_aimee_native_model(
+            {
+                **cfg_meta,
+                "general.name": repo_id,
+                "architecture": str(
+                    (cfg_meta.get("architectures") or [""])[0]
+                    if isinstance(cfg_meta.get("architectures"), list) and cfg_meta.get("architectures")
+                    else cfg_meta.get("model_type") or ""
+                ),
+            },
+            aimee_native_installed=aimee_native_installed,
+        )
+        suggested_file = gguf_files[0] if gguf_files else ""
+        results.append(
+            {
+                "repo_id": repo_id,
+                "downloads": int(item.get("downloads") or 0),
+                "likes": int(item.get("likes") or 0),
+                "gated": bool(item.get("gated", False)),
+                "license": lic,
+                "tags": tags[:12],
+                "gguf_files": gguf_files[:20],
+                "suggested_source_uri": (
+                    f"hf://{repo_id}/{suggested_file}" if suggested_file else f"https://huggingface.co/{repo_id}"
+                ),
+                "aimee_native": match.to_dict(),
+            }
+        )
+    return {"query": clean_q, "count": len(results), "results": results}
+
+
 class ModelLibrary:
     """Manages content-addressed models, resumable downloads, and derived engine artifacts."""
 

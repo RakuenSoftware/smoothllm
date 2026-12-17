@@ -1036,5 +1036,160 @@ class TestManagedInferenceAPI(unittest.TestCase):
                 t_gw.join(timeout=2)
 
 
+
+    def test_hf_discovery_operation_retry_and_artifact_refcounts(self) -> None:
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _MockHFHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                payload = json.dumps(
+                    [
+                        {
+                            "id": "org/gemma4-e4b-gguf",
+                            "downloads": 12345,
+                            "likes": 42,
+                            "gated": False,
+                            "tags": ["license:apache-2.0", "gguf"],
+                            "siblings": [{"rfilename": "gemma4-e4b-q8_0.gguf"}],
+                            "config": {"model_type": "gemma4", "num_hidden_layers": 42, "hidden_size": 2560},
+                        }
+                    ]
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        hf_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockHFHandler)
+        threading.Thread(target=hf_srv.serve_forever, daemon=True).start()
+        hf_url = f"http://127.0.0.1:{hf_srv.server_address[1]}/api/models"
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_root = Path(td)
+            fake_an = tmp_root / "aimee-native"
+            fake_an.write_text("#!/bin/sh\n", encoding="utf-8")
+            host = HostInventory(
+                devices=(
+                    HostDevice(
+                        device_id="0000:c3:00.0",
+                        vendor="amd",
+                        name="RX 7900 XTX",
+                        arch="gfx1100",
+                        total_vram_bytes=24 * 1024**3,
+                        free_vram_bytes=22 * 1024**3,
+                    ),
+                ),
+                total_ram_bytes=128 * 1024**3,
+                available_ram_bytes=100 * 1024**3,
+                aimee_native_installed=True,
+                aimee_native_binary=fake_an,
+            )
+            srv = create_server(
+                AdminConfig(
+                    host="127.0.0.1",
+                    port=0,
+                    state_db_path=tmp_root / "retry-state.db",
+                    models_root=tmp_root / "models",
+                    artifacts_root=tmp_root / "artifacts",
+                    benchmarks_dir=tmp_root / "benchmarks",
+                    aimee_native_bin=fake_an,
+                    allow_mutations=True,
+                    auth_token="test-tok",
+                    hf_discovery_api_base=hf_url,
+                    host_inventory_override=host,
+                    engine_registry=create_default_registry(),
+                )
+            )
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            hdrs = {"Authorization": "Bearer test-tok"}
+            try:
+                # 1. Discover Hugging Face models with Aimee Native annotation
+                st, _, raw = self._req(f"{base}/api/v1/models/discover?q=gemma4&limit=5", headers=hdrs)
+                disc = json.loads(raw.decode("utf-8"))
+                self.assertEqual(st, 200)
+                self.assertEqual(disc["count"], 1)
+                self.assertEqual(
+                    disc["results"][0]["suggested_source_uri"],
+                    "hf://org/gemma4-e4b-gguf/gemma4-e4b-q8_0.gguf",
+                )
+                self.assertTrue(disc["results"][0]["aimee_native"]["supported"])
+                self.assertEqual(disc["results"][0]["aimee_native"]["adapter_id"], "gemma4-e4b")
+
+                # 2. Artifact refcount tracks referencing deployments
+                m = srv.store.upsert_model(
+                    {
+                        "id": "mdl-ref",
+                        "name": "Ref Model",
+                        "source_uri": "file:///tmp/ref.gguf",
+                        "architecture": "llama",
+                        "local_path": "/tmp/ref.gguf",
+                        "size_bytes": 1024,
+                    }
+                )
+                art = srv.store.upsert_artifact(
+                    {
+                        "parent_model_id": m["id"],
+                        "engine": "radiance",
+                        "cache_key": "ref-cache-key",
+                        "disk_bytes": 2048,
+                        "path": "/tmp/art.rad",
+                    }
+                )
+                self.assertEqual(srv.store.get_artifact(art["id"])["refcount"], 0)
+                dep = srv.store.save_deployment(
+                    alias="ref-dep",
+                    model_id=m["id"],
+                    artifact_id=art["id"],
+                    engine="radiance",
+                    config={"listen_port": 18090},
+                    device_pool=["0000:c3:00.0"],
+                )
+                self.assertEqual(srv.store.get_artifact(art["id"])["refcount"], 1)
+                srv.store.delete_deployment(dep["id"])
+                self.assertEqual(srv.store.get_artifact(art["id"])["refcount"], 0)
+
+                # 3. Benchmark run executes asynchronously and fails honestly without a live server; retry creates a new op
+                st, _, raw = self._req(
+                    f"{base}/api/v1/benchmarks/run",
+                    method="POST",
+                    body={"engine": "radiance", "model_id": m["id"], "profile": "short_ctx_single"},
+                    headers=hdrs,
+                )
+                brun = json.loads(raw.decode("utf-8"))
+                self.assertEqual(st, 202)
+                op_id = brun["operation"]["id"]
+                op_res: dict = {}
+                for _ in range(40):
+                    _, _, oraw = self._req(f"{base}/api/v1/operations/{op_id}", headers=hdrs)
+                    op_res = json.loads(oraw.decode("utf-8"))
+                    if op_res["operation"]["state"] in ("failed", "succeeded", "cancelled"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(op_res["operation"]["state"], "failed")
+                self.assertEqual(op_res["operation"]["error_code"], "no_running_deployment")
+
+                st, _, raw = self._req(
+                    f"{base}/api/v1/operations/{op_id}/retry",
+                    method="POST",
+                    body={},
+                    headers=hdrs,
+                )
+                retry_res = json.loads(raw.decode("utf-8"))
+                self.assertEqual(st, 202)
+                self.assertEqual(retry_res["retried_from"], op_id)
+                self.assertNotEqual(retry_res["operation"]["id"], op_id)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                hf_srv.shutdown()
+                hf_srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

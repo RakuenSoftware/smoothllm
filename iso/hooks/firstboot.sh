@@ -26,6 +26,8 @@ systemctl enable smoothllm-hostctl.service 2>/dev/null || true
 systemctl --no-block restart smoothllm-hostctl.service 2>/dev/null || true
 systemctl enable smoothllm-admin.service 2>/dev/null || true
 systemctl --no-block restart smoothllm-admin.service 2>/dev/null || true
+systemctl enable smoothllm-gateway.service 2>/dev/null || true
+systemctl --no-block restart smoothllm-gateway.service 2>/dev/null || true
 if [ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ] && command -v aimee-server >/dev/null 2>&1; then
     systemctl enable smoothllm-aimee-server.service 2>/dev/null || true
     systemctl --no-block restart smoothllm-aimee-server.service 2>/dev/null || true

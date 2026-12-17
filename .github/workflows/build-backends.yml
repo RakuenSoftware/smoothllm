@@ -1,0 +1,126 @@
+# Reproducible native amd64 Debian packaging workflow for SmoothLLM P0 engines,
+# first-class Aimee / aimee-native packages, and experimental TheRock gfx906 (ADR-0003 / ADR-0007).
+name: build-backends
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: "Component to build (all, llamacpp, aimee-native, aimee, radiance, strata, therock-gfx906)"
+        required: true
+        default: "llamacpp"
+        type: choice
+        options:
+          - all
+          - llamacpp
+          - aimee-native
+          - aimee
+          - radiance
+          - strata
+          - therock-gfx906
+      version:
+        description: "Debian package version string"
+        required: false
+        default: "0.5.0"
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  validate-plans:
+    name: Validate pinned backend manifests & build plans
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate manifests and emit deterministic compile plans
+        run: |
+          ./packaging/build-backends.sh --validate-only
+          for comp in llamacpp radiance strata aimee aimee-native therock-gfx906; do
+            ./packaging/compile-backend.sh --component "$comp" --plan-only
+          done
+
+  build-llamacpp:
+    name: Build smoothllm-backend-llamacpp (amd64)
+    needs: [validate-plans]
+    if: github.event_name == 'push' || inputs.component == 'all' || inputs.component == 'llamacpp'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git ca-certificates python3 dpkg-dev \
+            libvulkan-dev glslc libcurl4-openssl-dev pkg-config
+      - name: Compile and assemble llama.cpp packages
+        run: |
+          ./packaging/compile-backend.sh \
+            --component llamacpp \
+            --version "${{ inputs.version || '0.5.0' }}" \
+            --gpu-backends "cpu,vulkan" \
+            --out-dir packaging/out/backends
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-llamacpp
+          path: packaging/out/backends/*.deb
+
+  build-aimee-native:
+    name: Build smoothllm-aimee-native (amd64, AGPL-3.0-only)
+    needs: [validate-plans]
+    if: github.event_name == 'push' || inputs.component == 'all' || inputs.component == 'aimee-native'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.98.1 toolchain and build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl git ca-certificates python3 dpkg-dev pkg-config libssl-dev
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.98.1
+      - name: Compile and assemble smoothllm-aimee-native
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          ./packaging/compile-backend.sh \
+            --component aimee-native \
+            --version "${{ inputs.version || '0.5.0' }}" \
+            --out-dir packaging/out/backends
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-aimee-native
+          path: packaging/out/backends/*.deb
+
+  attest-backends:
+    name: Generate SHA256SUMS & Sigstore provenance attestations
+    needs: [build-llamacpp, build-aimee-native]
+    if: always() && (needs.build-llamacpp.result == 'success' || needs.build-aimee-native.result == 'success')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download built backend .deb packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: backend-debs-*
+          merge-multiple: true
+          path: backend-release-assets
+      - name: Generate SHA256SUMS
+        run: |
+          (cd backend-release-assets && sha256sum *.deb > SHA256SUMS)
+          cat backend-release-assets/SHA256SUMS
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: backend-release-assets/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-backend-debs-attested
+          path: backend-release-assets/*

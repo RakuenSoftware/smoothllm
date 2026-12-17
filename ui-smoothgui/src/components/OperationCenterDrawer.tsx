@@ -115,6 +115,11 @@ export function OperationCenterDrawer({
     onRefresh();
   };
 
+  const retryOp = async (opId: string): Promise<void> => {
+    await api.retryOperation(opId);
+    onRefresh();
+  };
+
   return (
     <Drawer
       open={open}
@@ -152,6 +157,15 @@ export function OperationCenterDrawer({
                     onClick={() => void cancelOp(op.id)}
                   >
                     Cancel
+                  </Button>
+                )}
+                {(op.state === "failed" || op.state === "cancelled") && (
+                  <Button
+                    size="sm"
+                    disabled={!mutationsEnabled}
+                    onClick={() => void retryOp(op.id)}
+                  >
+                    Retry
                   </Button>
                 )}
               </div>

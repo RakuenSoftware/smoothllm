@@ -58,7 +58,8 @@ from smoothllm.heterogeneous_amd import evaluate_mi50_expansion_gate, plan_heter
 from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET, HostCtlClient, validate_apt_package, validate_apt_package_spec
 from smoothllm.inventory import discover_inventory
 from smoothllm.manifest import build_runtime_manifest
-from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT, ModelLibrary
+from smoothllm.managed_bench import execute_managed_benchmark_operation, load_managed_suite_profile
+from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT, ModelLibrary, discover_hf_models
 from smoothllm.network import DEFAULT_NETWORKD_DIR, configure_interface, inspect_network
 from smoothllm.power import (
     AMD_DPM_POLICIES,
@@ -135,6 +136,7 @@ class AdminConfig:
     host_inventory_override: HostInventory | None = None
     active_units_override: set[str] | None = None
     schedule_poll_interval_s: float = 0.0
+    hf_discovery_api_base: str = "https://huggingface.co/api/models"
 
 
 def _load_all_tuples(tuples_dir: Path) -> dict[str, dict[str, Any]]:
@@ -709,6 +711,30 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"models": self.server.store.list_models()})
             return
 
+        if path == "/api/v1/models/discover":
+            q = (query.get("q", [""])[0] or "").strip()
+            try:
+                lim = int(query.get("limit", ["12"])[0])
+            except ValueError:
+                lim = 12
+            hf_tok = self.headers.get("X-HF-Token")
+            try:
+                res = discover_hf_models(
+                    q,
+                    limit=lim,
+                    hf_token=hf_tok,
+                    aimee_native_installed=self.server.config.aimee_native_bin.is_file(),
+                    api_base=self.server.config.hf_discovery_api_base,
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": f"Hugging Face discovery failed: {exc}"})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
         if path.startswith("/api/v1/models/") and path.endswith("/compatibility"):
             model_id = path[len("/api/v1/models/") : -len("/compatibility")].strip("/")
             if "/" in model_id or not model_id:
@@ -1064,6 +1090,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                         "direct_endpoint": f"http://127.0.0.1:{port}/v1",
                         "aimee_native_enabled": an_enabled,
                         "managed_endpoint": f"http://127.0.0.1:{an_port}/v1" if an_enabled else f"http://127.0.0.1:{port}/v1",
+                        "gateway_endpoint": "/v1",
+                        "gateway_loopback": "http://127.0.0.1:8421/v1",
                     }
                 )
             self._send_json(HTTPStatus.OK, {"routes": routes})
@@ -2020,6 +2048,96 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"operation": updated})
             return
 
+        # Operation retry (re-dispatch failed/cancelled download, convert, or benchmark)
+        if path.startswith("/api/v1/operations/") and path.endswith("/retry"):
+            op_id = path[len("/api/v1/operations/") : -len("/retry")].strip("/")
+            op = self.server.store.get_operation(op_id)
+            if not op:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"operation '{op_id}' not found"})
+                return
+            if op["state"] not in ("failed", "cancelled"):
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": f"only failed or cancelled operations can be retried (current state: {op['state']})"},
+                )
+                return
+            kind = op["kind"]
+            target_id = op["target_id"]
+            new_op = self.server.store.create_operation(
+                kind=kind,
+                target_id=target_id,
+                state="queued",
+                progress_message=f"Retrying {kind} on {target_id} (from {op_id})",
+            )
+            log_path = self.server.models.logs_root / f"{new_op['id']}.log"
+            self.server.store.update_operation(new_op["id"], log_path=str(log_path))
+            self.server.models._append_op_log(log_path, f"Retry requested for {op_id} ({kind} {target_id})")
+            self.server.scheduler.sync_sleep_state()
+
+            if kind == "download" and target_id:
+                def _bg_retry_dl() -> None:
+                    try:
+                        self.server.models.download_model(
+                            target_id,
+                            hf_token=body.get("hf_token"),
+                            dry_run=False,
+                            operation_id=new_op["id"],
+                        )
+                    except Exception as exc:
+                        cur = self.server.store.get_operation(new_op["id"])
+                        if cur and cur["state"] not in ("failed", "cancelled"):
+                            self.server.store.update_operation(
+                                new_op["id"], state="failed", error_code="download_error", error_summary=str(exc)
+                            )
+                    finally:
+                        self.server.scheduler.sync_sleep_state()
+                threading.Thread(target=_bg_retry_dl, daemon=True).start()
+            elif kind == "convert" and target_id:
+                eng = str(body.get("engine") or "radiance")
+                def _bg_retry_prep() -> None:
+                    try:
+                        self.server.models.prepare_artifact(
+                            target_id, engine=eng, dry_run=False, operation_id=new_op["id"]
+                        )
+                    except Exception as exc:
+                        cur = self.server.store.get_operation(new_op["id"])
+                        if cur and cur["state"] not in ("failed", "cancelled"):
+                            self.server.store.update_operation(
+                                new_op["id"], state="failed", error_code="conversion_failed", error_summary=str(exc)
+                            )
+                    finally:
+                        self.server.scheduler.sync_sleep_state()
+                threading.Thread(target=_bg_retry_prep, daemon=True).start()
+            elif kind == "benchmark" and target_id.count(":") >= 2:
+                b_eng, b_mdl, b_prof = target_id.split(":", 2)
+                def _bg_retry_bench() -> None:
+                    try:
+                        execute_managed_benchmark_operation(
+                            store=self.server.store,
+                            operation_id=new_op["id"],
+                            engine=b_eng,
+                            model_id=b_mdl,
+                            profile_id=b_prof,
+                            benchmarks_dir=self.server.config.benchmarks_dir,
+                            log_fn=lambda msg: self.server.models._append_op_log(log_path, msg),
+                            endpoint_url=body.get("endpoint_url"),
+                            hardware_arch=str(body.get("hardware_arch") or ""),
+                            system_root=self.server.config.system_root,
+                        )
+                    finally:
+                        self.server.scheduler.sync_sleep_state()
+                threading.Thread(target=_bg_retry_bench, daemon=True).start()
+
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="operation.retry",
+                target_id=new_op["id"],
+                detail={"retried_from": op_id, "kind": kind},
+            )
+            self._send_json(HTTPStatus.ACCEPTED, {"operation": self.server.store.get_operation(new_op["id"]), "retried_from": op_id})
+            return
+
         # Aimee Server service control via constrained hostctl allowlist (ADR-0007)
         if path == "/api/v1/aimee/service":
             action = str(body.get("action") or "")
@@ -2231,6 +2349,43 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 f"Benchmark queued: engine={engine_name} model={model_id} profile={profile_id} conflicts={len(active_deps)}",
             )
             self.server.scheduler.sync_sleep_state()
+
+            dep_id_opt = str(body.get("deployment_id") or "").strip() or None
+            endpoint_opt = str(body.get("endpoint_url") or "").strip() or None
+            hw_arch = str(body.get("hardware_arch") or "").strip()
+            repeats_opt = int(body["repeats"]) if body.get("repeats") is not None else None
+            conc_opt = int(body["concurrency"]) if body.get("concurrency") is not None else None
+            max_tok_opt = int(body["max_tokens"]) if body.get("max_tokens") is not None else None
+
+            def _bg_bench() -> None:
+                try:
+                    self.server.scheduler.sync_sleep_state()
+                    execute_managed_benchmark_operation(
+                        store=self.server.store,
+                        operation_id=op["id"],
+                        engine=engine_name,
+                        model_id=model_id,
+                        profile_id=profile_id,
+                        benchmarks_dir=self.server.config.benchmarks_dir,
+                        log_fn=lambda msg: self.server.models._append_op_log(log_path, msg),
+                        deployment_id=dep_id_opt,
+                        endpoint_url=endpoint_opt,
+                        hardware_arch=hw_arch,
+                        repeats_override=repeats_opt,
+                        concurrency_override=conc_opt,
+                        max_tokens_override=max_tok_opt,
+                        system_root=self.server.config.system_root,
+                    )
+                except Exception as exc:
+                    cur = self.server.store.get_operation(op["id"])
+                    if cur and cur["state"] not in ("failed", "cancelled", "succeeded"):
+                        self.server.store.update_operation(
+                            op["id"], state="failed", error_code="benchmark_error", error_summary=str(exc)
+                        )
+                finally:
+                    self.server.scheduler.sync_sleep_state()
+
+            threading.Thread(target=_bg_bench, daemon=True).start()
             self.server.store.record_audit_event(
                 actor=principal.actor,
                 source="api",
@@ -2771,7 +2926,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             or path.endswith("/rollback")
         ):
             return True
-        if path.startswith("/api/v1/operations/") and path.endswith("/cancel"):
+        if path.startswith("/api/v1/operations/") and (path.endswith("/cancel") or path.endswith("/retry")):
             return True
         return False
 
