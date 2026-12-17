@@ -26,6 +26,49 @@ Hardware ordering follows what we can physically qualify. A vendor moves earlier
 3. **Linux `7.4` final promotion:** Once Linux `7.4` final ships, replace the experimental `cachyos-7.4-rc6` lane in `smoothkernel` with `cachyos-7.4.0`, run full cross-flavor checks (SmoothNAS, SmoothRouter, SmoothHTPC, SmoothDesktop), and promote `0.1-gfx1100.json`.
 4. **Bare-metal NVIDIA and Intel qualification:** Move `0.3-rtx5080-cuda.json` and `0.4-intel-sycl-vulkan.json` from `experimental` to `qualified` once bare-metal SmoothKernel boot, signed Secure Boot DKMS, and Intel SYCL/Level Zero pass.
 
+## Managed inference and ecosystem GUI roadmap (accepted direction, 2026-12-17)
+
+This is a new product workstream alongside, not a renumbering or replacement of, the qualified OS milestones above. The existing OS deliverables, pending baseline/installer/kernel/hardware tasks and promotion gates remain in force. See [managed inference platform](INFERENCE-PLATFORM.md), [GUI modernization and ecosystem design](GUI-DESIGN.md) and [heterogeneous AMD inference](HETEROGENEOUS-AMD.md) for architectural decisions, requirements and test plans.
+
+**Scope:** one native, pre-built, web-managed appliance for llama.cpp (general compatibility), Radiance (AMD-specific performance, including mixed AMD GPU development) and Strata (optimized inference, especially NVIDIA and memory-constrained MoE). All three engines are P0. Infernix is dropped; additional engines are out of scope for first-class management now. Retain existing vLLM qualification and unmanaged engine operation. No mandatory containers, cloud services or manual model preparation. SmoothNAS and SmoothRouter provide the design reference for the entire existing SmoothLLM GUI; reuse and improve the shared SmoothGUI foundation for one ecosystem-wide look and feel.
+
+**Single-pane requirement:** model discovery/import/download/preparation, deployment creation, placement, scheduling (queue, priorities, autostart, time windows where enabled), per-device resource reservations, concurrent multi-model operation, start/stop/drain/health, API access, monitoring, benchmarks, package/service updates and recovery must be available from the SmoothLLM web GUI. The existing CLI/API remain supported alternatives; the user must never require the CLI to finish a normal managed workflow.
+
+### Managed platform milestones
+
+Indicative planning envelope: 24 weeks for a focused effort with parallel workstreams; weeks are relative to implementation start, not a release promise. Re-estimate after M0, native package/adapter audit and first MI50 tests. M0 gate is required before major visual changes, not a blocker for independent engine/runtime work. Milestones describe exit gates, not claimed implementation status.
+
+| Milestone | Indicative window | Deliverable / acceptance gate |
+|---|---|---|
+| M0 — Review and design | W1–3 | Audit source and actual rendered SmoothNAS/Router/LLM interfaces, common SmoothGUI primitives and versioning, preserve existing flows; settle ecosystem tokens/layout/interaction standards and shared component migration. Inspect upstream engines and packaging; ADRs for management scope, adapter API, persisted state, scheduling, security and qualification. |
+| M1 — Native foundation | W2–7 | Pinned, signed SmoothAPT builds of llama.cpp, Radiance and Strata; device/capability discovery, native ROCm/CUDA/Vulkan/CPU dependency closures as supported, installation/smoke/rollback tests, shared GUI shell foundations. No OS qualification downgrade. |
+| M2 — Managed inference | W3–12 | Extend existing admin API/CLI, durable operation state, systemd lifecycle and three engine adapters, managed endpoint routing and GUI deployment editor. All three engines can be configured, started/stopped, health-checked and monitored via the web. Migrate existing network/power/tuple/profile/diagnostic/Radiance controls without regressions. |
+| M3 — Model lifecycle | W6–14 | Shared artifact store, discovery/import/resumable downloads, metadata, native format preparation, space preview, progress/cancel/error and cleanup, compatibility and source/derived revision validation. Full model-to-serving web workflow without shell. |
+| M4 — Scheduling and shared resources | W9–18 | Per-device memory plans, reservations/admission, priorities, queued/scheduled deployments, simultaneous models, explicit offload policies, runtime reconciliation and conflict resolution. All scheduling controls accessible from GUI; validate restart/sleep/wake and contention. |
+| M5 — Heterogeneous AMD | W2–18 (parallel) | Native gfx906 and gfx1100 build/runtime qualification, unequal VRAM and arbitrary expert groups, 2x XTX + 1x MI50 jointly computing one model. Target Qwen4 35B Q8 with six 512K Q8 slots and ~1 GiB overhead/GPU; prove before additional MI50 purchases. Extend only after evidence. |
+| M6 — Benchmark-driven selection | W16–22 | Extend existing harness/UI with matched engine and hardware profiles, long context, concurrent/agentic workload and energy tests. Recommendations use observed capabilities and performance, with manual override; distinguish targets/no data from measurements. |
+| M7 — Production release | W20–24 | Auth/security, signed reproducible upgrades/rollback, CI and physical qualification, soak, regression/visual/accessibility tests, end-to-end workflows, operator documentation. Promote only passing packages and tuples. |
+
+### Implementation workstreams and dependencies
+
+- **Platform/packaging (P0):** audit existing Debian/smoothapt build flow, engine source and third-party licenses; package all three native engines and integrate exact runtime tuples; preserve independent application use. Coordinate SmoothKernel/smoothapt, pin versions, APT closure, CI attestations and rollback.
+- **Management/API (P0):** extend rather than replace the existing admin service/API/CLI; engine registry and versioned capability contracts, per-instance lifecycle/health, persisted jobs/artifacts/deployments, safe host actions, migration and power management. Review API schemas and mocks before frontend implementation.
+- **GUI/UX modernization (P0):** W1–3 inventory and design references; W2–7 shared primitives/chrome; W5–13 migrate existing pages; W5–15 managed engines, deployment and model flows; W9–18 resource and scheduling views; W12–20 benchmarks; W8–24 continual usability refinement, visual regression/accessibility and operator tests. Use the existing shared SmoothGUI repository for generic changes so they can be released independently to all three products. No product-specific restyling of generic components.
+- **AMD performance (P0):** audit Radiance, native TheRock gfx906/gfx1100, physical peer transfer and kernel validation, asymmetric allocation, EP3 proof, asynchronous dispatch and profiling, context/quality/throughput and multi-model tests, upstream patches. Software checks may precede arrival of the first MI50, but mixed validation requires it.
+- **Benchmark and intelligent placement (P1 for adaptive optimization; basic deployment planning/scheduling P0):** extend existing benchmark suite from W3 through release, supply matched configurations and evidence gates; auto-selection and adaptive expert placement after basic admission and measured profiles, not before.
+- **Release/security (P0):** incremental signed package installs, API schema/CLI and UI tests on each PR, upgrade/rollback and long-duration physical tests; final hardening includes native NVIDIA qualification on the available hardware as an independent track, not contingent on mixed AMD.
+
+### Upcoming hardware decision gates
+
+The first 32 GiB MI50 is ordered as a proof-of-concept addition to the current dual-7900-XTX reference host (80 GiB total). A second MI50 (112 GiB) is conditional on successful mixed execution, validated performance and capacity. The 144/176 GiB configurations are possible later expansions, not committed purchases. See the [heterogeneous AMD plan](HETEROGENEOUS-AMD.md#5-gono-go-validation-for-buying-additional-mi50s) for matched baselines, approximate memory budgets, acceptance criteria and Qwen Air planning. The current native NVIDIA and Intel hardware order above remains in place for general compute qualification.
+
+### Exit criteria
+
+- Existing qualified OS/runtime tuples, benchmark methodology, direct engine access, headless operations, power/wake/network and rollback behavior preserved.
+- All three accepted engines installable, upgradable, manageable and benchmarkable without shell commands in one Secure web interface. Full model deployment and scheduling lifecycle (including multi-model conflict/priority controls) works from the GUI.
+- Existing SmoothLLM GUI shares visual appearance and interactive patterns with SmoothNAS and SmoothRouter through shared SmoothGUI components; cross-product review, visual regression, responsive and accessibility checks pass.
+- Hardware support claims, per-device budgets, measured performance and numerical quality backed by the pinned artifacts, actual reference workload and physical qualification tier. No promotion on compilation or simulated tests alone.
+
 ## Deferred items
 
 - **Secure Boot signing:** Release signing keys and `smooth-secureboot` integration are not yet wired into CI ([BUILD-PACKAGING-RESEARCH](BUILD-PACKAGING-RESEARCH.md)).
