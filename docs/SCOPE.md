@@ -10,37 +10,49 @@ This document defines SmoothLLM's boundaries, evidence rules, and default guardr
 
 If a tuning hypothesis fails to beat noise, SmoothLLM keeps the safer default.
 
+## Managed inference product extension (accepted direction 2026-12-17)
+
+4. **First-class native managed inference and ecosystem-consistent administration.** Add a single SmoothLLM web interface for model preparation, deployment, scheduling, resource allocation, concurrent models, engine lifecycle, benchmarking and monitoring of llama.cpp, Radiance and Strata. Modernize the existing GUI toward the shared SmoothNAS/SmoothRouter design direction. This is a new P0 product workstream alongside the qualified compute and evidence deliverables above, not a replacement for them. See [managed inference](INFERENCE-PLATFORM.md), [GUI design](GUI-DESIGN.md) and [Roadmap](ROADMAP.md).
+
 ## Ownership boundary
 
-SmoothLLM is an operating environment, not an inference engine, model catalog, proxy, cluster scheduler, or chat frontend. Inference applications own model loading, placement, quantization, key-value (KV) cache, batching, and serving APIs.
+SmoothLLM is an operating environment **and local inference management platform**, not an inference engine, hosted model catalog, distributed cluster scheduler or chat frontend. The management plane owns model artifact lifecycle, deployment intents and host scheduling/admission, per-device resource planning, optional API gateway routing and observation; engines retain actual model loading/execution, quantization kernels, tensor/expert placement implementation, KV-cache operations, token scheduling/batching and native APIs. External/native unmanaged apps continue to work without the managed layer.
 
 ```mermaid
 flowchart TD
-    subgraph App["Application Layer (User Owned)"]
-        E1["llama.cpp / vLLM / Radiance"]
-        E2["Model weights, quantization, KV cache, batching"]
+    subgraph Manager["SmoothLLM Management (GUI/API/CLI)"]
+        M["Models, deployment, scheduling / reservations, lifecycle"]
     end
-    subgraph OS["SmoothLLM Layer (OS Owned)"]
+    subgraph App["Inference Engines (Managed or User-Owned)"]
+        E1["llama.cpp / Radiance / Strata / unmanaged engines"]
+        E2["Model execution, quantization, KV cache, batching"]
+    end
+    subgraph OS["SmoothLLM Qualified OS"]
         O1["Pinned Kernel + Firmware + Compute Runtimes"]
         O2["TuneD Profiles, udev Rules, iommu=pt"]
         O3["Diagnostics, Rollback, Idle Sleep / WoL"]
     end
+    M -. "capability-aware config, lifecycle, no per-token dependency" .-> App
     App -->|"Standard HIP / Vulkan / CUDA / POSIX interfaces"| OS
 ```
 
-- **Keep the management plane out of the inference path.** No mandatory launcher, engine wrapper, or placement planner sits between a client and an inference server.
-- **Keep upstream engines unmodified.** Convenience packages remain optional and never become OS dependencies. Optimized application builds are benchmarked as a separate run, not credited to the OS.
-- **Prefer native bare-metal execution.** Containers stay the operator's choice for isolation or dependency pinning.
-- **Keep telemetry local by default.** No desktop environment, Kubernetes, cloud account, or external reporting is required.
-- **Send application fixes upstream.** SmoothLLM does not maintain private forks of `llama.cpp` or `vLLM`.
+- **Keep the management plane out of the computation path.** A first-class, optional managed inference gateway may route and stream requests. Native clients can always connect directly; no mandatory launcher, proxy or placement planner participates in per-token execution.
+- **Preserve the unmodified-engine baseline.** Native managed packages do not become mandatory OS dependencies. Keep upstream versions and any extended/optimized application builds separately identifiable; reproduce OS comparisons with matched unmodified engines and benchmark modified engine work separately.
+- **Prefer native bare-metal execution.** No required Docker/Kubernetes; containers remain the operator's choice for independently managed isolation or dependency pinning.
+- **Keep telemetry local by default.** No desktop environment, cloud account or external reporting required.
+- **Upstream-first application development.** Only maintain focused engine/runtime patches when justified (e.g. heterogeneous Radiance and gfx906 support); pin sources, test and upstream generally useful fixes. No unmanaged divergence of llama.cpp or vLLM.
+- **One GUI for management.** Every supported managed deployment and scheduling operation (resource reservations, queues, priorities, activation windows, multi-model operation and recovery) is accessible in the SmoothLLM web UI as well as the versioned API. Use shared SmoothGUI components and follow the SmoothNAS and SmoothRouter design language; preserve all existing system management functionality.
 
 ## Application targets
 
 | Application | Role | Notes |
 |---|---|---|
-| `llama.cpp` | Primary target | Qualified on HIP, Vulkan/RADV, and CPU (`0.1-gfx1100`); LXC-verified on CUDA `13.5` (`sm_120`) and Intel ANV Vulkan |
-| `vLLM` | Secondary target | Qualified on ROCm (`0.35.0`, `tp=2`). Upstream wheels bundle libraries, so OS library variants may not reach them ([USERSPACE-ABI-RESEARCH](USERSPACE-ABI-RESEARCH.md)) |
-| Radiance | Live operator target | Verified on dual RX 7900 XTX (`qwen4-iq6r`, `tp=2`, `i8` KV, `8x128k` slots); managed optionally via `smoothllm-admin` and `smoothllm-sleepd` pre-sleep hooks |
+| llama.cpp | Primary general-purpose managed engine | Qualified on HIP, Vulkan/RADV, and CPU (0.1-gfx1100); LXC-verified on CUDA 13.5 (sm_120) and Intel ANV Vulkan; managed lifecycle and native packaging planned |
+| Radiance | Primary AMD-specific managed engine | Verified on dual RX 7900 XTX (qwen4-iq6r, tp=2, i8 KV, 8x128k); existing optional admin/power hooks; heterogeneous gfx906/gfx1100 and first-class native management planned |
+| Strata | Primary specialized managed engine | NVIDIA/MoE/memory-constrained performance candidate with first-class integration priority; capability and model/version qualification required |
+| vLLM | Existing independent application/qualification target | Qualified on ROCm (0.35.0, tp=2). Retain historical qualification and independent use; not a fourth first-class managed engine. Upstream wheels bundle libraries ([USERSPACE-ABI-RESEARCH](USERSPACE-ABI-RESEARCH.md)). |
+
+Radiance, llama.cpp and Strata alone are the accepted first-class managed engines. Infernix is dropped, and other specialized engines are deferred. The roadmap adds single-host management; it does not mandate independent existing applications use the management stack.
 
 ## Evidence standard
 

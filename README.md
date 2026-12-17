@@ -2,7 +2,7 @@
 
 Local inference breaks on driver drift, not on missing compiler flags. SmoothLLM is a bare-metal Linux distribution based on Debian Trixie and [SmoothKernel](https://github.com/RakuenSoftware/smoothkernel) that pins the kernel, firmware, and native compute runtime as a tested unit.
 
-Its first deliverable is a qualified native compute environment: signed, upgradeable, and recoverable ROCm/HIP, Vulkan, CPU, CUDA, and Intel stacks on which unmodified `llama.cpp`, `vLLM`, and Radiance run through their normal interfaces. Performance tuning comes second. A kernel or system default ships only when controlled bare-metal comparisons beat run-to-run variance, and it ships with rollback. See [Scope](docs/SCOPE.md) for boundaries, guardrails, and the evidence standard.
+Its first deliverable is a qualified native compute environment: signed, upgradeable, and recoverable ROCm/HIP, Vulkan, CPU, CUDA, and Intel stacks on which unmodified `llama.cpp`, `vLLM`, and Radiance run through their normal interfaces. Performance tuning remains measurement-gated. The accepted product roadmap adds native managed inference via llama.cpp (general purpose), Radiance (AMD-specific) and Strata (specialized acceleration), with all model deployment, scheduling, multi-model resource allocation, lifecycle and inference/system management in a single SmoothGUI web interface. SmoothNAS and SmoothRouter are the ecosystem design references; existing SmoothLLM pages will be refined to share their look and feel. See [Managed inference](docs/INFERENCE-PLATFORM.md), [GUI design](docs/GUI-DESIGN.md) and [Heterogeneous AMD](docs/HETEROGENEOUS-AMD.md). These are planned capabilities, not current qualification claims. A kernel or system default ships only when controlled bare-metal comparisons beat run-to-run variance, and it ships with rollback. See [Scope](docs/SCOPE.md) for boundaries, guardrails, and the evidence standard.
 
 ```mermaid
 flowchart LR
@@ -11,6 +11,7 @@ flowchart LR
     Runtimes --> OS["SmoothKernel + TuneD + iommu=pt + udev"]
     OS --> HW["Bare-Metal Hardware (AMD / NVIDIA / Intel)"]
     Admin["smoothllm-admin + SmoothGUI + smoothllm-sleepd"] -. "diagnostics, rollback, power" .-> OS
+    Admin -. "planned: managed model deployment and scheduling" .-> Apps
 ```
 
 SmoothLLM shares four repositories with the Smooth* ecosystem: [SmoothKernel](https://github.com/RakuenSoftware/smoothkernel) for kernels, [smoothiso](https://github.com/RakuenSoftware/smoothiso) for the installer, [smoothapt](https://github.com/RakuenSoftware/smoothapt) for the APT archive, and [SmoothGUI](https://github.com/RakuenSoftware/smoothgui) for the administration UI ([Architecture](docs/ARCHITECTURE.md)).
@@ -44,7 +45,10 @@ make diag-inspect
 |---|---|
 | [Scope](docs/SCOPE.md) | Deliverables, non-goals, evidence standard, and safety guardrails |
 | [Architecture](docs/ARCHITECTURE.md) | Ecosystem boundaries, admin service, and kernel tracking |
-| [Roadmap](docs/ROADMAP.md) | Milestones, hardware order, and remaining work |
+| [Roadmap](docs/ROADMAP.md) | OS milestones and managed inference/GUI roadmap, hardware order, and acceptance gates |
+| [Managed inference](docs/INFERENCE-PLATFORM.md) | Three accepted engines, native packaging, management API, model deployment and scheduling, resource planning and multi-model operation |
+| [GUI design](docs/GUI-DESIGN.md) | Ecosystem-wide SmoothGUI design convergence, existing-page modernization and single-pane web workflows |
+| [Heterogeneous AMD](docs/HETEROGENEOUS-AMD.md) | MI50/GPU qualification, Radiance mixed-device execution, memory budgets and validation gates |
 | [Benchmark results](docs/BENCHMARK-RESULTS-0.1.md) | Bare-metal (dual RX 7900 XTX), PVE LXC (RTX 5080, Intel UHD 770, i7-14700K), and Linux `7.4-rc6` measurements |
 | [Support matrix](docs/SUPPORT-MATRIX.md) | Generated hardware and runtime qualification table from `tuples/*.json` |
 | [Operator guide](docs/OPERATOR-GUIDE.md) | Runbook for inspection, qualification gates, rollback, and A/B benchmarks |
