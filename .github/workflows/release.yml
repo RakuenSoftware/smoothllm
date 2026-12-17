@@ -87,11 +87,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install dependencies, typecheck, and build SmoothGUI
+      - name: Install dependencies, typecheck, test, and build SmoothGUI
         working-directory: ui-smoothgui
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run typecheck
+          npm test
           npm run build
       - uses: actions/upload-artifact@v4
         with:

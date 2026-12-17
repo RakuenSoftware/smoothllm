@@ -44,7 +44,7 @@ class TestStateStore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "state.db"
             store = StateStore(db_path)
-            self.assertEqual(store.schema_version(), 1)
+            self.assertEqual(store.schema_version(), 2)
             self.assertEqual(store.journal_mode(), "wal")
 
             # Model + deployment + revision + rollback

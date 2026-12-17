@@ -379,5 +379,104 @@ class TestPowerManagement(unittest.TestCase):
             )
 
 
+    def test_execute_suspend_drains_and_gates_aimee_bridge_on_upstream_readiness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inhibit_path = root / "run/smoothllm/sleep-inhibit.json"
+            inhibit_path.parent.mkdir(parents=True, exist_ok=True)
+            inhibit_path.write_text(
+                json.dumps(
+                    {
+                        "inhibited": False,
+                        "watched_ports": [8081, 8181],
+                        "stop_order_before_sleep": [
+                            "smoothllm-aimee-native@dep1.service",
+                            "smoothllm-deploy@dep1.service",
+                            "smoothllm-deploy@dep2.service",
+                        ],
+                        "restore_order_on_wake": [
+                            "smoothllm-deploy@dep1.service",
+                            "smoothllm-aimee-native@dep1.service",
+                        ],
+                        "restore_dependencies": {
+                            "smoothllm-aimee-native@dep1.service": {
+                                "upstream_unit": "smoothllm-deploy@dep1.service",
+                                "health_url": "http://127.0.0.1:8081/health",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg = PowerConfig(
+                sleep_command=["systemctl", "suspend"],
+                stop_services_before_sleep=[],
+                drain_timeout_s=2.0,
+                bridge_ready_timeout_s=2.0,
+                pre_sleep_settle_s=0.0,
+                post_resume_settle_s=0.0,
+            )
+            calls: list[list[str]] = []
+
+            def fake_run_cmd(args: list[str], timeout: float = 5.0) -> tuple[int, str, str]:
+                calls.append(args)
+                if args[:2] == ["systemctl", "is-active"]:
+                    return (0, "active", "")
+                if args == ["tuned-adm", "active"]:
+                    return (0, "Current active profile: smoothllm-performance", "")
+                return (0, "", "")
+
+            # First drain poll sees 1 active connection on port 8081; second poll sees drained
+            conn_polls = iter([{8081: 1}, {}])
+            # First health probe fails (engine warming up); second succeeds -> bridge starts
+            probe_results = iter([False, True])
+
+            with mock.patch("smoothllm.power._run_cmd", side_effect=fake_run_cmd), mock.patch(
+                "smoothllm.power.count_active_tcp_connections",
+                side_effect=lambda ports, root=Path("/"): next(conn_polls, {}),
+            ), mock.patch(
+                "smoothllm.power._probe_http_ready",
+                side_effect=lambda url, timeout=1.5: next(probe_results, True),
+            ), mock.patch(
+                "smoothllm.power.enable_wol", return_value={"actions": []}
+            ), mock.patch(
+                "smoothllm.power.apply_amd_dpm_compute", return_value=["card0"]
+            ), mock.patch(
+                "smoothllm.power.time.sleep"
+            ), mock.patch(
+                "smoothllm.power.subprocess.run", return_value=mock.Mock(returncode=0)
+            ):
+                res = execute_suspend_with_hooks(cfg, dry_run=False, root=root)
+
+            self.assertTrue(res["drain"]["drained"])
+            # Bridge stopped BEFORE upstream engine
+            self.assertEqual(
+                res["stopped_services"],
+                [
+                    "smoothllm-aimee-native@dep1.service",
+                    "smoothllm-deploy@dep1.service",
+                    "smoothllm-deploy@dep2.service",
+                ],
+            )
+            # Only dep1 (restore_on_wake) restored; dep2 stays stopped; engine starts BEFORE bridge
+            self.assertEqual(
+                res["restarted_services"],
+                [
+                    "smoothllm-deploy@dep1.service",
+                    "smoothllm-aimee-native@dep1.service",
+                ],
+            )
+            self.assertEqual(
+                res["bridge_readiness"],
+                {"smoothllm-aimee-native@dep1.service": True},
+            )
+            self.assertEqual(res["restart_errors"], {})
+            self.assertLess(
+                calls.index(["systemctl", "start", "--no-block", "smoothllm-deploy@dep1.service"]),
+                calls.index(["systemctl", "start", "--no-block", "smoothllm-aimee-native@dep1.service"]),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -307,6 +307,8 @@ class DeploymentIntent:
             "priority",
             "startup_policy",
             "wake_policy",
+            "mutex_group",
+            "model",
         }
         extra = dict(data.get("extra_options") or {})
         for k, v in data.items():
@@ -512,7 +514,11 @@ def probe_http_health(url: str, *, timeout: float = 2.0) -> tuple[bool, int | No
             code = int(getattr(resp, "status", 200))
             return 200 <= code < 300, code, f"HTTP {code}"
     except urllib.error.HTTPError as exc:
-        return False, int(exc.code), f"HTTP {exc.code}"
+        try:
+            code = int(exc.code)
+        finally:
+            exc.close()
+        return False, code, f"HTTP {code}"
     except OSError as exc:
         return False, None, str(exc)
 
@@ -637,6 +643,9 @@ class EngineRegistry:
 
     def all(self) -> tuple[EngineAdapter, ...]:
         return tuple(self._adapters.values())
+
+    def engine_ids(self) -> tuple[str, ...]:
+        return tuple(self._adapters.keys())
 
 
 def build_host_inventory_from_snapshot(

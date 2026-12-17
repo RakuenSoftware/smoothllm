@@ -15,7 +15,8 @@ import {
 import type { Column } from "@rakuensoftware/smoothgui";
 import { AimeeNativePolicyInput, api, DeploymentItem } from "../api";
 import { AimeeNativeCheckbox } from "../components/AimeeNativeCheckbox";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { LogViewer } from "../components/LogViewer";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 const DEFAULT_AIMEE_POLICY: AimeeNativePolicyInput = {
   enabled: true,
@@ -51,10 +52,17 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
   const [maxSeqs, setMaxSeqs] = useState(2);
   const [kvDtype, setKvDtype] = useState("q8_0");
   const [listenPort, setListenPort] = useState(8081);
+  const [priority, setPriority] = useState(50);
+  const [startupPolicy, setStartupPolicy] = useState("manual");
   const [wakePolicy, setWakePolicy] = useState("restore_on_wake");
+  const [mutexGroup, setMutexGroup] = useState("");
   const [aimeePolicy, setAimeePolicy] = useState<AimeeNativePolicyInput>(DEFAULT_AIMEE_POLICY);
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null);
-  const [confirmAction, setConfirmAction] = useState<{ kind: "drain" | "rollback" | "delete"; dep: DeploymentItem } | null>(null);
+  const [logsView, setLogsView] = useState<{ dep: DeploymentItem; text: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: "drain" | "restart" | "rollback" | "delete";
+    dep: DeploymentItem;
+  } | null>(null);
 
   const selectedModel = useMemo(
     () => (state.data?.models ?? []).find((m) => m.id === modelId) ?? null,
@@ -84,7 +92,10 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     setMaxSeqs(Number(cfg.max_num_seqs ?? 2));
     setKvDtype(String(cfg.kv_cache_dtype ?? "q8_0"));
     setListenPort(Number(cfg.listen_port ?? 8081));
+    setPriority(Number(dep.priority ?? 50));
+    setStartupPolicy(dep.startup_policy || "manual");
     setWakePolicy(dep.wake_policy || "restore_on_wake");
+    setMutexGroup(dep.mutex_group || String(cfg.mutex_group ?? ""));
     setAimeePolicy(anCfg ? { ...DEFAULT_AIMEE_POLICY, ...anCfg } : DEFAULT_AIMEE_POLICY);
     setPreview(null);
   };
@@ -99,7 +110,10 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     setMaxSeqs(2);
     setKvDtype("q8_0");
     setListenPort(8081);
+    setPriority(50);
+    setStartupPolicy("manual");
     setWakePolicy("restore_on_wake");
+    setMutexGroup("");
     setAimeePolicy(DEFAULT_AIMEE_POLICY);
     setPreview(null);
   };
@@ -118,7 +132,10 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     max_num_seqs: maxSeqs,
     kv_cache_dtype: kvDtype,
     listen_port: listenPort,
+    priority,
+    startup_policy: startupPolicy,
     wake_policy: wakePolicy,
+    mutex_group: mutexGroup.trim(),
     aimee_native: selectedModel?.aimee_native_adapter_id ? aimeePolicy : { enabled: false },
   });
 
@@ -158,6 +175,25 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     }
   };
 
+  const loadDeploymentLogs = async (dep: DeploymentItem): Promise<void> => {
+    try {
+      const res = await api.deploymentLogs(dep.id, 120);
+      setLogsView({ dep, text: res.logs });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClone = async (dep: DeploymentItem): Promise<void> => {
+    try {
+      const res = await api.cloneDeployment(dep.id, `${dep.alias}-copy-${Date.now().toString().slice(-3)}`);
+      toast.success(`Cloned "${dep.alias}" as "${res.deployment.alias}"`);
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const columns: Column<DeploymentItem>[] = [
     { key: "alias", label: "Alias" },
     { key: "engine", label: "Engine" },
@@ -167,12 +203,30 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
       render: (d) => <span className="sg-mono">{d.device_pool.join(", ") || "cpu"}</span>,
     },
     {
+      key: "priority",
+      label: "Priority / Mutex",
+      render: (d) => (
+        <span className="sg-mono">
+          p{d.priority}
+          {d.mutex_group ? ` · ${d.mutex_group}` : ""}
+        </span>
+      ),
+    },
+    {
       key: "runtime",
       label: "State",
       render: (d) => (
         <Badge
           label={d.runtime?.readiness ?? d.desired_state}
-          variant={d.runtime?.readiness === "ready" ? "success" : d.runtime?.readiness === "failed" ? "error" : "neutral"}
+          variant={
+            d.runtime?.readiness === "ready"
+              ? "success"
+              : d.runtime?.readiness === "queued"
+                ? "warning"
+                : d.runtime?.readiness === "failed"
+                  ? "error"
+                  : "neutral"
+          }
         />
       ),
     },
@@ -197,9 +251,9 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
             disabled={!mutationsEnabled || d.runtime?.readiness === "ready"}
             onClick={() =>
               void api
-                .startDeployment(d.id)
-                .then(() => {
-                  toast.success(`Started ${d.alias}`);
+                .startDeployment(d.id, false, true)
+                .then((res) => {
+                  toast.success(res.queued ? `Queued ${d.alias} (awaiting resources)` : `Started ${d.alias}`);
                   return state.refresh();
                 })
                 .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
@@ -210,12 +264,44 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
           <Button
             size="sm"
             disabled={!mutationsEnabled || d.runtime?.readiness !== "ready"}
+            onClick={() => setConfirmAction({ kind: "restart", dep: d })}
+          >
+            Restart
+          </Button>
+          <Button
+            size="sm"
+            disabled={!mutationsEnabled || d.runtime?.readiness !== "ready"}
             onClick={() => setConfirmAction({ kind: "drain", dep: d })}
           >
             Drain/Stop
           </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              void api
+                .deploymentHealth(d.id)
+                .then((res) => {
+                  if (res.fail_closed_503) {
+                    toast.error(`${d.alias}: Aimee Native bridge failed closed (HTTP 503)`);
+                  } else {
+                    const rt = res.runtime as Record<string, unknown> | undefined;
+                    toast.success(`${d.alias}: readiness=${String(rt?.readiness ?? "unknown")}`);
+                  }
+                  return state.refresh();
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }
+          >
+            Probe Health
+          </Button>
+          <Button size="sm" onClick={() => void loadDeploymentLogs(d)}>
+            Logs
+          </Button>
           <Button size="sm" onClick={() => loadForEdit(d)}>
             Edit
+          </Button>
+          <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handleClone(d)}>
+            Clone
           </Button>
           <Button
             size="sm"
@@ -244,11 +330,19 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
         .join("\n")
     : "";
 
+  const previewAdmission = preview?.admission as
+    | {
+        admitted?: boolean;
+        bottlenecks?: Array<Record<string, unknown>>;
+        alternatives?: string[];
+      }
+    | undefined;
+
   const legacyPresent = Boolean(state.data?.legacyRadiance?.present);
 
   return (
     <div className="sg-page">
-      <PageHeader title="Deployments" count={state.data?.deps.length ?? 0} />
+      <PageHeader title="Deployments" count={state.data?.deps.length ?? 0} status={formatPollStatus(state)} />
 
       {legacyPresent && (
         <div className="sg-banner warn">
@@ -310,7 +404,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
             onChange={setAimeePolicy}
           />
 
-          <Disclosure summary="Advanced placement, context, KV cache, and effective config">
+          <Disclosure summary="Advanced placement, priority, mutex group, context, KV cache, and effective config">
             <div className="sg-stack">
               <div className="sg-form-grid">
                 <Field label="Context per Slot (max_tokens_per_seq)">
@@ -344,6 +438,35 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
                     type="number"
                     value={listenPort}
                     onChange={(e) => setListenPort(Number(e.target.value) || 8081)}
+                  />
+                </Field>
+                <Field label="Scheduler Priority (higher runs first)">
+                  <input
+                    className="sg-input"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={priority}
+                    onChange={(e) => setPriority(Number(e.target.value) || 50)}
+                  />
+                </Field>
+                <Field label="Startup Policy">
+                  <select
+                    className="sg-select"
+                    value={startupPolicy}
+                    onChange={(e) => setStartupPolicy(e.target.value)}
+                  >
+                    <option value="manual">Manual</option>
+                    <option value="startup">On Host Startup</option>
+                    <option value="on_demand">On Demand (Wake)</option>
+                  </select>
+                </Field>
+                <Field label="Mutual-Exclusion Group (optional)">
+                  <input
+                    className="sg-input"
+                    placeholder="primary-llm-slot"
+                    value={mutexGroup}
+                    onChange={(e) => setMutexGroup(e.target.value)}
                   />
                 </Field>
               </div>
@@ -390,6 +513,9 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
                 <strong>
                   {preview.valid ? "Validation & per-device admission passed" : "Validation or admission conflict detected"}
                 </strong>
+                {previewAdmission?.alternatives && previewAdmission.alternatives.length > 0 && (
+                  <div className="sg-muted">{previewAdmission.alternatives.join(" · ")}</div>
+                )}
               </div>
               <DiffViewer diff={diffPreview} maxHeight={260} />
             </div>
@@ -406,21 +532,44 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
         />
       </Panel>
 
+      {logsView && (
+        <Panel title={`Service Logs: ${logsView.dep.alias}`}>
+          <div className="sg-stack">
+            <div className="sg-actions" style={{ justifyContent: "space-between" }}>
+              <span className="sg-mono">{logsView.dep.id}</span>
+              <Button size="sm" onClick={() => setLogsView(null)}>
+                Close
+              </Button>
+            </div>
+            <LogViewer
+              title={`systemd journal (${logsView.dep.alias})`}
+              logs={logsView.text}
+              redacted
+              onRefresh={() => void loadDeploymentLogs(logsView.dep)}
+            />
+          </div>
+        </Panel>
+      )}
+
       <ConfirmDialog
         visible={confirmAction !== null}
         title={
           confirmAction?.kind === "drain"
             ? "Drain and Stop Deployment"
-            : confirmAction?.kind === "rollback"
-              ? "Rollback Deployment Revision"
-              : "Delete Deployment"
+            : confirmAction?.kind === "restart"
+              ? "Restart Deployment"
+              : confirmAction?.kind === "rollback"
+                ? "Rollback Deployment Revision"
+                : "Delete Deployment"
         }
         message={
           confirmAction?.kind === "drain"
             ? `Gracefully drain and stop "${confirmAction.dep.alias}" (stops Aimee Native bridge before upstream engine)?`
-            : confirmAction?.kind === "rollback"
-              ? `Roll back "${confirmAction.dep.alias}" to the previous immutable config revision?`
-              : `Delete stopped deployment "${confirmAction?.dep.alias ?? ""}"?`
+            : confirmAction?.kind === "restart"
+              ? `Gracefully drain, stop, and restart "${confirmAction.dep.alias}"?`
+              : confirmAction?.kind === "rollback"
+                ? `Roll back "${confirmAction.dep.alias}" to the previous immutable config revision?`
+                : `Delete stopped deployment "${confirmAction?.dep.alias ?? ""}"?`
         }
         onCancel={() => setConfirmAction(null)}
         onConfirm={() => {
@@ -430,9 +579,11 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
           const run =
             act.kind === "drain"
               ? api.stopDeployment(act.dep.id, true)
-              : act.kind === "rollback"
-                ? api.rollbackDeployment(act.dep.id)
-                : api.deleteDeployment(act.dep.id);
+              : act.kind === "restart"
+                ? api.restartDeployment(act.dep.id, true, false)
+                : act.kind === "rollback"
+                  ? api.rollbackDeployment(act.dep.id)
+                  : api.deleteDeployment(act.dep.id);
           void run
             .then(() => {
               toast.success(`${act.kind} completed for ${act.dep.alias}`);

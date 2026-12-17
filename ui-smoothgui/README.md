@@ -11,7 +11,7 @@ Typed React + TypeScript frontend scaffold consuming the `smoothllm-admin` OpenA
 2. Install dependencies and start Vite (proxies `/api/v1/*` to `http://127.0.0.1:8420`):
    ```bash
    cd ui-smoothgui
-   npm install
+   npm ci
    npm run dev
    ```
 

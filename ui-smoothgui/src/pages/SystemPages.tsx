@@ -24,7 +24,7 @@ import {
   TupleSummary,
 } from "../api";
 import { LogViewer } from "../components/LogViewer";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 export function NetworkPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
@@ -61,7 +61,7 @@ export function NetworkPage({ mutationsEnabled }: { mutationsEnabled: boolean })
 
   return (
     <div className="sg-page">
-      <PageHeader title="Network" count={state.data?.interfaces.length ?? 0} />
+      <PageHeader title="Network" count={state.data?.interfaces.length ?? 0} status={formatPollStatus(state)} />
 
       <Panel title="Interfaces">
         <DataTable columns={cols} rows={state.data?.interfaces ?? []} rowKey={(r) => r.interface} />
@@ -235,7 +235,7 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
 
   return (
     <div className="sg-page">
-      <PageHeader title="Power, WoL & GPU DPM" />
+      <PageHeader title="Power, WoL & GPU DPM" status={formatPollStatus(state)} />
 
       {inhibition?.inhibited && (
         <div className="sg-banner warn">
@@ -390,11 +390,27 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
 
 export function TuplesPage(): React.JSX.Element {
   const toast = useToast();
-  const state = usePolledResource(() => api.tuples(), 30000);
+  const state = usePolledResource(
+    async () => {
+      const [tuples, rec] = await Promise.all([api.tuples(), api.recommendTuples()]);
+      return { tuples: tuples.tuples, recommended: (rec.recommended_tuples as string[] | undefined) ?? [] };
+    },
+    30000
+  );
   const [result, setResult] = useState<GateOrVerifyResponse | null>(null);
+  const recommendedSet = new Set(state.data?.recommended ?? []);
 
   const cols: Column<TupleSummary>[] = [
-    { key: "tuple_id", label: "Tuple ID", render: (t) => <span className="sg-mono">{t.tuple_id}</span> },
+    {
+      key: "tuple_id",
+      label: "Tuple ID",
+      render: (t) => (
+        <div className="sg-actions">
+          <span className="sg-mono">{t.tuple_id}</span>
+          {recommendedSet.has(t.tuple_id) && <Badge label="recommended" variant="success" />}
+        </div>
+      ),
+    },
     { key: "milestone", label: "Milestone" },
     {
       key: "tier",
@@ -442,7 +458,7 @@ export function TuplesPage(): React.JSX.Element {
 
   return (
     <div className="sg-page">
-      <PageHeader title="Tuples & Qualification Gate" count={state.data?.tuples.length ?? 0} />
+      <PageHeader title="Tuples & Qualification Gate" count={state.data?.tuples.length ?? 0} status={formatPollStatus(state)} />
 
       <Panel title="Packaged Runtime Tuples">
         <DataTable columns={cols} rows={state.data?.tuples ?? []} rowKey={(t) => t.tuple_id} />
@@ -465,6 +481,9 @@ export function TuplesPage(): React.JSX.Element {
                 />
               </div>
             ))}
+            <Disclosure summary="Raw verification JSON">
+              <pre className="sg-log-pre">{JSON.stringify(result, null, 2)}</pre>
+            </Disclosure>
           </div>
         </Panel>
       )}
@@ -508,7 +527,7 @@ export function ProfilesPage({ mutationsEnabled }: { mutationsEnabled: boolean }
 
   return (
     <div className="sg-page">
-      <PageHeader title="TuneD Profiles" count={state.data?.profiles.length ?? 0} />
+      <PageHeader title="TuneD Profiles" count={state.data?.profiles.length ?? 0} status={formatPollStatus(state)} />
 
       <Panel title="Packaged Profiles">
         <DataTable columns={cols} rows={state.data?.profiles ?? []} rowKey={(p) => p.name} />
@@ -554,7 +573,7 @@ export function DiagnosticsPage(): React.JSX.Element {
 
   return (
     <div className="sg-page">
-      <PageHeader title="Diagnostics & Recovery" />
+      <PageHeader title="Diagnostics & Recovery" status={formatPollStatus(state)} />
 
       <Tabs
         ariaLabel="Diagnostics sections"

@@ -13,7 +13,7 @@ import {
 } from "@rakuensoftware/smoothgui";
 import type { Column } from "@rakuensoftware/smoothgui";
 import { api, AimeeStatusResponse, SupportedAimeeModel } from "../api";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
@@ -23,6 +23,7 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   const [mode, setMode] = useState<"local" | "remote">("local");
   const [endpointHost, setEndpointHost] = useState("127.0.0.1");
   const [endpointPort, setEndpointPort] = useState(8743);
+  const [invitationToken, setInvitationToken] = useState("");
   const [confirmServiceAction, setConfirmServiceAction] = useState<"stop" | "restart" | null>(null);
 
   useEffect(() => {
@@ -43,6 +44,28 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
       });
       setDirty(false);
       toast.success("Updated non-secret Aimee enrollment metadata");
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const runEnrollment = async (): Promise<void> => {
+    try {
+      const token = invitationToken.trim();
+      setInvitationToken("");
+      const res = await api.enrollAimee({
+        mode,
+        endpoint_host: endpointHost,
+        endpoint_port: endpointPort,
+        ...(mode === "remote" ? { invitation_token: token } : {}),
+      });
+      setDirty(false);
+      toast.success(
+        res.dry_run
+          ? `Validated ${mode} Aimee mTLS enrollment target (${String(res.endpoint ?? endpointHost)})`
+          : `Enrolled Aimee mTLS client against ${String(res.endpoint ?? endpointHost)}`
+      );
       await state.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -95,7 +118,13 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
       render: (b) => (
         <Badge
           label={b.health}
-          variant={b.health === "ready" ? "success" : b.health === "degraded" ? "error" : "info"}
+          variant={
+            b.health === "ready"
+              ? "success"
+              : b.health === "degraded" || b.health === "fail_closed_503"
+                ? "error"
+                : "info"
+          }
         />
       ),
     },
@@ -109,7 +138,7 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
     <div className="sg-page">
       <PageHeader
         title="Aimee & Aimee Native"
-        status="First-class Aimee Server + multi-engine aimee-native (serve-radiance, serve-llamacpp, serve-strata)"
+        status={formatPollStatus(state, "First-class Aimee Server + multi-engine aimee-native (serve-radiance, serve-llamacpp, serve-strata)")}
       />
 
       {d?.fail_closed_warning && <div className="sg-banner error">{d.fail_closed_warning}</div>}
@@ -230,10 +259,28 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
                 }}
               />
             </Field>
+            {mode === "remote" && (
+              <Field label="Single-Use Enrollment Invitation (never persisted)">
+                <input
+                  className="sg-input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Paste single-use invitation from remote Aimee Server"
+                  value={invitationToken}
+                  onChange={(e) => setInvitationToken(e.target.value)}
+                />
+              </Field>
+            )}
           </div>
           <div className="sg-actions">
             <Button variant="primary" disabled={!mutationsEnabled} onClick={() => void saveEnrollment()}>
               Save Enrollment Metadata
+            </Button>
+            <Button
+              disabled={!mutationsEnabled || (mode === "remote" && !invitationToken.trim())}
+              onClick={() => void runEnrollment()}
+            >
+              {mode === "local" ? "Enroll Local Appliance mTLS" : "Enroll Remote Host via Invitation"}
             </Button>
           </div>
         </div>

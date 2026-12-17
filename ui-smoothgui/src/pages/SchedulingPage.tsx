@@ -13,7 +13,7 @@ import {
 import type { Column } from "@rakuensoftware/smoothgui";
 import { api, ScheduleItem } from "../api";
 import { ResourceMeter } from "../components/ResourceMeter";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
@@ -55,6 +55,21 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
     }
   };
 
+  const reconcileNow = async (dryRun: boolean): Promise<void> => {
+    try {
+      const res = await api.reconcileSchedules(dryRun);
+      const actions = Array.isArray(res.actions) ? res.actions.length : 0;
+      toast.success(
+        dryRun
+          ? `Dry-run schedule reconciliation evaluated (${actions} action(s) planned)`
+          : `Reconciled schedules (${actions} action(s) executed)`
+      );
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const columns: Column<ScheduleItem>[] = [
     { key: "deployment_id", label: "Deployment" },
     { key: "kind", label: "Kind" },
@@ -88,7 +103,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
     <div className="sg-page">
       <PageHeader
         title="Scheduling & Resources"
-        status={inhibited ? "Sleep inhibited by active jobs or imminent schedule window" : "Cooperative per-device planner active"}
+        status={formatPollStatus(state, inhibited ? "Sleep inhibited by active jobs or imminent schedule window" : "Cooperative per-device planner active")}
       />
 
       <Panel title="Cooperative Per-Device Resource Leases" count={state.data?.resources.devices.length ?? 0}>
@@ -167,6 +182,12 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
           <div className="sg-actions">
             <Button variant="primary" disabled={!mutationsEnabled || !deploymentId} onClick={() => void saveSchedule()}>
               Save Schedule
+            </Button>
+            <Button disabled={!mutationsEnabled} onClick={() => void reconcileNow(true)}>
+              Dry-Run Reconcile
+            </Button>
+            <Button disabled={!mutationsEnabled} onClick={() => void reconcileNow(false)}>
+              Reconcile Schedules Now
             </Button>
           </div>
         </div>

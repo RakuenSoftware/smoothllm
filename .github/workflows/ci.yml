@@ -40,11 +40,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install dependencies, typecheck, and build
+      - name: Install dependencies, typecheck, test, and build
         working-directory: ui-smoothgui
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run typecheck
+          npm test
           npm run build
       - name: Upload compiled SmoothGUI bundle
         uses: actions/upload-artifact@v4
@@ -116,12 +117,16 @@ jobs:
           test -f /etc/smoothllm/power.json
           test -f /usr/share/smoothllm/tuples/0.1-gfx1100.json
           test -f /usr/share/smoothllm/tuples/0.5-gfx1100-gfx906-experimental.json
+          test -f /usr/share/smoothllm/backends/aimee-native.json
           test -f /usr/share/smoothllm/ui/index.html
           test -f /usr/share/smoothllm/ui-fallback/index.html
+          test -f /usr/share/doc/smoothllm-ui/copyright
+          test -f /usr/share/doc/smoothllm-ui/LICENSE
           test -f /usr/lib/systemd/system/smoothllm-admin.service
           test -f /usr/lib/systemd/system/smoothllm-hostctl.service
           test -f /usr/lib/systemd/system/smoothllm-deploy@.service
           test -f /usr/lib/systemd/system/smoothllm-aimee-native@.service
+          test -f /usr/lib/systemd/system/smoothllm-aimee-server.service
           test -f /usr/lib/systemd/system/smoothllm-sleepd.service
 
       - name: Collect built .deb artifacts

@@ -237,7 +237,9 @@ class LlamaCppAdapter:
         for dev in host.devices:
             if dev.vendor == "amd" and "hip" in install.backends:
                 tier: QualificationTier = (
-                    "physically_qualified" if dev.arch == "gfx1100" else "package_built"
+                    ("physically_qualified" if dev.arch == "gfx1100" else "package_built")
+                    if install.installed
+                    else "upstream_supported"
                 )
                 entries.append(
                     CapabilityEntry(
@@ -250,9 +252,13 @@ class LlamaCppAdapter:
                 )
                 if tier == "physically_qualified":
                     highest = "physically_qualified"
+                elif tier == "package_built" and highest == "upstream_supported":
+                    highest = "package_built"
             if "vulkan" in install.backends and dev.vendor in ("amd", "intel", "nvidia"):
                 v_tier: QualificationTier = (
-                    "physically_qualified" if dev.arch == "gfx1100" else "software_verified"
+                    ("physically_qualified" if dev.arch == "gfx1100" else "software_verified")
+                    if install.installed
+                    else "upstream_supported"
                 )
                 entries.append(
                     CapabilityEntry(
@@ -263,18 +269,21 @@ class LlamaCppAdapter:
                         qualification_tier=v_tier,
                     )
                 )
-                if highest != "physically_qualified":
+                if highest != "physically_qualified" and v_tier != "upstream_supported":
                     highest = v_tier
             if dev.vendor == "nvidia" and "cuda" in install.backends:
+                c_tier: QualificationTier = "software_verified" if install.installed else "upstream_supported"
                 entries.append(
                     CapabilityEntry(
                         engine_id="llamacpp",
                         backend="cuda",
                         device_arch=dev.arch or "unknown",
                         feature="gguf_inference",
-                        qualification_tier="software_verified",
+                        qualification_tier=c_tier,
                     )
                 )
+                if highest in ("upstream_supported", "package_built") and c_tier == "software_verified":
+                    highest = "software_verified"
 
         if "cpu" in install.backends:
             entries.append(
@@ -283,7 +292,7 @@ class LlamaCppAdapter:
                     backend="cpu",
                     device_arch="x86_64",
                     feature="gguf_inference",
-                    qualification_tier="physically_qualified" if install.installed else "upstream_supported",
+                    qualification_tier="package_built" if install.installed else "upstream_supported",
                 )
             )
             if install.installed and highest == "upstream_supported":

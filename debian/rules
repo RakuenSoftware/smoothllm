@@ -21,6 +21,7 @@ override_dh_install:
 	else \
 		cp -a ui/index.html ui/app.js ui/style.css debian/smoothllm-ui/usr/share/smoothllm/ui/; \
 	fi
+	install -D -m 0644 LICENSE debian/smoothllm-ui/usr/share/doc/smoothllm-ui/LICENSE
 
 override_dh_installsystemd:
 	dh_installsystemd --name=smoothllm-hostctl

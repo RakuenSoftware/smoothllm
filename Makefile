@@ -23,7 +23,7 @@ matrix:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m smoothllm.diag_cli matrix --tuples-dir tuples -o docs/SUPPORT-MATRIX.md
 
 ui-build:
-	cd ui-smoothgui && npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+	cd ui-smoothgui && npm ci --no-audit --no-fund
 	cd ui-smoothgui && npm run build
 
 admin-dev:

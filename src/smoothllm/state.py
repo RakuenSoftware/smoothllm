@@ -272,8 +272,27 @@ CREATE INDEX IF NOT EXISTS idx_schedules_deployment ON schedules(deployment_id);
 CREATE INDEX IF NOT EXISTS idx_benchmarks_engine_model ON benchmarks(engine, model_id);
 """
 
+_MIGRATION_0002 = """
+ALTER TABLE deployments ADD COLUMN mutex_group TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS package_snapshots (
+    id TEXT PRIMARY KEY,
+    engine TEXT NOT NULL,
+    packages_json TEXT NOT NULL DEFAULT '[]',
+    package_versions_json TEXT NOT NULL DEFAULT '{}',
+    deployment_revisions_json TEXT NOT NULL DEFAULT '{}',
+    artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_package_snapshots_engine ON package_snapshots(engine, created_at DESC);
+"""
+
 MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (1, "0001_initial_managed_inference_schema", _MIGRATION_0001),
+    (2, "0002_package_snapshots_and_mutex_groups", _MIGRATION_0002),
 )
 
 
@@ -529,6 +548,7 @@ class StateStore:
         startup_policy: str = "manual",
         wake_policy: str = "keep_stopped",
         desired_state: str = "validated",
+        mutex_group: str | None = None,
         actor: str = "system",
     ) -> dict[str, Any]:
         if desired_state not in VALID_DEPLOYMENT_STATES:
@@ -536,6 +556,11 @@ class StateStore:
         now = utc_now_iso()
         dep_id = deployment_id or f"dep-{uuid.uuid4().hex[:12]}"
         rendered = rendered_spec if isinstance(rendered_spec, dict) else {}
+        resolved_mutex = (
+            str(mutex_group).strip()
+            if mutex_group is not None
+            else str(config.get("mutex_group") or "").strip()
+        )
 
         with self._tx() as conn:
             existing = conn.execute(
@@ -551,7 +576,7 @@ class StateStore:
                     SET alias = ?, model_id = ?, artifact_id = ?, engine = ?,
                         engine_version = ?, config_json = ?, device_pool_json = ?,
                         priority = ?, startup_policy = ?, wake_policy = ?,
-                        desired_state = ?, revision = ?, updated_at = ?
+                        desired_state = ?, mutex_group = ?, revision = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -566,6 +591,7 @@ class StateStore:
                         startup_policy,
                         wake_policy,
                         desired_state,
+                        resolved_mutex,
                         next_rev,
                         now,
                         dep_id,
@@ -579,8 +605,8 @@ class StateStore:
                     INSERT INTO deployments (
                         id, alias, model_id, artifact_id, engine, engine_version,
                         config_json, device_pool_json, priority, startup_policy,
-                        wake_policy, desired_state, revision, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        wake_policy, desired_state, mutex_group, revision, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         dep_id,
@@ -595,6 +621,7 @@ class StateStore:
                         startup_policy,
                         wake_policy,
                         desired_state,
+                        resolved_mutex,
                         next_rev,
                         created_at,
                         now,
@@ -697,6 +724,7 @@ class StateStore:
             "startup_policy": str(row["startup_policy"]),
             "wake_policy": str(row["wake_policy"]),
             "desired_state": str(row["desired_state"]),
+            "mutex_group": str(row["mutex_group"]) if "mutex_group" in row.keys() else "",
             "revision": int(row["revision"]),
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
@@ -942,6 +970,7 @@ class StateStore:
         progress_message: str | None = None,
         error_code: str | None = None,
         error_summary: str | None = None,
+        log_path: str | None = None,
     ) -> dict[str, Any] | None:
         if state is not None and state not in VALID_OPERATION_STATES:
             raise ValueError(f"invalid operation state {state!r}")
@@ -969,6 +998,9 @@ class StateStore:
         if error_summary is not None:
             sets.append("error_summary = ?")
             params.append(error_summary)
+        if log_path is not None:
+            sets.append("log_path = ?")
+            params.append(log_path)
         params.append(op_id)
 
         with self._tx() as conn:
@@ -1261,10 +1293,12 @@ class StateStore:
         systemd_unit: str | None = None,
         aimee_native_unit: str | None = None,
         aimee_native_health: str | None = None,
+        health_checked_at: str | None = None,
         last_error: str | None = None,
         clear_pid: bool = False,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
+        checked_ts = health_checked_at or now
         with self._tx() as conn:
             existing = conn.execute(
                 "SELECT * FROM deployment_runtime WHERE deployment_id = ?", (deployment_id,)
@@ -1285,7 +1319,7 @@ class StateStore:
                         int(actual_vram_bytes or 0),
                         int(actual_ram_bytes or 0),
                         readiness or "stopped",
-                        now,
+                        checked_ts,
                         aimee_native_unit or "",
                         aimee_native_health or "disabled",
                         last_error or "",
@@ -1294,7 +1328,7 @@ class StateStore:
                 )
             else:
                 sets = ["updated_at = ?", "health_checked_at = ?"]
-                params: list[Any] = [now, now]
+                params: list[Any] = [now, checked_ts]
                 if readiness is not None:
                     sets.append("readiness = ?")
                     params.append(readiness)
@@ -1527,3 +1561,117 @@ class StateStore:
             else:
                 cur = conn.execute("DELETE FROM capabilities_cache")
             return cur.rowcount
+
+    def clone_deployment(
+        self,
+        source_deployment_id: str,
+        *,
+        new_alias: str,
+        listen_port: int | None = None,
+        actor: str = "system",
+    ) -> dict[str, Any]:
+        """Clone an existing deployment into a new stopped/validated deployment with its own alias."""
+        src = self.get_deployment(source_deployment_id)
+        if not src:
+            raise KeyError(f"deployment {source_deployment_id!r} not found")
+        clean_alias = new_alias.strip()
+        if not clean_alias:
+            raise ValueError("new_alias must be non-empty")
+        cfg = dict(src.get("config") or {})
+        if listen_port is not None:
+            cfg["listen_port"] = int(listen_port)
+        elif "listen_port" in cfg:
+            cfg["listen_port"] = int(cfg["listen_port"]) + 1
+        return self.save_deployment(
+            alias=clean_alias,
+            model_id=str(src["model_id"]),
+            engine=str(src["engine"]),
+            config=cfg,
+            device_pool=list(src.get("device_pool") or []),
+            engine_version=str(src.get("engine_version") or ""),
+            artifact_id=src.get("artifact_id"),
+            priority=int(src.get("priority", 50)),
+            startup_policy=str(src.get("startup_policy") or "manual"),
+            wake_policy=str(src.get("wake_policy") or "keep_stopped"),
+            desired_state="validated",
+            mutex_group=str(src.get("mutex_group") or ""),
+            actor=actor,
+        )
+
+    # ------------------------------------------------------------------
+    # Package & config pre-upgrade snapshots (ADR-0003 §3 reversibility)
+    # ------------------------------------------------------------------
+
+    def create_package_snapshot(
+        self,
+        *,
+        engine: str,
+        packages: list[str],
+        package_versions: dict[str, str],
+        deployment_revisions: dict[str, int] | None = None,
+        artifact_ids: list[str] | None = None,
+        notes: str = "",
+        actor: str = "system",
+    ) -> dict[str, Any]:
+        snap_id = f"psnap-{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        with self._tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO package_snapshots (
+                    id, engine, packages_json, package_versions_json,
+                    deployment_revisions_json, artifact_ids_json, notes, actor, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snap_id,
+                    engine,
+                    _json_dumps(list(packages)),
+                    _json_dumps(dict(package_versions)),
+                    _json_dumps(dict(deployment_revisions or {})),
+                    _json_dumps(list(artifact_ids or [])),
+                    notes,
+                    actor,
+                    now,
+                ),
+            )
+        return self.get_package_snapshot(snap_id)  # type: ignore[return-value]
+
+    def _row_to_package_snapshot(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "engine": str(row["engine"]),
+            "packages": _json_loads(row["packages_json"], []),
+            "package_versions": _json_loads(row["package_versions_json"], {}),
+            "deployment_revisions": _json_loads(row["deployment_revisions_json"], {}),
+            "artifact_ids": _json_loads(row["artifact_ids_json"], []),
+            "notes": str(row["notes"]),
+            "actor": str(row["actor"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def get_package_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM package_snapshots WHERE id = ?", (snapshot_id,)
+            ).fetchone()
+            return self._row_to_package_snapshot(row) if row else None
+
+    def list_package_snapshots(
+        self,
+        *,
+        engine: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._tx() as conn:
+            if engine:
+                rows = conn.execute(
+                    "SELECT * FROM package_snapshots WHERE engine = ? ORDER BY created_at DESC LIMIT ?",
+                    (engine, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM package_snapshots ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [self._row_to_package_snapshot(r) for r in rows]

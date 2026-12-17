@@ -21,6 +21,25 @@ from smoothllm.scheduler import evaluate_admission
 from smoothllm.state import StateStore
 
 
+VALID_RECOMMEND_PREFERENCES = ("throughput", "latency", "efficiency", "long_context")
+
+
+def _benchmark_score(metrics: dict[str, Any], preference: str) -> float:
+    if preference == "latency":
+        ttft = metrics.get("ttft_p50_ms", metrics.get("ttft_ms"))
+        return -float(ttft) if ttft is not None else -1e9
+    if preference == "efficiency":
+        return float(metrics.get("tok_per_joule") or 0.0)
+    if preference == "long_context":
+        return float(
+            metrics.get("long_ctx_tok_s")
+            or metrics.get("decode_tok_s")
+            or metrics.get("tg_tok_s")
+            or 0.0
+        )
+    return float(metrics.get("decode_tok_s") or metrics.get("tg_tok_s") or 0.0)
+
+
 def recommend_engine_for_model(
     *,
     store: StateStore,
@@ -31,9 +50,12 @@ def recommend_engine_for_model(
     max_tokens_per_seq: int = 8192,
     max_num_seqs: int = 1,
     kv_cache_dtype: str = "q8_0",
+    preference: str = "throughput",
     manual_override_engine: str | None = None,
 ) -> dict[str, Any]:
     """Rank P0 engines using capability contracts, admission checks, and measured benchmarks."""
+    if preference not in VALID_RECOMMEND_PREFERENCES:
+        raise ValueError(f"preference must be one of {', '.join(VALID_RECOMMEND_PREFERENCES)}")
     pool = device_pool if device_pool is not None else [d.device_id for d in host.devices]
     dev_map = host.devices_by_id()
     pool_arches = sorted({dev_map[d].arch for d in pool if d in dev_map and dev_map[d].arch})
@@ -69,16 +91,18 @@ def recommend_engine_for_model(
             and (not b.get("hardware_arch") or b["hardware_arch"] in (arch_sig, *pool_arches))
         ]
         best_bench = None
+        best_score: float | None = None
         if matched_benches:
             best_bench = max(
                 matched_benches,
-                key=lambda b: float((b.get("metrics") or {}).get("decode_tok_s") or 0.0),
+                key=lambda b: _benchmark_score(b.get("metrics") or {}, preference),
             )
+            best_score = _benchmark_score(best_bench.get("metrics") or {}, preference)
 
         eligible = install.installed and compat.compatible and spec.valid and admission.admitted
         tier_rank = QUALIFICATION_TIER_ORDER.get(compat.qualification_tier, 0)
         measured_tok_s = (
-            float((best_bench.get("metrics") or {}).get("decode_tok_s") or 0.0)
+            float((best_bench.get("metrics") or {}).get("decode_tok_s") or (best_bench.get("metrics") or {}).get("tg_tok_s") or 0.0)
             if best_bench
             else None
         )
@@ -115,6 +139,7 @@ def recommend_engine_for_model(
                 "evidence_status": evidence_status,
                 "measured_benchmark": best_bench,
                 "measured_decode_tok_s": measured_tok_s,
+                "preference_score": best_score,
                 "aimee_native_supported": compat.aimee_native.supported,
                 "aimee_native_default_enabled": compat.aimee_native.default_enabled,
                 "required_packages": list(compat.required_packages),
@@ -122,7 +147,7 @@ def recommend_engine_for_model(
                 "_sort_key": (
                     1 if eligible else 0,
                     1 if best_bench is not None else 0,
-                    measured_tok_s or 0.0,
+                    best_score if best_score is not None else -1e12,
                     tier_rank,
                     1 if install.installed else 0,
                 ),
@@ -147,6 +172,7 @@ def recommend_engine_for_model(
 
     return {
         "model_id": model.id,
+        "preference": preference,
         "device_pool": pool,
         "hardware_arch": arch_sig or "unknown",
         "recommended_engine": selected["engine_id"] if selected else None,

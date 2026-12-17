@@ -39,9 +39,43 @@ class TestStateStore(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+
+    def test_v1_to_v2_migration_creates_backup_and_package_snapshots(self) -> None:
+        import sqlite3
+        from smoothllm.state import _MIGRATION_0001, StateStore
+
+        v1_db = Path(self._tmp.name) / "v1_upgrade.db"
+        conn = sqlite3.connect(str(v1_db))
+        conn.executescript(_MIGRATION_0001)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, '0001_initial_managed_inference_schema', '2026-12-17T00:00:00+00:00')"
+        )
+        conn.commit()
+        conn.close()
+
+        upgraded = StateStore(v1_db)
+        self.assertEqual(upgraded.schema_version(), 2)
+        backups = list(Path(self._tmp.name).glob("v1_upgrade.db.bak-v1-*"))
+        self.assertEqual(len(backups), 1)
+
+        snap = upgraded.create_package_snapshot(
+            engine="radiance",
+            packages=["smoothllm-backend-radiance", "smoothllm-backend-radiance-r3d"],
+            package_versions={"smoothllm-backend-radiance": "2.10.1-1"},
+            deployment_revisions={"dep-1": 2},
+            artifact_ids=["art-1"],
+            notes="Pre-upgrade snapshot",
+            actor="admin",
+        )
+        self.assertEqual(snap["engine"], "radiance")
+        self.assertEqual(len(upgraded.list_package_snapshots(engine="radiance")), 1)
+
     def test_wal_mode_and_schema_version(self) -> None:
         self.assertEqual(self.store.journal_mode(), "wal")
-        self.assertEqual(self.store.schema_version(), 1)
+        self.assertEqual(self.store.schema_version(), 2)
 
     def test_models_artifacts_deployments_and_rollback(self) -> None:
         mdl = self.store.upsert_model(
@@ -270,6 +304,40 @@ class TestHostCtl(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+
+    def test_apt_rollback_spec_and_journal_logs_allowlist(self) -> None:
+        from smoothllm.hostctl import HostCtlConfig, HostCtlDispatcher, validate_apt_package_spec
+
+        self.assertEqual(
+            validate_apt_package_spec("smoothllm-backend-radiance=2.10.1-1"),
+            "smoothllm-backend-radiance=2.10.1-1",
+        )
+        with self.assertRaises(PermissionError):
+            validate_apt_package_spec("bash=5.2")
+        with self.assertRaises(ValueError):
+            validate_apt_package_spec("smoothllm-backend-radiance=2.10.1;rm -rf /")
+
+        disp = HostCtlDispatcher(HostCtlConfig())
+        rb = disp.dispatch(
+            {
+                "action": "apt",
+                "subaction": "rollback",
+                "packages": ["smoothllm-backend-radiance=2.10.1-1"],
+                "dry_run": True,
+            }
+        )
+        self.assertTrue(rb["ok"])
+        self.assertIn("--allow-downgrades", rb["argv"])
+
+        jl = disp.dispatch(
+            {"action": "journal_logs", "unit": "smoothllm-deploy@primary.service", "lines": 50, "dry_run": True}
+        )
+        self.assertTrue(jl["ok"])
+        self.assertEqual(jl["argv"][:4], ["journalctl", "-u", "smoothllm-deploy@primary.service", "-n"])
+
+        with self.assertRaises(PermissionError):
+            disp.dispatch({"action": "journal_logs", "unit": "sshd.service", "dry_run": True})
 
     def test_allowlist_and_injection_rejections(self) -> None:
         # Allowlisted unit dry_run succeeds

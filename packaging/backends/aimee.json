@@ -3,7 +3,7 @@
   "component": "aimee",
   "upstream_repo": "https://github.com/RakuenSoftware/aimee",
   "upstream_tag": "v1.2.2",
-  "upstream_commit": "43de802e6",
+  "upstream_commit": "0fde75a39901b297bb7cc83b12e4082af6cad62b",
   "license": "AGPL-3.0-only",
   "agpl_isolated_packages": true,
   "corresponding_source_url": "https://github.com/RakuenSoftware/aimee/tree/v1.2.2",

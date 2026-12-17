@@ -11,6 +11,7 @@ import argparse
 import grp
 import json
 import os
+import pwd
 import re
 import shutil
 import signal
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from smoothllm import __version__
+from smoothllm.aimee import DEFAULT_AIMEE_CLI_BIN, DEFAULT_AIMEE_PROFILE_DIR, verify_mtls_profile_dir
 from smoothllm.power import AMD_DPM_POLICIES, apply_amd_dpm_policy, restore_amd_dpm_state
 
 DEFAULT_HOSTCTL_SOCKET = Path("/run/smoothllm/hostctl.sock")
@@ -32,6 +34,7 @@ DEFAULT_DEPLOYMENTS_ETC_DIR = Path("/etc/smoothllm/deployments")
 DEFAULT_AIMEE_NATIVE_ETC_DIR = Path("/etc/smoothllm/aimee-native")
 DEFAULT_AIMEE_SLOTS_DIR = Path("/var/lib/smoothllm/aimee-native/slots")
 DEFAULT_NETWORKD_DIR = Path("/etc/systemd/network")
+_SAFE_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")
 
 _SHELL_META_RE = re.compile(r"[;&|`$><\\\n\r\x00]")
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -60,7 +63,8 @@ _ALLOWED_APT_PACKAGE_RE = re.compile(
     r"backend-(llamacpp|radiance|strata)(-[a-z0-9-]+)?|"
     r"rocm-therock-gfx906)$"
 )
-_ALLOWED_APT_ACTIONS = frozenset({"install", "upgrade", "remove"})
+_ALLOWED_APT_ACTIONS = frozenset({"install", "upgrade", "remove", "rollback"})
+_DEB_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+:~-]{0,63}$")
 
 
 def _reject_shell_meta(value: str, field: str) -> str:
@@ -125,6 +129,18 @@ def validate_apt_package(package: str) -> str:
     return package
 
 
+def validate_apt_package_spec(spec: str) -> str:
+    """Validate an allowlisted APT package name or pinned pkg=version spec for rollback."""
+    _reject_shell_meta(spec, "package")
+    if "=" in spec:
+        pkg, ver = spec.split("=", 1)
+        validate_apt_package(pkg)
+        if not _DEB_VERSION_RE.fullmatch(ver):
+            raise ValueError(f"invalid Debian package version {ver!r}")
+        return f"{pkg}={ver}"
+    return validate_apt_package(spec)
+
+
 def validate_profile_name(profile: str) -> str:
     _reject_shell_meta(profile, "profile")
     if ".." in profile or "/" in profile or not _SAFE_ID_RE.fullmatch(profile):
@@ -157,12 +173,18 @@ def validate_deployment_id(deployment_id: str) -> str:
     return deployment_id
 
 
-def _run_exec(argv: list[str], *, timeout: float = 60.0) -> tuple[int, str, str]:
+def _run_exec(
+    argv: list[str],
+    *,
+    timeout: float = 60.0,
+    stdin_text: str | None = None,
+) -> tuple[int, str, str]:
     if not shutil.which(argv[0]) and not Path(argv[0]).is_file():
         return 127, "", f"{argv[0]} not found"
     try:
         proc = subprocess.run(
             argv,
+            input=stdin_text,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -171,6 +193,23 @@ def _run_exec(argv: list[str], *, timeout: float = 60.0) -> tuple[int, str, str]
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", str(exc)
+
+
+def _chown_if_exists(path: Path, user_name: str, group_name: str) -> None:
+    """Apply system user/group ownership when running privileged and accounts exist."""
+    try:
+        uid = pwd.getpwnam(user_name).pw_uid
+        gid = grp.getgrnam(group_name).gr_gid
+        os.chown(path, uid, gid)
+    except (KeyError, PermissionError, OSError):
+        pass
+
+
+def validate_endpoint_host(host: str) -> str:
+    _reject_shell_meta(host, "endpoint_host")
+    if ".." in host or "/" in host or not _SAFE_HOSTNAME_RE.fullmatch(host):
+        raise ValueError(f"invalid Aimee endpoint hostname {host!r}")
+    return host
 
 
 def _atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
@@ -199,6 +238,8 @@ class HostCtlConfig:
     deployments_etc_dir: Path = DEFAULT_DEPLOYMENTS_ETC_DIR
     aimee_native_etc_dir: Path = DEFAULT_AIMEE_NATIVE_ETC_DIR
     aimee_slots_dir: Path = DEFAULT_AIMEE_SLOTS_DIR
+    aimee_client_dir: Path = DEFAULT_AIMEE_PROFILE_DIR
+    aimee_cli_bin: Path = DEFAULT_AIMEE_CLI_BIN
     allowed_uids: tuple[int, ...] | None = None
     allowed_gids: tuple[int, ...] | None = None
 
@@ -325,17 +366,50 @@ class HostCtlDispatcher:
             raw_pkgs = request.get("packages")
             if not isinstance(raw_pkgs, list) or not raw_pkgs:
                 raise ValueError("apt requires a non-empty list of packages")
-            pkgs = [validate_apt_package(str(p)) for p in raw_pkgs]
-            if sub == "install":
-                argv = ["apt-get", "install", "-y", "--no-install-recommends", *pkgs]
-            elif sub == "upgrade":
-                argv = ["apt-get", "install", "-y", "--only-upgrade", *pkgs]
+            if sub == "rollback":
+                pkgs = [validate_apt_package_spec(str(p)) for p in raw_pkgs]
+                argv = ["apt-get", "install", "-y", "--no-install-recommends", "--allow-downgrades", *pkgs]
             else:
-                argv = ["apt-get", "remove", "-y", *pkgs]
+                pkgs = [validate_apt_package(str(p)) for p in raw_pkgs]
+                if sub == "install":
+                    argv = ["apt-get", "install", "-y", "--no-install-recommends", *pkgs]
+                elif sub == "upgrade":
+                    argv = ["apt-get", "install", "-y", "--only-upgrade", *pkgs]
+                else:
+                    argv = ["apt-get", "remove", "-y", *pkgs]
             if dry_run:
                 return {"ok": True, "dry_run": True, "argv": argv, "packages": pkgs}
             rc, out, err = _run_exec(argv, timeout=300.0)
             return {"ok": rc == 0, "returncode": rc, "stdout": out, "stderr": err, "argv": argv}
+
+        if action == "dpkg_versions":
+            raw_pkgs = request.get("packages")
+            if not isinstance(raw_pkgs, list) or not raw_pkgs:
+                raise ValueError("dpkg_versions requires a non-empty list of packages")
+            pkgs = [validate_apt_package(str(p)) for p in raw_pkgs]
+            versions: dict[str, str] = {}
+            for pkg in pkgs:
+                rc, out, _ = _run_exec(["dpkg-query", "-W", "-f=${Status}\t${Version}\n", pkg], timeout=10.0)
+                if rc == 0 and "\t" in out:
+                    status_str, ver_str = out.strip().split("\t", 1)
+                    if "install ok installed" in status_str and ver_str.strip():
+                        versions[pkg] = ver_str.strip()
+            return {"ok": True, "versions": versions}
+
+        if action == "journal_logs":
+            unit = validate_unit_name(str(request.get("unit") or ""))
+            lines = max(1, min(500, int(request.get("lines") or 100)))
+            argv = ["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "--output=short-iso"]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "unit": unit, "lines": lines, "argv": argv}
+            rc, out, err = _run_exec(argv, timeout=15.0)
+            return {
+                "ok": rc == 0,
+                "unit": unit,
+                "lines": lines,
+                "logs": out if rc == 0 else err,
+                "returncode": rc,
+            }
 
         if action == "write_deployment_spec":
             dep_id = validate_deployment_id(str(request.get("deployment_id") or ""))
@@ -401,6 +475,7 @@ class HostCtlDispatcher:
                         if slot_dir.parent == slots_root:
                             slot_dir.mkdir(parents=True, exist_ok=True)
                             os.chmod(slot_dir, 0o770)
+                            _chown_if_exists(slot_dir, "smoothllm-aimee-native", "smoothllm-admin")
             elif not dry_run and ("aimee_native" in request):
                 an_root = self.config.aimee_native_etc_dir.resolve()
                 stale_an_env = (an_root / f"{dep_id}.env").resolve()
@@ -408,6 +483,83 @@ class HostCtlDispatcher:
                     stale_an_env.unlink(missing_ok=True)
 
             return {"ok": True, "dry_run": dry_run, "files": written}
+
+        if action == "verify_aimee_mtls":
+            raw_dir = str(request.get("profile_dir") or self.config.aimee_client_dir)
+            _reject_shell_meta(raw_dir, "profile_dir")
+            base = self.config.aimee_client_dir.resolve()
+            target = Path(raw_dir).resolve()
+            if target != base and base not in target.parents:
+                raise PermissionError("profile_dir escapes configured aimee_client_dir")
+            mtls = verify_mtls_profile_dir(target)
+            return {"ok": True, **mtls}
+
+        if action == "aimee_enroll":
+            mode = str(request.get("mode") or "local").strip()
+            if mode not in ("local", "remote"):
+                raise ValueError("aimee_enroll mode must be 'local' or 'remote'")
+            host = validate_endpoint_host(str(request.get("endpoint_host") or "127.0.0.1").strip())
+            port = int(request.get("endpoint_port") or 8743)
+            if port < 1 or port > 65535:
+                raise ValueError("aimee_enroll endpoint_port must be between 1 and 65535")
+            raw_dir = str(request.get("profile_dir") or self.config.aimee_client_dir)
+            _reject_shell_meta(raw_dir, "profile_dir")
+            base = self.config.aimee_client_dir.resolve()
+            target = Path(raw_dir).resolve()
+            if target != base and base not in target.parents:
+                raise PermissionError("profile_dir escapes configured aimee_client_dir")
+            invitation = request.get("invitation_token")
+            if mode == "remote":
+                if not isinstance(invitation, str) or not invitation.strip():
+                    raise ValueError("remote aimee_enroll requires a non-empty single-use invitation_token")
+                if "\n" in invitation or "\r" in invitation or "\x00" in invitation:
+                    raise ValueError("invitation_token contains forbidden control characters")
+
+            argv = [
+                str(self.config.aimee_cli_bin),
+                "enroll",
+                "--endpoint",
+                f"https://{host}:{port}",
+                "--profile-dir",
+                str(target),
+            ]
+            if mode == "local":
+                argv.append("--local")
+            else:
+                argv.append("--invitation-stdin")
+
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "mode": mode,
+                    "endpoint": f"https://{host}:{port}",
+                    "profile_dir": str(target),
+                    "argv": argv,
+                }
+
+            target.mkdir(parents=True, exist_ok=True)
+            os.chmod(target, 0o700)
+            _chown_if_exists(target, "smoothllm-aimee-native", "smoothllm-aimee-native")
+            stdin_payload = f"{invitation.strip()}\n" if mode == "remote" and isinstance(invitation, str) else None
+            rc, out, err = _run_exec(argv, timeout=60.0, stdin_text=stdin_payload)
+            if rc == 0:
+                for rel in ("remote.conf", "tls/client.crt", "tls/client.key", "remote-ca.pem"):
+                    fpath = target / rel
+                    if fpath.is_file() and not fpath.is_symlink():
+                        os.chmod(fpath, 0o600)
+                        _chown_if_exists(fpath, "smoothllm-aimee-native", "smoothllm-aimee-native")
+            mtls = verify_mtls_profile_dir(target)
+            return {
+                "ok": rc == 0,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
+                "mode": mode,
+                "endpoint": f"https://{host}:{port}",
+                "profile_dir": str(target),
+                "mtls_profile": mtls,
+            }
 
         raise PermissionError(f"unknown or disallowed hostctl action {action!r}")
 

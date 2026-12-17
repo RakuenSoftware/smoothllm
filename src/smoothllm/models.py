@@ -15,19 +15,23 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+from smoothllm.adapters.base import ArtifactPrepRequest, EngineRegistry, ModelRecord
 from smoothllm.adapters.llamacpp import read_gguf_metadata
 from smoothllm.aimee import match_aimee_native_model
-from smoothllm.state import StateStore
+from smoothllm.state import StateStore, utc_now_iso
 
 DEFAULT_MODELS_ROOT = Path("/var/lib/smoothllm/models")
 DEFAULT_ARTIFACTS_ROOT = Path("/var/lib/smoothllm/artifacts")
+DEFAULT_LOGS_ROOT = Path("/var/lib/smoothllm/logs")
 _SAFE_URL_SCHEMES = frozenset({"https", "http", "hf"})
+_LOG_SECRET_RE = re.compile(r"(?i)(authorization:\s*bearer\s+\S+|hf_[A-Za-z0-9]{8,}|smllm_[A-Za-z0-9_-]{8,})")
 _HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._/-]+)?$")
 
 
@@ -159,12 +163,25 @@ class ModelLibrary:
         *,
         models_root: Path = DEFAULT_MODELS_ROOT,
         artifacts_root: Path = DEFAULT_ARTIFACTS_ROOT,
+        logs_root: Path | None = None,
+        registry: EngineRegistry | None = None,
         aimee_native_installed: bool = True,
     ) -> None:
         self.store = store
         self.models_root = Path(models_root)
         self.artifacts_root = Path(artifacts_root)
+        self.logs_root = Path(logs_root) if logs_root is not None else (self.artifacts_root.parent / "logs")
+        self.registry = registry
         self.aimee_native_installed = aimee_native_installed
+
+    def _append_op_log(self, log_path: Path, message: str) -> None:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            safe = _LOG_SECRET_RE.sub("[REDACTED]", message)
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{utc_now_iso()}] {safe}\n")
+        except OSError:
+            pass
 
     def import_local(
         self,
@@ -178,7 +195,10 @@ class ModelLibrary:
         extra_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Import an existing local file, directory, or sharded GGUF without copying weights."""
-        target = Path(local_path).resolve()
+        raw_str = str(local_path).strip()
+        if not raw_str:
+            raise ValueError("local_path must be a non-empty file or directory path")
+        target = Path(raw_str).resolve()
         fmt, files, meta = _detect_format_and_files(target)
         if extra_metadata:
             meta.update(extra_metadata)
@@ -232,30 +252,50 @@ class ModelLibrary:
         expected_sha256: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
         dry_run: bool = False,
+        operation_id: str | None = None,
     ) -> dict[str, Any]:
         """Download a model with resume support, atomic staging, cancellation, and zero token logging."""
         resolved_url, filename = validate_download_uri(source_uri, revision=revision)
         dest_dir = self.models_root / "downloads"
         dest_path = dest_dir / filename
         part_path = dest_dir / f".{filename}.part"
+        existing_offset = part_path.stat().st_size if part_path.is_file() else 0
 
         if dry_run:
+            disk_probe = dest_dir if dest_dir.exists() else (self.models_root if self.models_root.exists() else self.models_root.parent)
+            free_disk = shutil.disk_usage(disk_probe).free if disk_probe.exists() else None
             return {
                 "dry_run": True,
                 "source_uri": source_uri,
                 "resolved_url": resolved_url,
                 "target_path": str(dest_path),
                 "authenticated": bool(hf_token),
+                "available_disk_bytes": free_disk,
+                "partial_resume_bytes": existing_offset,
             }
 
         dest_dir.mkdir(parents=True, exist_ok=True)
-        op = self.store.create_operation(
-            kind="download",
-            target_id=filename,
-            state="running",
-            progress_message=f"Downloading {filename}",
+        if operation_id:
+            op_id = str(operation_id)
+            self.store.update_operation(
+                op_id,
+                state="running",
+                progress_message=f"Downloading {filename}",
+            )
+        else:
+            op = self.store.create_operation(
+                kind="download",
+                target_id=filename,
+                state="running",
+                progress_message=f"Downloading {filename}",
+            )
+            op_id = str(op["id"])
+        log_path = self.logs_root / f"{op_id}.log"
+        self.store.update_operation(op_id, log_path=str(log_path))
+        self._append_op_log(
+            log_path,
+            f"Starting resumable download of {filename} from {resolved_url} (authenticated={bool(hf_token)})",
         )
-        op_id = str(op["id"])
         existing_offset = part_path.stat().st_size if part_path.is_file() else 0
 
         headers: dict[str, str] = {"User-Agent": "SmoothLLM/managed-downloader"}
@@ -316,6 +356,7 @@ class ModelLibrary:
                 license_name=license_name,
                 extra_metadata=extra_metadata,
             )
+            self._append_op_log(log_path, f"Download verified (sha256={actual_sha}) and imported as {model['id']}")
             self.store.update_operation(
                 op_id,
                 state="succeeded",
@@ -325,6 +366,7 @@ class ModelLibrary:
             )
             return {"operation": self.store.get_operation(op_id), "model": model}
         except Exception as exc:
+            self._append_op_log(log_path, f"Download failed: {exc}")
             cur_op = self.store.get_operation(op_id)
             if cur_op and cur_op["state"] not in ("failed", "cancelled"):
                 self.store.update_operation(
@@ -345,6 +387,7 @@ class ModelLibrary:
         converter_version: str = "1",
         options: dict[str, Any] | None = None,
         dry_run: bool = False,
+        operation_id: str | None = None,
     ) -> dict[str, Any]:
         """Prepare or reuse a cached derived artifact with disk preflight and tracked operation."""
         model = self.store.get_model(model_id)
@@ -361,6 +404,16 @@ class ModelLibrary:
         )
         existing = self.store.get_artifact_by_cache_key(cache_key)
         if existing and existing["state"] == "ready":
+            if operation_id:
+                log_path = self.logs_root / f"{operation_id}.log"
+                self.store.update_operation(
+                    operation_id,
+                    state="succeeded",
+                    log_path=str(log_path),
+                    progress_message=f"Reused cached {engine} artifact ({existing['id']})",
+                )
+                self._append_op_log(log_path, f"Reused cached {engine} artifact {existing['id']} (cache_key={cache_key})")
+                return {"cached": True, "artifact": existing, "operation": self.store.get_operation(operation_id)}
             return {"cached": True, "artifact": existing, "operation": None}
 
         projected_bytes = max(64 * 1024 * 1024, int(model["size_bytes"] * 1.15))
@@ -386,17 +439,68 @@ class ModelLibrary:
                 "target_path": str(out_path),
             }
 
-        op = self.store.create_operation(
-            kind="convert",
-            target_id=model_id,
-            state="running",
-            progress_total=projected_bytes,
-            progress_message=f"Preparing {engine} artifact for {model['name']}",
+        if operation_id:
+            op_id = str(operation_id)
+            self.store.update_operation(
+                op_id,
+                state="running",
+                progress_total=projected_bytes,
+                progress_message=f"Preparing {engine} artifact for {model['name']}",
+            )
+        else:
+            op = self.store.create_operation(
+                kind="convert",
+                target_id=model_id,
+                state="running",
+                progress_total=projected_bytes,
+                progress_message=f"Preparing {engine} artifact for {model['name']}",
+            )
+            op_id = str(op["id"])
+        log_path = self.logs_root / f"{op_id}.log"
+        self.store.update_operation(op_id, log_path=str(log_path))
+        self._append_op_log(
+            log_path,
+            f"Preparing {engine} artifact for {model['name']} ({model_id}), quant={quantization}, arch={target_arch}",
         )
-        op_id = str(op["id"])
         staging_dir = out_dir.with_name(f".{out_dir.name}.staging")
         try:
             staging_dir.mkdir(parents=True, exist_ok=True)
+            adapter_notes: list[str] = []
+            converter_argv: list[str] = []
+            converter_executed = False
+            if self.registry is not None and engine in self.registry.engine_ids():
+                adapter = self.registry.get(engine)
+                prep_req = ArtifactPrepRequest(
+                    model=ModelRecord.from_dict(model),
+                    target_dir=staging_dir,
+                    quantization=quantization,
+                    target_arch=target_arch,
+                    converter_version=converter_version,
+                    options=options or {},
+                    dry_run=False,
+                )
+                adapter_res = adapter.prepare_artifact(
+                    prep_req,
+                    progress=lambda cur, tot, msg: self._append_op_log(log_path, f"[{cur}/{tot}] {msg}"),
+                )
+                adapter_notes = list(adapter_res.notes)
+                converter_argv = list(adapter_res.converter_argv)
+                if converter_argv and Path(converter_argv[0]).is_file() and os.access(converter_argv[0], os.X_OK):
+                    proc = subprocess.run(
+                        converter_argv,
+                        capture_output=True,
+                        text=True,
+                        timeout=3600,
+                        check=False,
+                    )
+                    if proc.stdout:
+                        self._append_op_log(log_path, proc.stdout.strip())
+                    if proc.returncode != 0:
+                        raise RuntimeError(
+                            f"converter {converter_argv[0]} exited with {proc.returncode}: {proc.stderr.strip()}"
+                        )
+                    converter_executed = True
+
             manifest_file = staging_dir / f"{model['id']}.{ext}.manifest.json"
             manifest_file.write_text(
                 json.dumps(
@@ -408,12 +512,25 @@ class ModelLibrary:
                         "target_arch": target_arch,
                         "converter_version": converter_version,
                         "source_path": model["local_path"],
+                        "converter_argv": converter_argv,
+                        "converter_executed": converter_executed,
+                        "notes": adapter_notes,
                     },
                     indent=2,
                 )
                 + "\n",
                 encoding="utf-8",
             )
+            cur_op = self.store.get_operation(op_id)
+            if cur_op and cur_op["state"] == "cancelling":
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                self._append_op_log(log_path, "Artifact conversion cancelled by operator")
+                self.store.update_operation(
+                    op_id,
+                    state="cancelled",
+                    progress_message="Artifact preparation cancelled by operator",
+                )
+                return {"cached": False, "artifact": None, "operation": self.store.get_operation(op_id)}
             if out_dir.exists():
                 shutil.rmtree(out_dir)
             os.replace(staging_dir, out_dir)
@@ -429,6 +546,7 @@ class ModelLibrary:
                     "path": str(out_dir),
                 }
             )
+            self._append_op_log(log_path, f"Artifact ready at {out_dir} ({disk_bytes} bytes)")
             self.store.update_operation(
                 op_id,
                 state="succeeded",
@@ -438,6 +556,7 @@ class ModelLibrary:
             )
             return {"cached": False, "artifact": artifact, "operation": self.store.get_operation(op_id)}
         except Exception as exc:
+            self._append_op_log(log_path, f"Artifact conversion failed: {exc}")
             shutil.rmtree(staging_dir, ignore_errors=True)
             self.store.update_operation(
                 op_id,

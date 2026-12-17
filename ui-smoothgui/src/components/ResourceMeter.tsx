@@ -31,10 +31,10 @@ export function ResourceMeter({
       </div>
     );
   }
-  const used = Math.max(0, usedBytes ?? 0);
-  const usedPct = Math.min(100, (used / totalBytes) * 100);
+  const usedForBar = Math.max(0, usedBytes ?? 0);
+  const usedPct = Math.min(100, (usedForBar / totalBytes) * 100);
   const resPct = Math.min(100 - usedPct, (Math.max(0, reservedBytes) / totalBytes) * 100);
-  const freeBytes = Math.max(0, totalBytes - used - reservedBytes);
+  const freeBytes = usedBytes === null ? null : Math.max(0, totalBytes - usedForBar - reservedBytes);
 
   return (
     <div
@@ -43,12 +43,12 @@ export function ResourceMeter({
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={totalBytes}
-      aria-valuenow={used + reservedBytes}
+      aria-valuenow={usedForBar + reservedBytes}
     >
       <div className="sg-meter-legend">
         <strong>{label}</strong>
         <span>
-          Observed: {fmtGiB(used)} | Reserved: {fmtGiB(reservedBytes)} | Free: {fmtGiB(freeBytes)} /{" "}
+          Observed: {fmtGiB(usedBytes)} | Reserved: {fmtGiB(reservedBytes)} | Free: {fmtGiB(freeBytes)} /{" "}
           {fmtGiB(totalBytes)} ({Math.round(usedPct + resPct)}%)
         </span>
       </div>

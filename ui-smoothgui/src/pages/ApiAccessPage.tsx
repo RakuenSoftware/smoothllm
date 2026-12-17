@@ -4,15 +4,18 @@ import {
   Button,
   ConfirmDialog,
   DataTable,
+  Disclosure,
   EmptyState,
   Field,
+  KeyValue,
   PageHeader,
   Panel,
+  Switch,
   useToast,
 } from "@rakuensoftware/smoothgui";
 import type { Column } from "@rakuensoftware/smoothgui";
 import { api, ApiTokenItem } from "../api";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
@@ -28,6 +31,16 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<ApiTokenItem | null>(null);
 
+  const [testDeploymentId, setTestDeploymentId] = useState("");
+  const [useDirect, setUseDirect] = useState(false);
+  const [testPrompt, setTestPrompt] = useState("Reply with OK.");
+  const [testPersona, setTestPersona] = useState("");
+  const [testRole, setTestRole] = useState("");
+  const [testProject, setTestProject] = useState("");
+  const [testWorkspace, setTestWorkspace] = useState("");
+  const [testCwd, setTestCwd] = useState("");
+  const [testResult, setTestResult] = useState<Record<string, unknown> | null>(null);
+
   const createToken = async (): Promise<void> => {
     try {
       const res = await api.createApiToken(tokenName);
@@ -35,6 +48,31 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
       setTokenName("");
       toast.success(`Created API token "${res.name}"`);
       await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const runEndpointTest = async (): Promise<void> => {
+    try {
+      const res = await api.testGatewayEndpoint({
+        deployment_id: testDeploymentId,
+        use_direct: useDirect,
+        prompt: testPrompt,
+        persona: testPersona || undefined,
+        role: testRole || undefined,
+        project: testProject || undefined,
+        workspace: testWorkspace || undefined,
+        cwd: testCwd || undefined,
+      });
+      setTestResult(res);
+      if (res.fail_closed_503) {
+        toast.error("Aimee Native bridge failed closed (HTTP 503): verify Aimee Server authority");
+      } else if (res.ok) {
+        toast.success(`Endpoint responded HTTP ${String(res.status_code)} in ${String(res.latency_ms)} ms`);
+      } else {
+        toast.error(`Endpoint probe returned HTTP ${String(res.status_code ?? 0)}`);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -74,6 +112,11 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
       render: (r) => <span className="sg-mono">{String(r.managed_endpoint ?? "")}</span>,
     },
     {
+      key: "direct_endpoint",
+      label: "Direct Loopback Endpoint",
+      render: (r) => <span className="sg-mono">{String(r.direct_endpoint ?? "")}</span>,
+    },
+    {
       key: "aimee_native_enabled",
       label: "Routing",
       render: (r) => (
@@ -87,7 +130,7 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
 
   return (
     <div className="sg-page">
-      <PageHeader title="API Access & Managed Endpoints" />
+      <PageHeader title="API Access & Managed Endpoints" status={formatPollStatus(state)} />
 
       <Panel title="Managed Inference Routes" count={state.data?.routes.length ?? 0}>
         <DataTable
@@ -96,6 +139,98 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
           rowKey={(r) => String(r.deployment_id ?? r.alias)}
           empty={<EmptyState inline message="No inference routes. Create a deployment to expose an OpenAI-compatible endpoint." />}
         />
+      </Panel>
+
+      <Panel title="Test Managed or Direct Inference Endpoint (Loopback Probe)">
+        <div className="sg-stack">
+          <div className="sg-form-grid">
+            <Field label="Target Deployment">
+              <select
+                className="sg-select"
+                value={testDeploymentId}
+                onChange={(e) => setTestDeploymentId(e.target.value)}
+              >
+                <option value="">Select deployment...</option>
+                {(state.data?.routes ?? []).map((r) => (
+                  <option key={String(r.deployment_id)} value={String(r.deployment_id)}>
+                    {String(r.alias)} ({String(r.engine)})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Test Prompt">
+              <input className="sg-input" value={testPrompt} onChange={(e) => setTestPrompt(e.target.value)} />
+            </Field>
+            <Field label="X-Aimee-Persona (optional)">
+              <input
+                className="sg-input"
+                placeholder="engineer"
+                value={testPersona}
+                onChange={(e) => setTestPersona(e.target.value)}
+              />
+            </Field>
+            <Field label="X-Aimee-Role (optional)">
+              <input
+                className="sg-input"
+                placeholder="operator"
+                value={testRole}
+                onChange={(e) => setTestRole(e.target.value)}
+              />
+            </Field>
+          </div>
+          <Disclosure summary="Aimee project / workspace / cwd context headers (optional)">
+            <div className="sg-form-grid">
+              <Field label="X-Aimee-Project">
+                <input
+                  className="sg-input"
+                  placeholder="smoothllm"
+                  value={testProject}
+                  onChange={(e) => setTestProject(e.target.value)}
+                />
+              </Field>
+              <Field label="X-Aimee-Workspace">
+                <input
+                  className="sg-input"
+                  placeholder="main"
+                  value={testWorkspace}
+                  onChange={(e) => setTestWorkspace(e.target.value)}
+                />
+              </Field>
+              <Field label="X-Aimee-Cwd">
+                <input
+                  className="sg-input"
+                  placeholder="/var/lib/smoothllm"
+                  value={testCwd}
+                  onChange={(e) => setTestCwd(e.target.value)}
+                />
+              </Field>
+            </div>
+          </Disclosure>
+          <Switch
+            checked={useDirect}
+            label="Bypass aimee-native bridge and probe direct engine loopback port"
+            onChange={setUseDirect}
+          />
+          <div className="sg-actions">
+            <Button variant="primary" disabled={!testDeploymentId} onClick={() => void runEndpointTest()}>
+              Send Test Request
+            </Button>
+          </div>
+          {testResult && (
+            <div className="sg-stack">
+              <div className={`sg-banner ${testResult.ok ? "" : "error"}`}>
+                <KeyValue
+                  label="Probe Outcome"
+                  value={`HTTP ${String(testResult.status_code ?? 0)} · ${String(testResult.latency_ms ?? 0)} ms · ${String(testResult.target_url ?? "")}`}
+                  mono
+                />
+              </div>
+              <Disclosure summary="Response preview (redacted)" defaultOpen>
+                <pre className="sg-log-pre">{String(testResult.response_preview ?? "(empty)")}</pre>
+              </Disclosure>
+            </div>
+          )}
+        </div>
       </Panel>
 
       <Panel title="Automation & CLI API Tokens (Bearer)">

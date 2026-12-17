@@ -3,7 +3,7 @@
   "component": "strata",
   "upstream_repo": "https://github.com/Niko1221/Strata",
   "upstream_tag": "v0.2.33",
-  "upstream_commit": "a3b36b2abbf2",
+  "upstream_commit": "4f07a6b1821ddb9f367ed113d68341d7761b1ceb",
   "engine_version": "0.1.83",
   "license": "MIT",
   "license_files": ["LICENSE", "notices/"],

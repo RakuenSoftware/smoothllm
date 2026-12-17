@@ -50,9 +50,9 @@ Status: completed investigation (2026-12-17). Establishes the verified source ba
 
 | Engine | Upstream Repository | Verified Tag / Commit | Date (UTC) | License | Primary Packaging Shape |
 |---|---|---|---|---|---|
-| **llama.cpp** | `github.com/ggml-org/llama.cpp` | `v1.2.0` (`d05926e610ea`) | 2026-12-16 | **MIT** | Single `llama-server` / `llama-bench` binary + `GGML_BACKEND_DL=ON` dynamic backend `.so` plugins |
+| **llama.cpp** | `github.com/ggml-org/llama.cpp` | `v1.2.0` (`7b923e60af99`) | 2026-12-16 | **MIT** | Single `llama-server` / `llama-bench` binary + `GGML_BACKEND_DL=ON` dynamic backend `.so` plugins |
 | **Radiance** | `codeberg.org/StillDeadcode/radiance` | `2.10.1` (`fb0b4a3cfdf4`) | 2026-12-16 | **Apache-2.0** | C++20/HIP core binary + C-ABI `arch/*.so` (63) and per-target kernel `.so` plugins (`libr4d`, `libr3d`, `libr2d`, `libhalo`, `libv20`, `libcdna`, `libgeneric`, `libavx`, `libref`, `libquant`) |
-| **Strata** | `github.com/Niko1221/Strata` | `v0.2.33` (`a3b36b2abbf2`) / engine `0.1.83` | 2026-12-16 | **MIT** | Multi-binary geometry × backend matrix (`strata-engine`, `strata-q4-lite`, `strata-hy4`, `strata-inkling`, `strata-ling32`, plus `strata-control`) |
+| **Strata** | `github.com/Niko1221/Strata` | `v0.2.33` (`4f07a6b1821d`) / engine `0.1.83` | 2026-12-16 | **MIT** | Multi-binary geometry × backend matrix (`strata-engine`, `strata-q4-lite`, `strata-hy4`, `strata-inkling`, `strata-ling32`, plus `strata-control`) |
 
 ### 2.1 llama.cpp Findings
 
@@ -132,7 +132,7 @@ Direct source inspection of `RakuenSoftware/aimee` and `RakuenSoftware/aimee-nat
 
 | Component | Upstream Repository | Verified Tag / Commit | License | Build / Runtime Shape |
 |---|---|---|---|---|
-| **Aimee** | `github.com/RakuenSoftware/aimee` | `v1.2.2` (`43de802e6`) | **AGPL-3.0-only** | Thin C CLI (`aimee`, zero DB linkage), Aimee Server (`:8743` mTLS API, `:8443` SmoothGUI `aimee-runtime-web`), PostgreSQL 18 / `pgvector`, `bekko-a25m` embedder |
+| **Aimee** | `github.com/RakuenSoftware/aimee` | `v1.2.2` (`0fde75a39901`) | **AGPL-3.0-only** | Thin C CLI (`aimee`, zero DB linkage), Aimee Server (`:8743` mTLS API, `:8443` SmoothGUI `aimee-runtime-web`), PostgreSQL 18 / `pgvector`, `bekko-a25m` embedder |
 | **Aimee Native** | `github.com/RakuenSoftware/aimee-native` | `2c1a756` | **AGPL-3.0-only** | Single Rust `1.98.1` launcher (`distribution/launcher`, binary `aimee-native`) serving all three P0 engines (`serve-radiance`, `serve-llamacpp`, `serve-strata`) |
 
 ### 4.1 Multi-Engine Coverage and `SUPPORTED_MODELS` Registry

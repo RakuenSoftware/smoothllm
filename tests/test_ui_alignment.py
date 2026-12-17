@@ -283,5 +283,36 @@ class TestSmoothGUIAlignment(unittest.TestCase):
                         unused.append(f"{tsx.name}: unused import '{local}'")
         self.assertEqual(unused, [], "\n".join(unused))
 
+
+    def test_pr56_end_to_end_gui_workflows_wired(self) -> None:
+        self.assertIn("EventSource", (UI_SRC / "App.tsx").read_text(encoding="utf-8"))
+        models_tsx = (UI_SRC / "pages/ModelsPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("Prepare Strata", models_tsx)
+        self.assertIn("modelCompatibility", models_tsx)
+        self.assertIn("async: true", models_tsx)
+
+        dep_tsx = (UI_SRC / "pages/DeploymentsPage.tsx").read_text(encoding="utf-8")
+        for sym in ("restartDeployment", "cloneDeployment", "deploymentLogs", "mutexGroup", "LogViewer"):
+            self.assertIn(sym, dep_tsx)
+
+        eng_tsx = (UI_SRC / "pages/EnginesPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("rollbackEnginePackages", eng_tsx)
+        self.assertIn("package_snapshots", eng_tsx)
+
+        api_access_tsx = (UI_SRC / "pages/ApiAccessPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("testGatewayEndpoint", api_access_tsx)
+        self.assertIn("X-Aimee-Persona", api_access_tsx)
+
+        bench_tsx = (UI_SRC / "pages/BenchmarksPage.tsx").read_text(encoding="utf-8")
+        for sym in ("benchmarkDetail", "recordBenchmark", "runBenchmark", "candidateCols"):
+            self.assertIn(sym, bench_tsx)
+
+        hw_tsx = (UI_SRC / "pages/HardwarePage.tsx").read_text(encoding="utf-8")
+        self.assertIn("evaluateHeterogeneousAmdGate", hw_tsx)
+
+        sys_tsx = (UI_SRC / "pages/SystemPages.tsx").read_text(encoding="utf-8")
+        self.assertIn("recommendTuples", sys_tsx)
+
+
 if __name__ == "__main__":
     unittest.main()

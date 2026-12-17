@@ -1,8 +1,18 @@
-import React from "react";
-import { Badge, Button, DataTable, KeyValue, PageHeader, Panel, useToast } from "@rakuensoftware/smoothgui";
+import React, { useState } from "react";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  DataTable,
+  EmptyState,
+  KeyValue,
+  PageHeader,
+  Panel,
+  useToast,
+} from "@rakuensoftware/smoothgui";
 import type { Column } from "@rakuensoftware/smoothgui";
-import { api, EngineSummary } from "../api";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { api, EngineSummary, PackageSnapshotItem } from "../api";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 function tierVariant(tier: string): "success" | "info" | "warning" | "neutral" {
   if (tier === "physically_qualified") return "success";
@@ -14,23 +24,53 @@ function tierVariant(tier: string): "success" | "info" | "warning" | "neutral" {
 export function EnginesPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
   const state = usePolledResource(() => api.engines(), 15000);
+  const [rollbackTarget, setRollbackTarget] = useState<PackageSnapshotItem | null>(null);
 
-  const installEngine = async (engineId: string): Promise<void> => {
+  const installEngine = async (
+    engineId: string,
+    action: "install" | "upgrade",
+    dryRun: boolean
+  ): Promise<void> => {
     try {
-      const res = await api.installEnginePackages(engineId, [`smoothllm-backend-${engineId}`], false);
-      toast.success(res.dry_run ? `Dry-run package check passed for ${engineId}` : `Installed ${engineId}`);
+      const res = await api.installEnginePackages(engineId, [`smoothllm-backend-${engineId}`], dryRun, action);
+      toast.success(
+        res.dry_run
+          ? `Dry-run SmoothAPT ${action} verified for ${engineId}`
+          : `Completed SmoothAPT ${action} for ${engineId} (pre-upgrade snapshot recorded)`
+      );
       await state.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
+  const snapCols: Column<PackageSnapshotItem>[] = [
+    { key: "id", label: "Snapshot ID", render: (s) => <span className="sg-mono">{s.id}</span> },
+    { key: "engine", label: "Engine" },
+    { key: "packages", label: "Packages", render: (s) => <span className="sg-mono">{s.packages.join(", ")}</span> },
+    { key: "created_at", label: "Captured (UTC)" },
+    {
+      key: "actions",
+      label: "Rollback",
+      render: (s) => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!mutationsEnabled}
+          onClick={() => setRollbackTarget(s)}
+        >
+          Rollback
+        </Button>
+      ),
+    },
+  ];
+
   return (
     <div className="sg-page">
       <PageHeader
         title="Engines"
         count={state.data?.engines.length ?? 0}
-        status="Four-tier qualification honesty: upstream_supported → package_built → software_verified → physically_qualified"
+        status={formatPollStatus(state, "Four-tier qualification honesty: upstream_supported → package_built → software_verified → physically_qualified")}
       />
 
       {(state.data?.engines ?? []).map((eng: EngineSummary) => {
@@ -56,14 +96,23 @@ export function EnginesPage({ mutationsEnabled }: { mutationsEnabled: boolean })
                   />
                   <Badge label={`Aimee Native: ${eng.capabilities.aimee_native_subcommand}`} variant="info" />
                 </div>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!mutationsEnabled}
-                  onClick={() => void installEngine(eng.engine_id)}
-                >
-                  {eng.installation.installed ? "Upgrade via SmoothAPT" : "Install via SmoothAPT"}
-                </Button>
+                <div className="sg-actions">
+                  <Button
+                    size="sm"
+                    disabled={!mutationsEnabled}
+                    onClick={() => void installEngine(eng.engine_id, eng.installation.installed ? "upgrade" : "install", true)}
+                  >
+                    Dry-Run Plan
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!mutationsEnabled}
+                    onClick={() => void installEngine(eng.engine_id, eng.installation.installed ? "upgrade" : "install", false)}
+                  >
+                    {eng.installation.installed ? "Upgrade via SmoothAPT" : "Install via SmoothAPT"}
+                  </Button>
+                </div>
               </div>
               <KeyValue label="Binary" value={eng.installation.binary_path} mono />
               <KeyValue label="Version" value={eng.installation.version || "not detected"} mono />
@@ -77,6 +126,51 @@ export function EnginesPage({ mutationsEnabled }: { mutationsEnabled: boolean })
           </Panel>
         );
       })}
+
+      <Panel
+        title="Reversible Pre-Upgrade Package Snapshots (ADR-0003)"
+        count={state.data?.package_snapshots?.length ?? 0}
+      >
+        <DataTable
+          columns={snapCols}
+          rows={state.data?.package_snapshots ?? []}
+          rowKey={(s) => s.id}
+          empty={
+            <EmptyState
+              inline
+              message="No engine package snapshots yet. Upgrading or installing an engine via SmoothAPT records a reversible snapshot here."
+            />
+          }
+        />
+      </Panel>
+
+      <ConfirmDialog
+        visible={rollbackTarget !== null}
+        title="Rollback Engine Package & Config Snapshot"
+        message={`Roll back ${rollbackTarget?.engine ?? ""} packages and linked deployment revisions to snapshot ${rollbackTarget?.id ?? ""}?`}
+        confirmText="Rollback"
+        onCancel={() => setRollbackTarget(null)}
+        onConfirm={() => {
+          const snap = rollbackTarget;
+          setRollbackTarget(null);
+          if (!snap) return;
+          void api
+            .rollbackEnginePackages(snap.engine, {
+              snapshot_id: snap.id,
+              rollback_deployments: true,
+              dry_run: false,
+            })
+            .then((res) => {
+              toast.success(
+                res.dry_run
+                  ? `Dry-run rollback validated for ${snap.engine}`
+                  : `Rolled back ${snap.engine} to snapshot ${snap.id}`
+              );
+              return state.refresh();
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        }}
+      />
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import React, { useState } from "react";
-import { Badge, Button, DataTable, Disclosure, PageHeader, Panel, useToast } from "@rakuensoftware/smoothgui";
+import { Badge, Button, DataTable, Disclosure, Field, PageHeader, Panel, Switch, useToast } from "@rakuensoftware/smoothgui";
 import type { Column } from "@rakuensoftware/smoothgui";
 import { api, InventoryDevice } from "../api";
 import { ResourceMeter } from "../components/ResourceMeter";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 export function HardwarePage(): React.JSX.Element {
   const toast = useToast();
@@ -15,6 +15,14 @@ export function HardwarePage(): React.JSX.Element {
     10000
   );
   const [hetPlan, setHetPlan] = useState<Record<string, unknown> | null>(null);
+  const [gateResult, setGateResult] = useState<Record<string, unknown> | null>(null);
+  const [hipAbiPassed, setHipAbiPassed] = useState(false);
+  const [p2pPassed, setP2pPassed] = useState(false);
+  const [det3xPassed, setDet3xPassed] = useState(false);
+  const [longCtxPassed, setLongCtxPassed] = useState(false);
+  const [soakZeroHangs, setSoakZeroHangs] = useState(false);
+  const [overheadGib, setOverheadGib] = useState(1.0);
+  const [soakHours, setSoakHours] = useState(0);
 
   const cols: Column<InventoryDevice>[] = [
     { key: "device_id", label: "PCI BDF", render: (d) => <span className="sg-mono">{d.device_id}</span> },
@@ -58,12 +66,29 @@ export function HardwarePage(): React.JSX.Element {
     }
   };
 
+  const runMi50Gate = async (): Promise<void> => {
+    try {
+      const res = await api.evaluateHeterogeneousAmdGate({
+        same_process_hip_abi_passed: hipAbiPassed,
+        p2p_dma_matrix_passed: p2pPassed,
+        determinism_3x_passed: det3xPassed,
+        max_overhead_gib_per_gpu: overheadGib,
+        six_x_512k_q8_passed: longCtxPassed,
+        soak_hours: soakHours,
+        soak_zero_hangs: soakZeroHangs,
+      });
+      setGateResult(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="sg-page">
       <PageHeader
         title="Hardware & Topology"
         count={devs.length}
-        status="Read-only PCI BDF observations; unavailable counters stay unknown rather than zero."
+        status={formatPollStatus(state, "Read-only PCI BDF observations; unavailable counters stay unknown rather than zero.")}
       />
 
       {isMixedAmd && (
@@ -94,7 +119,7 @@ export function HardwarePage(): React.JSX.Element {
       </Panel>
 
       {amdDevs.length > 0 && (
-        <Panel title="Heterogeneous AMD Planner (ADR-0006)">
+        <Panel title="Heterogeneous AMD Planner & MI50 Expansion Gate (ADR-0006)">
           <div className="sg-stack">
             <div className="sg-actions">
               <Button size="sm" onClick={() => void runHetPlan()}>
@@ -106,6 +131,50 @@ export function HardwarePage(): React.JSX.Element {
                 <pre className="sg-log-pre">{JSON.stringify(hetPlan, null, 2)}</pre>
               </Disclosure>
             )}
+            <Disclosure summary="Evaluate MI50 Expansion Go/No-Go Gate (2× XTX + 1× MI50)">
+              <div className="sg-stack">
+                <div className="sg-form-grid">
+                  <Switch checked={hipAbiPassed} label="Same-process gfx1100 + gfx906 HIP ABI passed" onChange={setHipAbiPassed} />
+                  <Switch checked={p2pPassed} label="Bidirectional P2P/DMA matrix passed" onChange={setP2pPassed} />
+                  <Switch checked={det3xPassed} label="3-repeat greedy determinism passed" onChange={setDet3xPassed} />
+                  <Switch checked={longCtxPassed} label="6 × 512K Q8 KV long-context passed" onChange={setLongCtxPassed} />
+                  <Switch checked={soakZeroHangs} label="24h soak completed with zero AMDKFD hangs" onChange={setSoakZeroHangs} />
+                  <Field label="Measured Overhead (GiB/GPU, target <= 1.0)">
+                    <input
+                      className="sg-input"
+                      type="number"
+                      step="0.05"
+                      value={overheadGib}
+                      onChange={(e) => setOverheadGib(Number(e.target.value) || 0)}
+                    />
+                  </Field>
+                  <Field label="Soak Duration (hours, target >= 24)">
+                    <input
+                      className="sg-input"
+                      type="number"
+                      step="1"
+                      value={soakHours}
+                      onChange={(e) => setSoakHours(Number(e.target.value) || 0)}
+                    />
+                  </Field>
+                </div>
+                <div className="sg-actions">
+                  <Button size="sm" variant="primary" onClick={() => void runMi50Gate()}>
+                    Evaluate MI50 Go/No-Go Gate
+                  </Button>
+                </div>
+                {gateResult && (
+                  <div className={`sg-banner ${gateResult.approved_for_additional_mi50 ? "" : "warn"}`}>
+                    Gate verdict:{" "}
+                    <strong>
+                      {gateResult.approved_for_additional_mi50
+                        ? "APPROVED for additional MI50 (physically_qualified)"
+                        : "HOLD — physical qualification criteria incomplete (software_verified)"}
+                    </strong>
+                  </div>
+                )}
+              </div>
+            </Disclosure>
           </div>
         </Panel>
       )}

@@ -3,7 +3,7 @@
   "component": "llamacpp",
   "upstream_repo": "https://github.com/ggml-org/llama.cpp",
   "upstream_tag": "v1.2.0",
-  "upstream_commit": "d05926e610ea",
+  "upstream_commit": "7b923e60af99239b876f33c192b736623ab573cf",
   "license": "MIT",
   "license_files": ["LICENSE"],
   "architecture": "amd64",

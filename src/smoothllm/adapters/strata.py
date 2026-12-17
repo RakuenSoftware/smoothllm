@@ -231,7 +231,7 @@ class StrataAdapter:
                 )
                 continue
             geoms = install.plugins.get(backend, ())
-            tier: QualificationTier = "package_built" if geoms else "upstream_supported"
+            tier: QualificationTier = "package_built" if (install.installed and geoms) else "upstream_supported"
             if tier == "package_built" and highest == "upstream_supported":
                 highest = "package_built"
             entries.append(

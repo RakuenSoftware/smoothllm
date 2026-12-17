@@ -209,9 +209,9 @@ class RadianceAdapter:
             has_plugin = plugin in installed_kernels
             if dev.arch == "gfx1100" and install.installed and has_plugin:
                 tier: QualificationTier = "physically_qualified"
-            elif dev.arch == "gfx906" and has_plugin and host.therock_root.is_dir():
+            elif dev.arch == "gfx906" and install.installed and has_plugin and host.therock_root.is_dir():
                 tier = "software_verified"
-            elif has_plugin:
+            elif install.installed and has_plugin:
                 tier = "package_built"
             else:
                 tier = "upstream_supported"
@@ -240,7 +240,11 @@ class RadianceAdapter:
                     backend="therock-hip",
                     device_arch="gfx1100+gfx906",
                     feature="heterogeneous_tp2_ep3",
-                    qualification_tier="software_verified" if host.therock_root.is_dir() else "upstream_supported",
+                    qualification_tier=(
+                        "software_verified"
+                        if (install.installed and host.therock_root.is_dir())
+                        else "upstream_supported"
+                    ),
                     notes="Decoupled TP (RDNA3) + EP (RDNA3 + MI50) pending bare-metal MI50 qualification",
                 )
             )
@@ -344,7 +348,9 @@ class RadianceAdapter:
 
         dev_map = host.devices_by_id()
         pool_devs = [dev_map[d] for d in intent.device_pool if d in dev_map]
-        num_experts = int(meta.get("num_local_experts") or meta.get("expert_count") or 0)
+        num_experts = int(
+            meta.get("num_local_experts") or meta.get("expert_count") or meta.get("num_experts") or 0
+        )
         is_moe = num_experts > 1
 
         # Split trunk vs routed expert weight bytes for MoE models
@@ -354,7 +360,7 @@ class RadianceAdapter:
         # Recurrent/DeltaNet state + Aimee Native prefix cache & checkpoint slots
         recurrent_total = (
             int(meta.get("num_hidden_layers", 48)) * 4 * 1024 * 1024 * intent.max_num_seqs
-            if aimee_match.is_hybrid_deltanet or meta.get("has_gated_deltanet")
+            if aimee_match.is_hybrid_deltanet or meta.get("has_gated_deltanet") or meta.get("has_deltanet")
             else 0
         )
         prefix_cache_mib = 0
@@ -530,7 +536,9 @@ class RadianceAdapter:
         het = None
         if pool_devs:
             meta = dict(model.metadata)
-            num_experts = int(meta.get("num_local_experts") or meta.get("expert_count") or 0)
+            num_experts = int(
+                meta.get("num_local_experts") or meta.get("expert_count") or meta.get("num_experts") or 0
+            )
             trunk_bytes = sum(d.weights_bytes for d in plan.per_device)
             kv_bytes = sum(d.kv_cache_bytes for d in plan.per_device)
             expert_bytes = sum(d.resident_experts_bytes for d in plan.per_device)

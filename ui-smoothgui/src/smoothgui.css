@@ -170,3 +170,18 @@
   align-items: center;
   gap: 0.65rem;
 }
+
+/* Mobile responsive override for SmoothGUI 0.13.0 AppShell sidebar width bug (M0-GUI-AUDIT §3 #2). */
+@media (max-width: 768px) {
+  .sidebar:not(.expanded) {
+    width: 56px;
+  }
+  .sidebar:not(.expanded) .nav-label,
+  .sidebar:not(.expanded) .section-label,
+  .sidebar:not(.expanded) .logo-full {
+    display: none;
+  }
+  .content {
+    padding: 18px 14px;
+  }
+}

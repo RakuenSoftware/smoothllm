@@ -60,3 +60,21 @@ export function usePolledResource<T>(
 
   return { data, loading, error, lastUpdated, stale, refresh };
 }
+
+/**
+ * Formats a consistent PageHeader status string with explicit stale-sample annotation (ADR-0005).
+ */
+export function formatPollStatus(
+  state: Pick<PolledState<unknown>, "stale" | "error" | "lastUpdated" | "loading">,
+  summary?: string
+): string {
+  if (state.stale) {
+    const stamp = state.lastUpdated ? ` · last updated ${state.lastUpdated.toLocaleTimeString()}` : "";
+    return `Stale sample (${state.error ?? "retrying"})${stamp}`;
+  }
+  if (state.lastUpdated) {
+    const updated = `Updated ${state.lastUpdated.toLocaleTimeString()}`;
+    return summary ? `${summary} · ${updated}` : updated;
+  }
+  return summary ?? "Loading...";
+}

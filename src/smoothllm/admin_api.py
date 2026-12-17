@@ -17,6 +17,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from dataclasses import asdict, dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,7 +55,7 @@ from smoothllm.auth import (
 from smoothllm.engine_recommend import recommend_engine_for_model
 from smoothllm.gate import evaluate_qualification_gate
 from smoothllm.heterogeneous_amd import evaluate_mi50_expansion_gate, plan_heterogeneous_amd
-from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET, HostCtlClient, validate_apt_package
+from smoothllm.hostctl import DEFAULT_HOSTCTL_SOCKET, HostCtlClient, validate_apt_package, validate_apt_package_spec
 from smoothllm.inventory import discover_inventory
 from smoothllm.manifest import build_runtime_manifest
 from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT, ModelLibrary
@@ -132,6 +134,7 @@ class AdminConfig:
     engine_registry: EngineRegistry | None = None
     host_inventory_override: HostInventory | None = None
     active_units_override: set[str] | None = None
+    schedule_poll_interval_s: float = 0.0
 
 
 def _load_all_tuples(tuples_dir: Path) -> dict[str, dict[str, Any]]:
@@ -231,6 +234,7 @@ class SmoothLLMAdminServer(ThreadingHTTPServer):
             self.store,
             models_root=models_root,
             artifacts_root=artifacts_root,
+            registry=self.registry,
             aimee_native_installed=config.aimee_native_bin.is_file(),
         )
         self.scheduler = DeploymentScheduler(
@@ -238,7 +242,23 @@ class SmoothLLMAdminServer(ThreadingHTTPServer):
             self.registry,
             hostctl=self.hostctl,
             sleep_inhibit_path=sleep_inhibit_path,
+            wait_upstream_ready_s=(
+                15.0 if config.state_db_path is not None and config.active_units_override is None else 0.0
+            ),
         )
+        self.scheduler.sync_sleep_state()
+        self._schedule_stop = threading.Event()
+        self._schedule_thread: threading.Thread | None = None
+        if config.schedule_poll_interval_s > 0:
+            interval = max(1.0, float(config.schedule_poll_interval_s))
+            def _sched_loop() -> None:
+                while not self._schedule_stop.wait(interval):
+                    try:
+                        self.scheduler.reconcile_schedules(self.current_host_inventory(), actor="scheduler")
+                    except Exception:
+                        pass
+            self._schedule_thread = threading.Thread(target=_sched_loop, daemon=True)
+            self._schedule_thread.start()
         super().__init__((config.host, config.port), _AdminRequestHandler)
 
     @staticmethod
@@ -298,6 +318,10 @@ class SmoothLLMAdminServer(ThreadingHTTPServer):
         )
 
     def server_close(self) -> None:
+        self._schedule_stop.set()
+        if self._schedule_thread is not None:
+            self._schedule_thread.join(timeout=2.0)
+            self._schedule_thread = None
         super().server_close()
         if self._temp_dir is not None:
             self._temp_dir.cleanup()
@@ -659,6 +683,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 {
                     "engines": engines_out,
                     "legacy_radiance": legacy_rad,
+                    "package_snapshots": self.server.store.list_package_snapshots(limit=25),
                 },
             )
             return
@@ -748,6 +773,44 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/api/v1/deployments/") and path.endswith("/health"):
+            dep_id = path[len("/api/v1/deployments/") : -len("/health")].strip("/")
+            if "/" in dep_id or not dep_id:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+                return
+            try:
+                res = self.server.scheduler.probe_deployment_health(dep_id)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path.startswith("/api/v1/deployments/") and path.endswith("/logs"):
+            dep_id = path[len("/api/v1/deployments/") : -len("/logs")].strip("/")
+            if "/" in dep_id or not dep_id:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+                return
+            try:
+                lines_n = int(query.get("lines", ["100"])[0])
+            except ValueError:
+                lines_n = 100
+            try:
+                res = self.server.scheduler.get_deployment_logs(dep_id, lines=lines_n)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/api/v1/packages/snapshots":
+            eng_filter = query.get("engine", [None])[0]
+            self._send_json(
+                HTTPStatus.OK,
+                {"snapshots": self.server.store.list_package_snapshots(engine=eng_filter, limit=50)},
+            )
+            return
+
         if path.startswith("/api/v1/deployments/"):
             dep_id = path[len("/api/v1/deployments/") :].strip("/")
             if "/" in dep_id:
@@ -822,18 +885,70 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not op:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"operation '{op_id}' not found"})
                 return
-            log_text = ""
-            if op.get("log_path") and Path(op["log_path"]).is_file():
-                log_text = _redact_log_text(Path(op["log_path"]).read_text(encoding="utf-8", errors="replace"))
-            else:
-                log_text = _redact_log_text(
-                    f"[{op['updated_at']}] {op['kind']} ({op['state']}): {op['progress_message']}\n"
-                    + (f"ERROR {op['error_code']}: {op['error_summary']}\n" if op.get("error_summary") else "")
+
+            def _read_op_log(current_op: dict[str, Any]) -> str:
+                if current_op.get("log_path") and Path(current_op["log_path"]).is_file():
+                    return _redact_log_text(
+                        Path(current_op["log_path"]).read_text(encoding="utf-8", errors="replace")
+                    )
+                return _redact_log_text(
+                    f"[{current_op['updated_at']}] {current_op['kind']} ({current_op['state']}): {current_op['progress_message']}\n"
+                    + (
+                        f"ERROR {current_op['error_code']}: {current_op['error_summary']}\n"
+                        if current_op.get("error_summary")
+                        else ""
+                    )
                 )
-            self._send_json(
-                HTTPStatus.OK,
-                {"operation_id": op_id, "redacted": True, "logs": log_text},
+
+            stream_param = query.get("stream", [""])[0].strip().lower()
+            accept_hdr = self.headers.get("Accept", "").lower()
+            stream_mode = stream_param in ("1", "true", "yes") or (
+                "text/event-stream" in accept_hdr and stream_param not in ("0", "false", "no")
             )
+            if not stream_mode:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"operation_id": op_id, "redacted": True, "logs": _read_op_log(op)},
+                )
+                return
+
+            max_ticks = min(60, max(1, int(query.get("ticks", ["5"])[0])))
+            interval_s = min(10.0, max(0.05, float(query.get("interval", ["1"])[0])))
+            self.send_response(int(HTTPStatus.OK))
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            prev_text = ""
+            try:
+                for tick in range(max_ticks):
+                    cur_op = self.server.store.get_operation(op_id) or op
+                    cur_text = _read_op_log(cur_op)
+                    delta = cur_text[len(prev_text) :] if cur_text.startswith(prev_text) else cur_text
+                    prev_text = cur_text
+                    payload = {
+                        "operation_id": op_id,
+                        "state": cur_op["state"],
+                        "redacted": True,
+                        "logs": cur_text,
+                        "delta": delta,
+                    }
+                    self.wfile.write(
+                        f"event: log\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode("utf-8")
+                    )
+                    self.wfile.flush()
+                    terminal = cur_op["state"] in ("succeeded", "failed", "cancelled")
+                    if terminal or tick + 1 >= max_ticks:
+                        done_payload = {"operation_id": op_id, "state": cur_op["state"]}
+                        self.wfile.write(
+                            f"event: done\ndata: {json.dumps(done_payload, separators=(',', ':'))}\n\n".encode("utf-8")
+                        )
+                        self.wfile.flush()
+                        break
+                    time.sleep(interval_s)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
             return
 
         if path.startswith("/api/v1/operations/"):
@@ -845,33 +960,66 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"operation": op})
             return
 
-        # SSE stream (ADR-0001 §3)
+        # SSE stream (ADR-0001 §3): single snapshot by default, streaming when ?stream=1
         if path == "/api/v1/events":
-            payload = {
-                "operations": self.server.store.list_operations(limit=25),
-                "deployments": self.server.store.list_deployments(),
-                "sleep_inhibition": compute_sleep_inhibition(self.server.store),
-            }
-            chunk = f"event: snapshot\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode(
-                "utf-8"
-            )
+            stream_mode = query.get("stream", ["0"])[0] in ("1", "true", "yes")
+            max_ticks = min(60, max(1, int(query.get("ticks", ["5"])[0]))) if stream_mode else 1
+            interval_s = min(10.0, max(0.05, float(query.get("interval", ["2"])[0]))) if stream_mode else 0.0
+
+            def _snapshot_bytes() -> bytes:
+                payload = {
+                    "operations": self.server.store.list_operations(limit=25),
+                    "deployments": self.server.store.list_deployments(),
+                    "sleep_inhibition": compute_sleep_inhibition(self.server.store),
+                }
+                return f"event: snapshot\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode("utf-8")
+
+            if not stream_mode:
+                chunk = _snapshot_bytes()
+                self.send_response(int(HTTPStatus.OK))
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                return
+
             self.send_response(int(HTTPStatus.OK))
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
-            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(chunk)
-            self.wfile.flush()
+            try:
+                for tick in range(max_ticks):
+                    self.wfile.write(_snapshot_bytes())
+                    self.wfile.flush()
+                    if tick + 1 < max_ticks:
+                        time.sleep(interval_s)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
             return
 
         # First-class Aimee & Aimee Native (ADR-0007)
         if path == "/api/v1/aimee":
             enr = self.server.store.get_aimee_enrollment()
+            mtls_override: dict[str, Any] | None = None
+            if self.server.hostctl.is_available():
+                try:
+                    hres = self.server.hostctl.call(
+                        {"action": "verify_aimee_mtls", "profile_dir": enr.get("profile_dir")}
+                    )
+                    if hres.get("ok"):
+                        mtls_override = {k: v for k, v in hres.items() if k != "ok"}
+                except Exception:
+                    mtls_override = None
             status = inspect_aimee_status(
                 enrollment=enr,
                 aimee_cli_bin=self.server.config.aimee_cli_bin,
                 aimee_native_bin=self.server.config.aimee_native_bin,
+                mtls_override=mtls_override,
             )
             bridges = [
                 {
@@ -956,6 +1104,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             "/api/v1/recommendations/engine",
             "/api/v1/hardware/heterogeneous-amd/plan",
             "/api/v1/hardware/heterogeneous-amd/gate",
+            "/api/v1/gateway/test",
             "/api/v1/auth/logout",
         )
         principal = self._authenticate(is_mutation=not is_readonly_post)
@@ -983,7 +1132,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 else:
                     raise KeyError(f"model '{intent.model_id}' not found")
                 host = self.server.current_host_inventory()
-                res = self.server.scheduler.preview_deployment(intent, model, host)
+                res = self.server.scheduler.preview_deployment(
+                    intent, model, host, mutex_group=str(body.get("mutex_group") or "")
+                )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 return
@@ -1007,17 +1158,22 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{model_id}' not found"})
                 return
             host = self.server.current_host_inventory()
-            res = recommend_engine_for_model(
-                store=self.server.store,
-                registry=self.server.registry,
-                model=model,
-                host=host,
-                device_pool=body.get("device_pool"),
-                max_tokens_per_seq=int(body.get("max_tokens_per_seq") or 8192),
-                max_num_seqs=int(body.get("max_num_seqs") or 1),
-                kv_cache_dtype=str(body.get("kv_cache_dtype") or "q8_0"),
-                manual_override_engine=body.get("manual_override_engine"),
-            )
+            try:
+                res = recommend_engine_for_model(
+                    store=self.server.store,
+                    registry=self.server.registry,
+                    model=model,
+                    host=host,
+                    device_pool=body.get("device_pool"),
+                    max_tokens_per_seq=int(body.get("max_tokens_per_seq") or 8192),
+                    max_num_seqs=int(body.get("max_num_seqs") or 1),
+                    kv_cache_dtype=str(body.get("kv_cache_dtype") or "q8_0"),
+                    preference=str(body.get("preference") or "throughput"),
+                    manual_override_engine=body.get("manual_override_engine"),
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -1080,6 +1236,86 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, evaluate_mi50_expansion_gate(body))
             return
 
+        if path == "/api/v1/gateway/test":
+            body = self._read_json_body()
+            if body is None:
+                return
+            dep_id = str(body.get("deployment_id") or "").strip()
+            dep = self.server.store.get_deployment(dep_id) if dep_id else None
+            if not dep:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
+                return
+            cfg = dep.get("config") or {}
+            port = int(cfg.get("listen_port") or 8081)
+            an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
+            an_enabled = bool(an_cfg.get("enabled"))
+            an_port = int(an_cfg.get("listen_port") or (port + 100))
+            use_direct = bool(body.get("use_direct", False))
+            target_port = port if (use_direct or not an_enabled) else an_port
+            url = f"http://127.0.0.1:{target_port}/v1/chat/completions"
+            prompt_text = str(body.get("prompt") or "Reply with OK.")[:512]
+            req_payload = {
+                "model": dep["alias"],
+                "messages": [{"role": "user", "content": prompt_text}],
+                "max_tokens": min(64, max(1, int(body.get("max_tokens") or 16))),
+                "stream": False,
+            }
+            req_headers: dict[str, str] = {"Content-Type": "application/json"}
+            for field_name, header_name, max_len in (
+                ("persona", "X-Aimee-Persona", 128),
+                ("role", "X-Aimee-Role", 128),
+                ("project", "X-Aimee-Project", 128),
+                ("workspace", "X-Aimee-Workspace", 256),
+                ("cwd", "X-Aimee-Cwd", 512),
+            ):
+                val = body.get(field_name)
+                if isinstance(val, str):
+                    cleaned = val.replace("\r", "").replace("\n", "").strip()
+                    if cleaned:
+                        req_headers[header_name] = cleaned[:max_len]
+            t0 = time.monotonic()
+            import urllib.error as _uerr
+            import urllib.request as _ureq
+            try:
+                req = _ureq.Request(
+                    url,
+                    data=json.dumps(req_payload).encode("utf-8"),
+                    headers=req_headers,
+                    method="POST",
+                )
+                with _ureq.urlopen(req, timeout=5.0) as resp:
+                    status_code = int(getattr(resp, "status", 200))
+                    raw_out = resp.read(4096).decode("utf-8", errors="replace")
+                ok_probe = 200 <= status_code < 300
+            except _uerr.HTTPError as exc:
+                try:
+                    status_code = int(exc.code)
+                    raw_out = exc.read(2048).decode("utf-8", errors="replace")
+                finally:
+                    exc.close()
+                ok_probe = False
+            except OSError as exc:
+                status_code = 0
+                raw_out = str(exc)
+                ok_probe = False
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": ok_probe,
+                    "deployment_id": dep_id,
+                    "alias": dep["alias"],
+                    "target_url": url,
+                    "via_aimee_native": an_enabled and not use_direct,
+                    "status_code": status_code,
+                    "fail_closed_503": status_code == 503,
+                    "latency_ms": latency_ms,
+                    "forwarded_headers": [k for k in req_headers if k.startswith("X-Aimee-")],
+                    "response_preview": _redact_log_text(raw_out[:1024]),
+                },
+            )
+            return
+
         # Route existence check before mutation guard (keeps unknown POST -> 404 per test_admin.py)
         known_mutating = self._match_mutating_post(path)
         if not known_mutating:
@@ -1127,7 +1363,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CREATED, {**meta, "token": raw_tok})
             return
 
-        # Engines install via hostctl
+        # Engines install / upgrade via hostctl with pre-upgrade SQLite snapshot (ADR-0003 §3)
         if path.startswith("/api/v1/engines/") and path.endswith("/install"):
             eng_id = path[len("/api/v1/engines/") : -len("/install")].strip("/")
             pkgs = body.get("packages") or [f"smoothllm-backend-{eng_id}"]
@@ -1138,6 +1374,14 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except (PermissionError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            dep_revs = {
+                d["id"]: int(d["revision"])
+                for d in self.server.store.list_deployments()
+                if d["engine"] == eng_id
+            }
+            art_ids = [
+                a["id"] for a in self.server.store.list_artifacts() if a["engine"] == eng_id
+            ]
             if dry_run or not self.server.hostctl.is_available():
                 self._send_json(
                     HTTPStatus.OK,
@@ -1146,10 +1390,23 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                         "dry_run": True,
                         "action": subaction,
                         "packages": validated,
+                        "would_snapshot_deployments": dep_revs,
+                        "would_snapshot_artifacts": art_ids,
                         "hostctl_available": self.server.hostctl.is_available(),
                     },
                 )
                 return
+            ver_res = self.server.hostctl.call({"action": "dpkg_versions", "packages": validated})
+            prev_versions = ver_res.get("versions") if isinstance(ver_res.get("versions"), dict) else {}
+            snapshot = self.server.store.create_package_snapshot(
+                engine=eng_id,
+                packages=validated,
+                package_versions=prev_versions,
+                deployment_revisions=dep_revs,
+                artifact_ids=art_ids,
+                notes=f"Pre-{subaction} snapshot",
+                actor=principal.actor,
+            )
             res = self.server.hostctl.call(
                 {"action": "apt", "subaction": subaction, "packages": validated, "dry_run": False}
             )
@@ -1161,9 +1418,78 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 target_id=eng_id,
                 dry_run=dry_run,
                 outcome="ok" if res.get("ok") else "failed",
-                detail={"packages": validated},
+                detail={"packages": validated, "snapshot_id": snapshot["id"]},
             )
-            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR, res)
+            self._send_json(
+                HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR,
+                {**res, "snapshot": snapshot},
+            )
+            return
+
+        # Engine package + config atomic rollback from SQLite snapshot (ADR-0003 §3)
+        if path.startswith("/api/v1/engines/") and path.endswith("/rollback"):
+            eng_id = path[len("/api/v1/engines/") : -len("/rollback")].strip("/")
+            dry_run = bool(body.get("dry_run", False))
+            snap_id = body.get("snapshot_id")
+            if snap_id:
+                snap = self.server.store.get_package_snapshot(str(snap_id))
+            else:
+                snaps = self.server.store.list_package_snapshots(engine=eng_id, limit=1)
+                snap = snaps[0] if snaps else None
+            if not snap:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": f"no package snapshot found for engine '{eng_id}'"},
+                )
+                return
+            pkg_versions = snap.get("package_versions") or {}
+            raw_specs = [f"{p}={v}" for p, v in sorted(pkg_versions.items()) if v] or list(snap.get("packages") or [])
+            try:
+                specs = [validate_apt_package_spec(s) for s in raw_specs]
+            except (PermissionError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            rollback_deps = bool(body.get("rollback_deployments", True))
+            if dry_run or not self.server.hostctl.is_available():
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "snapshot": snap,
+                        "rollback_specs": specs,
+                        "would_rollback_deployments": snap.get("deployment_revisions") if rollback_deps else {},
+                        "hostctl_available": self.server.hostctl.is_available(),
+                    },
+                )
+                return
+            res = self.server.hostctl.call(
+                {"action": "apt", "subaction": "rollback", "packages": specs, "dry_run": False}
+            )
+            rolled_back_deps: list[str] = []
+            if res.get("ok") and rollback_deps:
+                for dep_id, rev in (snap.get("deployment_revisions") or {}).items():
+                    try:
+                        self.server.store.rollback_deployment(
+                            str(dep_id), target_revision=int(rev), actor=principal.actor
+                        )
+                        rolled_back_deps.append(str(dep_id))
+                    except (KeyError, ValueError):
+                        pass
+            self.server.store.invalidate_capabilities_cache(eng_id)
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="engine.rollback",
+                target_id=eng_id,
+                dry_run=dry_run,
+                outcome="ok" if res.get("ok") else "failed",
+                detail={"snapshot_id": snap["id"], "specs": specs, "rolled_back_deployments": rolled_back_deps},
+            )
+            self._send_json(
+                HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR,
+                {**res, "snapshot": snap, "rolled_back_deployments": rolled_back_deps},
+            )
             return
 
         # Models import / download / prepare / artifacts reclaim
@@ -1188,41 +1514,143 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/models/download":
+            dry_run = bool(body.get("dry_run", False))
+            run_async = bool(body.get("async", False)) and not dry_run
+            source_uri = str(body.get("source_uri") or "")
+            revision = str(body.get("revision") or "main")
+            if run_async:
+                try:
+                    self.server.models.download_model(source_uri, revision=revision, dry_run=True)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                op = self.server.store.create_operation(
+                    kind="download",
+                    target_id=source_uri,
+                    state="queued",
+                    progress_message=f"Queued download for {source_uri}",
+                )
+                self.server.scheduler.sync_sleep_state()
+
+                def _bg_download() -> None:
+                    try:
+                        self.server.scheduler.sync_sleep_state()
+                        self.server.models.download_model(
+                            source_uri,
+                            name=body.get("name"),
+                            revision=revision,
+                            license_name=str(body.get("license") or ""),
+                            hf_token=body.get("hf_token"),
+                            expected_sha256=body.get("expected_sha256"),
+                            extra_metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+                            dry_run=False,
+                            operation_id=op["id"],
+                        )
+                    except Exception as exc:
+                        cur = self.server.store.get_operation(op["id"])
+                        if cur and cur["state"] not in ("failed", "cancelled"):
+                            self.server.store.update_operation(
+                                op["id"], state="failed", error_code="download_error", error_summary=str(exc)
+                            )
+                    finally:
+                        self.server.scheduler.sync_sleep_state()
+
+                threading.Thread(target=_bg_download, daemon=True).start()
+                self.server.store.record_audit_event(
+                    actor=principal.actor,
+                    source="api",
+                    action="model.download.queued",
+                    target_id=source_uri,
+                )
+                self._send_json(HTTPStatus.ACCEPTED, {"operation": op, "queued": True})
+                return
             try:
                 res = self.server.models.download_model(
-                    str(body.get("source_uri") or ""),
+                    source_uri,
                     name=body.get("name"),
-                    revision=str(body.get("revision") or "main"),
+                    revision=revision,
                     license_name=str(body.get("license") or ""),
                     hf_token=body.get("hf_token"),
                     expected_sha256=body.get("expected_sha256"),
                     extra_metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
-                    dry_run=bool(body.get("dry_run", False)),
+                    dry_run=dry_run,
                 )
             except (ValueError, OSError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.scheduler.sync_sleep_state()
             self.server.store.record_audit_event(
                 actor=principal.actor,
                 source="api",
                 action="model.download",
-                target_id=str(body.get("source_uri") or ""),
-                dry_run=bool(body.get("dry_run", False)),
+                target_id=source_uri,
+                dry_run=dry_run,
             )
             self._send_json(HTTPStatus.OK, res)
             return
 
         if path.startswith("/api/v1/models/") and path.endswith("/prepare"):
             model_id = path[len("/api/v1/models/") : -len("/prepare")].strip("/")
+            dry_run = bool(body.get("dry_run", False))
+            run_async = bool(body.get("async", False)) and not dry_run
+            eng_name = str(body.get("engine") or "radiance")
+            quant = str(body.get("quantization") or "q8_0")
+            arch = str(body.get("target_arch") or "gfx1100")
+            conv_ver = str(body.get("converter_version") or "1")
+            opts = body.get("options") if isinstance(body.get("options"), dict) else None
+            if run_async:
+                if not self.server.store.get_model(model_id):
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{model_id}' not found"})
+                    return
+                op = self.server.store.create_operation(
+                    kind="convert",
+                    target_id=model_id,
+                    state="queued",
+                    progress_message=f"Queued {eng_name} artifact preparation for {model_id}",
+                )
+                self.server.scheduler.sync_sleep_state()
+
+                def _bg_prepare() -> None:
+                    try:
+                        self.server.scheduler.sync_sleep_state()
+                        self.server.models.prepare_artifact(
+                            model_id,
+                            engine=eng_name,
+                            quantization=quant,
+                            target_arch=arch,
+                            converter_version=conv_ver,
+                            options=opts,
+                            dry_run=False,
+                            operation_id=op["id"],
+                        )
+                    except Exception as exc:
+                        cur = self.server.store.get_operation(op["id"])
+                        if cur and cur["state"] not in ("failed", "cancelled"):
+                            self.server.store.update_operation(
+                                op["id"], state="failed", error_code="conversion_failed", error_summary=str(exc)
+                            )
+                    finally:
+                        self.server.scheduler.sync_sleep_state()
+
+                threading.Thread(target=_bg_prepare, daemon=True).start()
+                self.server.store.record_audit_event(
+                    actor=principal.actor,
+                    source="api",
+                    action="model.prepare.queued",
+                    target_id=model_id,
+                    detail={"engine": eng_name},
+                )
+                self._send_json(HTTPStatus.ACCEPTED, {"operation": op, "queued": True})
+                return
             try:
                 res = self.server.models.prepare_artifact(
                     model_id,
-                    engine=str(body.get("engine") or "radiance"),
-                    quantization=str(body.get("quantization") or "q8_0"),
-                    target_arch=str(body.get("target_arch") or "gfx1100"),
-                    converter_version=str(body.get("converter_version") or "1"),
-                    options=body.get("options") if isinstance(body.get("options"), dict) else None,
-                    dry_run=bool(body.get("dry_run", False)),
+                    engine=eng_name,
+                    quantization=quant,
+                    target_arch=arch,
+                    converter_version=conv_ver,
+                    options=opts,
+                    dry_run=dry_run,
                 )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
@@ -1230,13 +1658,14 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.scheduler.sync_sleep_state()
             self.server.store.record_audit_event(
                 actor=principal.actor,
                 source="api",
                 action="model.prepare",
                 target_id=model_id,
-                dry_run=bool(body.get("dry_run", False)),
-                detail={"engine": str(body.get("engine") or "radiance")},
+                dry_run=dry_run,
+                detail={"engine": eng_name},
             )
             self._send_json(HTTPStatus.OK, res)
             return
@@ -1261,8 +1690,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 if not model_dict:
                     raise KeyError(f"model '{intent.model_id}' not found")
                 host = self.server.current_host_inventory()
+                mutex_group = str(body.get("mutex_group") or "").strip()
                 preview = self.server.scheduler.preview_deployment(
-                    intent, ModelRecord.from_dict(model_dict), host
+                    intent, ModelRecord.from_dict(model_dict), host, mutex_group=mutex_group
                 )
                 if not preview["launch_spec"]["valid"]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid deployment config", **preview})
@@ -1279,6 +1709,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "quantization": intent.quantization,
                     "aimee_native": preview["resource_plan"]["aimee_native_policy"],
                     "extra_options": intent.extra_options,
+                    **({"mutex_group": mutex_group} if mutex_group else {}),
                 }
                 dep = self.server.store.save_deployment(
                     deployment_id=body.get("id") or body.get("deployment_id"),
@@ -1292,6 +1723,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     startup_policy=str(body.get("startup_policy", "manual")),
                     wake_policy=str(body.get("wake_policy", "keep_stopped")),
                     desired_state="validated",
+                    mutex_group=mutex_group,
                     actor=principal.actor,
                 )
                 self.server.store.record_audit_event(
@@ -1379,6 +1811,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     self.server.current_host_inventory(),
                     actor=principal.actor,
                     dry_run=bool(body.get("dry_run", False)),
+                    queue_if_blocked=bool(body.get("queue_if_blocked", False)),
                 )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
@@ -1449,6 +1882,75 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"deployment": dep})
             return
 
+        if path.startswith("/api/v1/deployments/") and path.endswith("/restart"):
+            dep_id = path[len("/api/v1/deployments/") : -len("/restart")].strip("/")
+            try:
+                res = self.server.scheduler.restart_deployment(
+                    dep_id,
+                    self.server.current_host_inventory(),
+                    drain=bool(body.get("drain", True)),
+                    actor=principal.actor,
+                    dry_run=bool(body.get("dry_run", False)),
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="deployment.restart",
+                target_id=dep_id,
+                dry_run=bool(body.get("dry_run", False)),
+                outcome="ok" if res.get("ok") else "conflict",
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT, res)
+            return
+
+        if path.startswith("/api/v1/deployments/") and path.endswith("/clone"):
+            dep_id = path[len("/api/v1/deployments/") : -len("/clone")].strip("/")
+            new_alias = str(body.get("alias") or "").strip()
+            if not new_alias:
+                src_dep = self.server.store.get_deployment(dep_id)
+                if not src_dep:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
+                    return
+                new_alias = f"{src_dep['alias']}-copy"
+            if bool(body.get("dry_run", False)):
+                src_dep = self.server.store.get_deployment(dep_id)
+                if not src_dep:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"dry_run": True, "source_deployment_id": dep_id, "new_alias": new_alias},
+                )
+                return
+            try:
+                cloned = self.server.store.clone_deployment(
+                    dep_id,
+                    new_alias=new_alias,
+                    listen_port=int(body["listen_port"]) if body.get("listen_port") is not None else None,
+                    actor=principal.actor,
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="deployment.clone",
+                target_id=cloned["id"],
+                detail={"source_id": dep_id, "alias": cloned["alias"]},
+            )
+            self._send_json(HTTPStatus.CREATED, {"deployment": cloned})
+            return
+
         # Schedules
         if path == "/api/v1/schedules":
             try:
@@ -1466,6 +1968,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.scheduler.sync_sleep_state()
             self.server.store.record_audit_event(
                 actor=principal.actor,
                 source="api",
@@ -1474,6 +1977,23 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 detail={"deployment_id": sched["deployment_id"], "kind": sched["kind"]},
             )
             self._send_json(HTTPStatus.CREATED, {"schedule": sched, "evaluation": ev})
+            return
+
+        if path == "/api/v1/scheduling/reconcile":
+            dry_run = bool(body.get("dry_run", False))
+            host = self.server.current_host_inventory()
+            res = self.server.scheduler.reconcile_schedules(
+                host, actor=principal.actor, dry_run=dry_run
+            )
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="scheduling.reconcile",
+                target_id="schedules",
+                dry_run=dry_run,
+                detail={"actions_count": len(res["actions"])},
+            )
+            self._send_json(HTTPStatus.OK, res)
             return
 
         # Operation cancel
@@ -1490,6 +2010,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             updated = self.server.store.update_operation(
                 op_id, state=next_state, progress_message="Cancellation requested by operator"
             )
+            self.server.scheduler.sync_sleep_state()
             self.server.store.record_audit_event(
                 actor=principal.actor,
                 source="api",
@@ -1533,6 +2054,69 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR, res)
             return
 
+        # Aimee single-use invitation enrollment via constrained hostctl (ADR-0007; never persists secret)
+        if path == "/api/v1/aimee/enroll":
+            mode = str(body.get("mode") or "local").strip()
+            endpoint_host = str(body.get("endpoint_host") or "127.0.0.1").strip()
+            endpoint_port = int(body.get("endpoint_port") or 8743)
+            profile_dir = str(body.get("profile_dir") or "/var/lib/smoothllm/aimee-client").strip()
+            dry_run = bool(body.get("dry_run", False))
+            invitation_token = body.get("invitation_token")
+            if mode not in ("local", "remote"):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "mode must be 'local' or 'remote'"})
+                return
+            if mode == "remote" and (not isinstance(invitation_token, str) or not invitation_token.strip()):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "remote enrollment requires a non-empty single-use invitation_token"},
+                )
+                return
+            if dry_run or not self.server.hostctl.is_available():
+                res = {
+                    "ok": True,
+                    "dry_run": True,
+                    "mode": mode,
+                    "endpoint": f"https://{endpoint_host}:{endpoint_port}",
+                    "profile_dir": profile_dir,
+                    "hostctl_available": self.server.hostctl.is_available(),
+                }
+                enr = self.server.store.get_aimee_enrollment()
+            else:
+                res = self.server.hostctl.call(
+                    {
+                        "action": "aimee_enroll",
+                        "mode": mode,
+                        "endpoint_host": endpoint_host,
+                        "endpoint_port": endpoint_port,
+                        "profile_dir": profile_dir,
+                        "invitation_token": invitation_token if mode == "remote" else None,
+                        "dry_run": False,
+                    }
+                )
+                enr = self.server.store.set_aimee_enrollment(
+                    {
+                        "mode": mode,
+                        "endpoint_host": endpoint_host,
+                        "endpoint_port": endpoint_port,
+                        "profile_dir": profile_dir,
+                        "status": "enrolled" if res.get("ok") else "unenrolled",
+                    }
+                )
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="aimee.enroll",
+                target_id=endpoint_host,
+                dry_run=dry_run,
+                outcome="ok" if res.get("ok") else "failed",
+                detail={"mode": mode, "endpoint_port": endpoint_port},
+            )
+            self._send_json(
+                HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR,
+                {**res, "enrollment": enr},
+            )
+            return
+
         # Aimee enrollment (zero-secret boundary)
         if path == "/api/v1/aimee/enrollment":
             try:
@@ -1574,6 +2158,90 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 detail={"engine": rec["engine"], "model_id": rec["model_id"]},
             )
             self._send_json(HTTPStatus.CREATED, {"benchmark": rec})
+            return
+
+        # Managed benchmark run (persisted operation with conflict check per GUI-DESIGN §4 / M6)
+        if path == "/api/v1/benchmarks/run":
+            engine_name = str(body.get("engine") or "").strip()
+            model_id = str(body.get("model_id") or "").strip()
+            profile_id = str(body.get("profile") or "short_ctx_single").strip()
+            dry_run = bool(body.get("dry_run", False))
+            force = bool(body.get("force", False))
+            if engine_name not in self.server.registry.engine_ids():
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"engine must be one of {', '.join(self.server.registry.engine_ids())}"},
+                )
+                return
+            if not self.server.store.get_model(model_id):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{model_id}' not found"})
+                return
+            active_deps = [
+                {"id": d["id"], "alias": d["alias"], "engine": d["engine"], "device_pool": d["device_pool"]}
+                for d in self.server.store.list_deployments()
+                if (d.get("runtime") or {}).get("readiness") in ("starting", "ready")
+            ]
+            suite_candidates = [
+                Path(__file__).resolve().parent.parent.parent / "bench/suites/0.5-managed-engines.json",
+                Path("/usr/share/smoothllm/suites/0.5-managed-engines.json"),
+            ]
+            suite_profile: dict[str, Any] = {"id": profile_id}
+            for sc in suite_candidates:
+                if sc.is_file():
+                    try:
+                        sdata = json.loads(sc.read_text(encoding="utf-8"))
+                        match = next((pr for pr in sdata.get("profiles", []) if pr.get("id") == profile_id), None)
+                        if match:
+                            suite_profile = match
+                    except (OSError, ValueError):
+                        pass
+                    break
+            if dry_run:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "dry_run": True,
+                        "engine": engine_name,
+                        "model_id": model_id,
+                        "profile": suite_profile,
+                        "active_deployment_conflicts": active_deps,
+                        "requires_confirmation": len(active_deps) > 0,
+                    },
+                )
+                return
+            if active_deps and not force:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "error": "active deployments may contend with benchmark measurements; drain them or pass force=true",
+                        "active_deployment_conflicts": active_deps,
+                    },
+                )
+                return
+            op = self.server.store.create_operation(
+                kind="benchmark",
+                target_id=f"{engine_name}:{model_id}:{profile_id}",
+                state="queued",
+                progress_message=f"Queued {profile_id} benchmark on {engine_name} for {model_id}",
+            )
+            log_path = self.server.models.logs_root / f"{op['id']}.log"
+            self.server.store.update_operation(op["id"], log_path=str(log_path))
+            self.server.models._append_op_log(
+                log_path,
+                f"Benchmark queued: engine={engine_name} model={model_id} profile={profile_id} conflicts={len(active_deps)}",
+            )
+            self.server.scheduler.sync_sleep_state()
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="benchmark.run",
+                target_id=op["id"],
+                detail={"engine": engine_name, "model_id": model_id, "profile": profile_id},
+            )
+            self._send_json(
+                HTTPStatus.ACCEPTED,
+                {"operation": self.server.store.get_operation(op["id"]), "profile": suite_profile, "queued": True},
+            )
             return
 
         # Legacy M0.2-0.4 POST endpoints (preserved intact)
@@ -1940,8 +2608,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not model_dict:
                 raise KeyError(f"model '{intent.model_id}' not found")
             host = self.server.current_host_inventory()
+            mutex_group = str(body.get("mutex_group", existing.get("mutex_group", "")) or "").strip()
             preview = self.server.scheduler.preview_deployment(
-                intent, ModelRecord.from_dict(model_dict), host
+                intent, ModelRecord.from_dict(model_dict), host, mutex_group=mutex_group
             )
             if not preview["launch_spec"]["valid"]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid deployment config", **preview})
@@ -1955,6 +2624,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 "quantization": intent.quantization,
                 "aimee_native": preview["resource_plan"]["aimee_native_policy"],
                 "extra_options": intent.extra_options,
+                **({"mutex_group": mutex_group} if mutex_group else {}),
             }
             dep = self.server.store.save_deployment(
                 deployment_id=dep_id,
@@ -1968,6 +2638,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 startup_policy=str(body.get("startup_policy", existing["startup_policy"])),
                 wake_policy=str(body.get("wake_policy", existing["wake_policy"])),
                 desired_state=existing["desired_state"],
+                mutex_group=mutex_group,
                 actor=principal.actor,
             )
         except Exception as exc:
@@ -2046,6 +2717,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not self.server.store.delete_schedule(sched_id):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"schedule '{sched_id}' not found"})
                 return
+            self.server.scheduler.sync_sleep_state()
             self.server.store.record_audit_event(
                 actor=principal.actor,
                 source="api",
@@ -2075,13 +2747,18 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             "/api/v1/deployments",
             "/api/v1/deployments/adopt-radiance",
             "/api/v1/schedules",
+            "/api/v1/scheduling/reconcile",
+            "/api/v1/aimee/enroll",
             "/api/v1/aimee/enrollment",
             "/api/v1/aimee/service",
             "/api/v1/benchmarks/record",
+            "/api/v1/benchmarks/run",
         }
         if path in exact:
             return True
-        if path.startswith("/api/v1/engines/") and path.endswith("/install"):
+        if path.startswith("/api/v1/engines/") and (
+            path.endswith("/install") or path.endswith("/rollback")
+        ):
             return True
         if path.startswith("/api/v1/models/") and path.endswith("/prepare"):
             return True
@@ -2089,6 +2766,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             path.endswith("/start")
             or path.endswith("/stop")
             or path.endswith("/drain")
+            or path.endswith("/restart")
+            or path.endswith("/clone")
             or path.endswith("/rollback")
         ):
             return True

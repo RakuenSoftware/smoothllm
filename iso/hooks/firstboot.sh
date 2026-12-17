@@ -22,5 +22,7 @@ if command -v tuned-adm >/dev/null 2>&1; then
     tuned-adm profile smoothllm-performance 2>/dev/null || true
 fi
 
+systemctl enable smoothllm-hostctl.service 2>/dev/null || true
+systemctl --no-block restart smoothllm-hostctl.service 2>/dev/null || true
 systemctl enable smoothllm-admin.service 2>/dev/null || true
 systemctl --no-block restart smoothllm-admin.service 2>/dev/null || true

@@ -434,5 +434,78 @@ class TestSchedulerAndPowerIntegration(unittest.TestCase):
             self.assertEqual(res_deg["deployment"]["runtime"]["aimee_native_health"], "degraded")
             self.assertIn("mTLS profile missing", res_deg["deployment"]["runtime"]["last_error"])
 
+
+    def test_mutex_group_conflict_queue_if_blocked_priority_reconcile_and_restart_logs(self) -> None:
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = StateStore(root / "state.db")
+            host = HostInventory(
+                devices=(HostDevice("0000:c3:00.0", "amd", "gfx1100", "RX 7900 XTX", 24 * gib, 24 * gib),),
+                total_ram_bytes=64 * gib,
+                available_ram_bytes=56 * gib,
+                aimee_native_installed=True,
+            )
+            mfile = root / "gemma4-e4b.gguf"
+            _write_gguf(mfile, name="gemma4-e4b")
+            lib = ModelLibrary(store, models_root=root / "models", artifacts_root=root / "artifacts")
+            mdl = lib.import_local(mfile, name="Gemma4 E4B")
+
+            llama_bin = root / "llama-server"
+            llama_bin.write_text("#!/bin/sh\necho 1.2.0\n", encoding="utf-8")
+            llama_bin.chmod(0o755)
+            pdir = root / "lplugins"
+            pdir.mkdir()
+            (pdir / "libggml-hip.so").write_bytes(b"so")
+
+            reg = create_default_registry(
+                llamacpp=LlamaCppAdapter(binary_path=llama_bin, plugin_dir=pdir, slots_root=root / "slots"),
+            )
+            sched = DeploymentScheduler(store, reg)
+
+            dep1 = store.save_deployment(
+                alias="primary-a",
+                model_id=mdl["id"],
+                engine="llamacpp",
+                config={"max_tokens_per_seq": 4096, "max_num_seqs": 1, "kv_cache_dtype": "q8_0", "listen_port": 8081},
+                device_pool=["0000:c3:00.0"],
+                priority=50,
+                mutex_group="primary-slot",
+            )
+            dep2 = store.save_deployment(
+                alias="primary-b",
+                model_id=mdl["id"],
+                engine="llamacpp",
+                config={"max_tokens_per_seq": 4096, "max_num_seqs": 1, "kv_cache_dtype": "q8_0", "listen_port": 8082},
+                device_pool=["0000:c3:00.0"],
+                priority=90,
+                mutex_group="primary-slot",
+            )
+
+            # Start dep1 -> admitted
+            r1 = sched.start_deployment(dep1["id"], host)
+            self.assertTrue(r1["ok"])
+
+            # Start dep2 with same mutex_group and queue_if_blocked=True -> queued instead of oversubscribing
+            r2 = sched.start_deployment(dep2["id"], host, queue_if_blocked=True)
+            self.assertFalse(r2["ok"])
+            self.assertTrue(r2["queued"])
+            self.assertTrue(any(b["reason"] == "mutex_group_conflict" for b in r2["admission"]["bottlenecks"]))
+            self.assertEqual(store.get_deployment(dep2["id"])["desired_state"], "queued")
+
+            # Stop dep1 -> reconcile_schedules automatically admits queued high-priority dep2
+            sched.stop_deployment(dep1["id"], drain=True)
+            rec = sched.reconcile_schedules(host)
+            self.assertTrue(any(a["deployment_id"] == dep2["id"] and a["started"] for a in rec["actions"]))
+            self.assertEqual(store.get_deployment(dep2["id"])["runtime"]["readiness"], "ready")
+
+            # Restart and logs retrieval
+            rst = sched.restart_deployment(dep2["id"], host)
+            self.assertTrue(rst["ok"])
+            logs = sched.get_deployment_logs(dep2["id"], lines=20)
+            self.assertTrue(logs["redacted"])
+            self.assertIn(f"smoothllm-deploy@{dep2['id']}.service", logs["logs"])
+
+
 if __name__ == "__main__":
     unittest.main()

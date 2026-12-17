@@ -180,6 +180,7 @@ export interface DeploymentItem {
   startup_policy: string;
   wake_policy: string;
   desired_state: string;
+  mutex_group?: string;
   revision: number;
   created_at: string;
   updated_at: string;
@@ -213,6 +214,18 @@ export interface ScheduleItem {
   preemption_policy: "never_preempt" | "drain_lower_priority";
   enabled: boolean;
   evaluation?: Record<string, unknown>;
+}
+
+export interface PackageSnapshotItem {
+  id: string;
+  engine: string;
+  packages: string[];
+  package_versions: Record<string, string>;
+  deployment_revisions: Record<string, number>;
+  artifact_ids: string[];
+  notes: string;
+  actor: string;
+  created_at: string;
 }
 
 export interface EngineSummary {
@@ -345,20 +358,37 @@ export class SmoothLLMApiClient {
   }
 
   // Managed inference: engines, models, deployments, scheduling, operations, Aimee
-  engines(): Promise<{ engines: EngineSummary[]; legacy_radiance: Record<string, unknown> }> {
+  engines(): Promise<{
+    engines: EngineSummary[];
+    legacy_radiance: Record<string, unknown>;
+    package_snapshots?: PackageSnapshotItem[];
+  }> {
     return this.request("/api/v1/engines");
   }
 
   installEnginePackages(
     engineId: string,
     packages: string[],
-    dryRun = false
+    dryRun = false,
+    action: "install" | "upgrade" = "install"
   ): Promise<Record<string, unknown>> {
     return this.request(`/api/v1/engines/${encodeURIComponent(engineId)}/install`, "POST", {
       packages,
-      action: "install",
+      action,
       dry_run: dryRun,
     });
+  }
+
+  packageSnapshots(engine?: string): Promise<{ snapshots: PackageSnapshotItem[] }> {
+    const q = engine ? `?engine=${encodeURIComponent(engine)}` : "";
+    return this.request(`/api/v1/packages/snapshots${q}`);
+  }
+
+  rollbackEnginePackages(
+    engineId: string,
+    payload: { snapshot_id?: string; rollback_deployments?: boolean; dry_run?: boolean } = {}
+  ): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/engines/${encodeURIComponent(engineId)}/rollback`, "POST", payload);
   }
 
   models(): Promise<{ models: ModelItem[] }> {
@@ -386,6 +416,7 @@ export class SmoothLLMApiClient {
     hf_token?: string;
     metadata?: Record<string, unknown>;
     dry_run?: boolean;
+    async?: boolean;
   }): Promise<Record<string, unknown>> {
     return this.request("/api/v1/models/download", "POST", payload);
   }
@@ -396,7 +427,7 @@ export class SmoothLLMApiClient {
 
   prepareArtifact(
     modelId: string,
-    payload: { engine: string; quantization?: string; target_arch?: string; dry_run?: boolean }
+    payload: { engine: string; quantization?: string; target_arch?: string; dry_run?: boolean; async?: boolean }
   ): Promise<Record<string, unknown>> {
     return this.request(`/api/v1/models/${encodeURIComponent(modelId)}/prepare`, "POST", payload);
   }
@@ -425,10 +456,37 @@ export class SmoothLLMApiClient {
     return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}`, "PUT", payload);
   }
 
-  startDeployment(deploymentId: string, dryRun = false): Promise<Record<string, unknown>> {
+  startDeployment(
+    deploymentId: string,
+    dryRun = false,
+    queueIfBlocked = false
+  ): Promise<Record<string, unknown>> {
     return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/start`, "POST", {
       dry_run: dryRun,
+      queue_if_blocked: queueIfBlocked,
     });
+  }
+
+  restartDeployment(deploymentId: string, drain = true, dryRun = false): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/restart`, "POST", {
+      drain,
+      dry_run: dryRun,
+    });
+  }
+
+  cloneDeployment(
+    deploymentId: string,
+    alias?: string,
+    listenPort?: number
+  ): Promise<{ deployment: DeploymentItem }> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/clone`, "POST", {
+      ...(alias ? { alias } : {}),
+      ...(listenPort !== undefined ? { listen_port: listenPort } : {}),
+    });
+  }
+
+  deploymentLogs(deploymentId: string, lines = 100): Promise<{ deployment_id: string; units: string[]; redacted: boolean; logs: string }> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/logs?lines=${lines}`);
   }
 
   stopDeployment(deploymentId: string, drain = true): Promise<Record<string, unknown>> {
@@ -522,12 +580,72 @@ export class SmoothLLMApiClient {
     return this.request("/api/v1/gateway/routes");
   }
 
+  testGatewayEndpoint(payload: {
+    deployment_id: string;
+    use_direct?: boolean;
+    prompt?: string;
+    persona?: string;
+    role?: string;
+    project?: string;
+    workspace?: string;
+    cwd?: string;
+    max_tokens?: number;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/gateway/test", "POST", payload);
+  }
+
+  deploymentHealth(deploymentId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/health`);
+  }
+
+  reconcileSchedules(dryRun = false): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/scheduling/reconcile", "POST", { dry_run: dryRun });
+  }
+
+  enrollAimee(payload: {
+    mode: "local" | "remote";
+    endpoint_host: string;
+    endpoint_port: number;
+    profile_dir?: string;
+    invitation_token?: string;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/aimee/enroll", "POST", payload);
+  }
+
   recommendEngine(payload: {
     model_id: string;
     device_pool?: string[];
+    preference?: "throughput" | "latency" | "efficiency" | "long_context";
     manual_override_engine?: string;
   }): Promise<Record<string, unknown>> {
     return this.request("/api/v1/recommendations/engine", "POST", payload);
+  }
+
+  benchmarkDetail(filename: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/benchmarks/${encodeURIComponent(filename)}`);
+  }
+
+  recordBenchmark(payload: {
+    engine: string;
+    model_id: string;
+    hardware_arch?: string;
+    profile?: string;
+    aimee_native_enabled?: boolean;
+    measured?: boolean;
+    metrics: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/benchmarks/record", "POST", payload);
+  }
+
+  runBenchmark(payload: {
+    engine: string;
+    model_id: string;
+    profile?: string;
+    dry_run?: boolean;
+    force?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/benchmarks/run", "POST", payload);
   }
 
   auditEvents(): Promise<{ events: Array<Record<string, unknown>> }> {

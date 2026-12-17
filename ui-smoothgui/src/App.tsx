@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import {
   AlertsButton,
@@ -58,6 +58,7 @@ function AuthenticatedShell(): React.JSX.Element {
   const [authRequired, setAuthRequired] = useState(false);
   const [opsOpen, setOpsOpen] = useState(false);
   const [operations, setOperations] = useState<OperationItem[]>([]);
+  const opsTriggerRef = useRef<HTMLSpanElement | null>(null);
 
   const loadMeta = async (): Promise<void> => {
     try {
@@ -78,11 +79,43 @@ function AuthenticatedShell(): React.JSX.Element {
 
   useEffect(() => {
     void loadMeta();
+    let es: EventSource | null = null;
+    if (typeof EventSource !== "undefined" && (!authRequired || auth.loggedIn)) {
+      try {
+        es = new EventSource("/api/v1/events?stream=1&ticks=60&interval=3");
+        es.addEventListener("snapshot", (ev: Event) => {
+          try {
+            const msg = ev as MessageEvent<string>;
+            const parsed = JSON.parse(msg.data) as { operations?: OperationItem[] };
+            if (Array.isArray(parsed.operations)) {
+              setOperations(parsed.operations);
+            }
+          } catch {
+            // Ignore malformed SSE tick; periodic refresh remains active
+          }
+        });
+        es.onerror = () => {
+          es?.close();
+          es = null;
+        };
+      } catch {
+        es = null;
+      }
+    }
+    const closeStream = (): void => {
+      es?.close();
+      es = null;
+    };
+    window.addEventListener("beforeunload", closeStream);
     const timer = window.setInterval(() => {
       void loadMeta();
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [auth.loggedIn]);
+    }, 10000);
+    return () => {
+      window.removeEventListener("beforeunload", closeStream);
+      closeStream();
+      window.clearInterval(timer);
+    };
+  }, [auth.loggedIn, authRequired]);
 
   if (authRequired && !auth.loggedIn) {
     return <Navigate to="/login" replace />;
@@ -105,9 +138,11 @@ function AuthenticatedShell(): React.JSX.Element {
         label={mutationsEnabled ? "mutations enabled" : "read-only"}
         variant={mutationsEnabled ? "success" : "warning"}
       />
-      <Button size="sm" onClick={() => setOpsOpen((o) => !o)}>
-        Operations ({operations.filter((o) => o.state === "running" || o.state === "queued").length})
-      </Button>
+      <span ref={opsTriggerRef} data-testid="ops-trigger">
+        <Button size="sm" onClick={() => setOpsOpen((o) => !o)}>
+          Operations ({operations.filter((o) => o.state === "running" || o.state === "queued").length})
+        </Button>
+      </span>
       <ThemeToggle />
       <AlertsButton
         getAlertCount={async () => ({ count: failedOps.length })}
@@ -155,7 +190,7 @@ function AuthenticatedShell(): React.JSX.Element {
             <Route path="/aimee" element={<AimeePage mutationsEnabled={mutationsEnabled} />} />
             <Route path="/api-access" element={<ApiAccessPage mutationsEnabled={mutationsEnabled} />} />
             <Route path="/hardware" element={<HardwarePage />} />
-            <Route path="/benchmarks" element={<BenchmarksPage />} />
+            <Route path="/benchmarks" element={<BenchmarksPage mutationsEnabled={mutationsEnabled} />} />
             <Route path="/system/network" element={<NetworkPage mutationsEnabled={mutationsEnabled} />} />
             <Route path="/system/power" element={<PowerPage mutationsEnabled={mutationsEnabled} />} />
             <Route path="/system/tuples" element={<TuplesPage />} />
@@ -172,6 +207,7 @@ function AuthenticatedShell(): React.JSX.Element {
         operations={operations}
         mutationsEnabled={mutationsEnabled}
         onRefresh={() => void loadMeta()}
+        returnFocusRef={opsTriggerRef}
       />
     </div>
   );

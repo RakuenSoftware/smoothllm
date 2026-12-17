@@ -2,7 +2,7 @@ import React from "react";
 import { Badge, Button, KeyValue, PageHeader, Panel, StatusDot } from "@rakuensoftware/smoothgui";
 import { api } from "../api";
 import { ResourceMeter } from "../components/ResourceMeter";
-import { usePolledResource } from "../hooks/usePolledResource";
+import { formatPollStatus, usePolledResource } from "../hooks/usePolledResource";
 
 export function DashboardPage(): React.JSX.Element {
   const state = usePolledResource(
@@ -32,13 +32,7 @@ export function DashboardPage(): React.JSX.Element {
             Refresh
           </Button>
         }
-        status={
-          state.stale
-            ? `Stale sample (${state.error ?? "retrying"})`
-            : state.lastUpdated
-              ? `Updated ${state.lastUpdated.toLocaleTimeString()}`
-              : "Loading host telemetry..."
-        }
+        status={formatPollStatus(state)}
       />
 
       <div className="sg-cards">

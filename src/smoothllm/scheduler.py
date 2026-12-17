@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +30,7 @@ from smoothllm.adapters.base import (
     HostInventory,
     ModelRecord,
     ResourcePlan,
+    RuntimeInstance,
 )
 from smoothllm.hostctl import HostCtlClient
 from smoothllm.state import StateStore, utc_now_iso
@@ -58,12 +61,16 @@ class AdmissionResult:
         }
 
 
+_LOG_SECRET_RE = re.compile(r"(?i)(authorization:\s*bearer\s+\S+|hf_[A-Za-z0-9]{8,}|smllm_[A-Za-z0-9_-]{8,})")
+
+
 def evaluate_admission(
     store: StateStore,
     plan: ResourcePlan,
     host: HostInventory,
     *,
     deployment_id: str | None = None,
+    mutex_group: str = "",
 ) -> AdmissionResult:
     """Evaluate per-device cooperative admission without silently oversubscribing."""
     dev_map = host.devices_by_id()
@@ -175,6 +182,35 @@ def evaluate_admission(
                 "shortfall_bytes": plan.staging_disk_bytes - host.staging_free_disk_bytes,
             }
         )
+
+    clean_mutex = (mutex_group or "").strip()
+    if clean_mutex:
+        for other in store.list_deployments():
+            if deployment_id and other["id"] == deployment_id:
+                continue
+            other_mutex = str(other.get("mutex_group") or (other.get("config") or {}).get("mutex_group") or "").strip()
+            other_rt = other.get("runtime") or {}
+            is_active = other_rt.get("readiness") in ("starting", "ready", "draining")
+            if other_mutex == clean_mutex and is_active:
+                bottlenecks.append(
+                    {
+                        "device_id": f"mutex:{clean_mutex}",
+                        "reason": "mutex_group_conflict",
+                        "mutex_group": clean_mutex,
+                        "blocking_deployment_id": other["id"],
+                        "blocking_alias": other["alias"],
+                    }
+                )
+                blocking_deps[other["id"]] = {
+                    "deployment_id": other["id"],
+                    "alias": other["alias"],
+                    "priority": int(other.get("priority", 50)),
+                    "device_id": f"mutex:{clean_mutex}",
+                    "reserved_vram_bytes": int(other_rt.get("actual_vram_bytes") or 0),
+                }
+                alternatives.append(
+                    f"Drain deployment '{other['alias']}' in mutual-exclusion group '{clean_mutex}' or queue this deployment."
+                )
 
     sorted_blockers = sorted(blocking_deps.values(), key=lambda x: (x["priority"], x["alias"]))
     if bottlenecks:
@@ -307,12 +343,26 @@ def compute_sleep_inhibition(
     pre_sleep_engines: list[str] = []
     restore_engines: list[str] = []
     restore_bridges: list[str] = []
+    restore_dependencies: dict[str, dict[str, str]] = {}
+    watched_ports: set[int] = set()
     for dep in store.list_deployments():
         rt = dep.get("runtime") or {}
-        is_live = rt.get("readiness") in ("starting", "ready", "draining")
+        cfg = dep.get("config") or {}
+        is_live = rt.get("readiness") in ("starting", "ready", "draining", "degraded")
         eng_unit = rt.get("systemd_unit") or f"smoothllm-deploy@{dep['id']}.service"
         bridge_unit = rt.get("aimee_native_unit") or ""
         if is_live:
+            if cfg.get("listen_port"):
+                try:
+                    watched_ports.add(int(cfg["listen_port"]))
+                except (TypeError, ValueError):
+                    pass
+            an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
+            if an_cfg.get("enabled"):
+                try:
+                    watched_ports.add(int(an_cfg.get("listen_port") or (int(cfg.get("listen_port") or 8081) + 100)))
+                except (TypeError, ValueError):
+                    pass
             if bridge_unit:
                 pre_sleep_bridges.append(bridge_unit)
             pre_sleep_engines.append(eng_unit)
@@ -320,6 +370,14 @@ def compute_sleep_inhibition(
                 restore_engines.append(eng_unit)
                 if bridge_unit:
                     restore_bridges.append(bridge_unit)
+                    try:
+                        eng_port = int(cfg.get("listen_port") or 8081)
+                    except (TypeError, ValueError):
+                        eng_port = 8081
+                    restore_dependencies[bridge_unit] = {
+                        "upstream_unit": eng_unit,
+                        "health_url": f"http://127.0.0.1:{eng_port}/health",
+                    }
 
     return {
         "updated_at": utc_now_iso(),
@@ -327,8 +385,10 @@ def compute_sleep_inhibition(
         "reasons": reasons,
         "active_operation_ids": [o["id"] for o in active_ops],
         "imminent_schedules": imminent_schedules,
+        "watched_ports": sorted(watched_ports),
         "stop_order_before_sleep": [*pre_sleep_bridges, *pre_sleep_engines],
         "restore_order_on_wake": [*restore_engines, *restore_bridges],
+        "restore_dependencies": restore_dependencies,
     }
 
 
@@ -364,11 +424,13 @@ class DeploymentScheduler:
         *,
         hostctl: HostCtlClient | None = None,
         sleep_inhibit_path: Path | None = None,
+        wait_upstream_ready_s: float = 0.0,
     ) -> None:
         self.store = store
         self.registry = registry
         self.hostctl = hostctl
         self.sleep_inhibit_path = sleep_inhibit_path
+        self.wait_upstream_ready_s = max(0.0, float(wait_upstream_ready_s))
         self._locks_guard = threading.Lock()
         self._dep_locks: dict[str, threading.Lock] = {}
 
@@ -378,7 +440,7 @@ class DeploymentScheduler:
                 self._dep_locks[deployment_id] = threading.Lock()
             return self._dep_locks[deployment_id]
 
-    def _sync_sleep_state(self) -> dict[str, Any]:
+    def sync_sleep_state(self) -> dict[str, Any]:
         state = compute_sleep_inhibition(self.store)
         if self.sleep_inhibit_path is not None:
             try:
@@ -387,11 +449,15 @@ class DeploymentScheduler:
                 pass
         return state
 
+    _sync_sleep_state = sync_sleep_state
+
     def preview_deployment(
         self,
         intent: DeploymentIntent,
         model: ModelRecord,
         host: HostInventory,
+        *,
+        mutex_group: str = "",
     ) -> dict[str, Any]:
         """Non-mutating preview: resource plan + launch spec + per-device admission check."""
         adapter = self.registry.get(intent.engine_id)
@@ -403,6 +469,7 @@ class DeploymentScheduler:
             plan,
             host,
             deployment_id=intent.deployment_id,
+            mutex_group=mutex_group,
         )
         return {
             "valid": spec.valid and admission.admitted,
@@ -419,6 +486,7 @@ class DeploymentScheduler:
         *,
         actor: str = "system",
         dry_run: bool = False,
+        queue_if_blocked: bool = False,
     ) -> dict[str, Any]:
         """Admit and start a deployment with duplicate-start lock and ordered Aimee Native bridge start."""
         lock = self._lock_for(deployment_id)
@@ -450,8 +518,9 @@ class DeploymentScheduler:
                     "device_pool": dep["device_pool"],
                 }
             )
+            mutex_group = str(dep.get("mutex_group") or cfg.get("mutex_group") or "").strip()
             intent = DeploymentIntent.from_dict(cfg)
-            preview = self.preview_deployment(intent, model, host)
+            preview = self.preview_deployment(intent, model, host, mutex_group=mutex_group)
             if not preview["launch_spec"]["valid"]:
                 return {
                     "ok": False,
@@ -459,8 +528,24 @@ class DeploymentScheduler:
                     **preview,
                 }
             if not preview["admission"]["admitted"]:
+                if queue_if_blocked and not dry_run:
+                    self.store.update_deployment_state(deployment_id, "queued")
+                    self.store.update_deployment_runtime(
+                        deployment_id,
+                        readiness="queued",
+                        last_error="Queued pending per-device resources or mutex group availability",
+                    )
+                    self._sync_sleep_state()
+                    return {
+                        "ok": False,
+                        "queued": True,
+                        "error": "resource admission rejected; deployment queued by priority",
+                        "deployment": self.store.get_deployment(deployment_id),
+                        **preview,
+                    }
                 return {
                     "ok": False,
+                    "queued": False,
                     "error": "resource admission rejected",
                     **preview,
                 }
@@ -523,6 +608,21 @@ class DeploymentScheduler:
                 bridge_health = "ready" if bridge else "disabled"
                 bridge_error = ""
                 if bridge:
+                    if self.wait_upstream_ready_s > 0 and spec.get("health_url"):
+                        adapter = self.registry.get(dep["engine"])
+                        deadline = time.monotonic() + self.wait_upstream_ready_s
+                        while time.monotonic() < deadline:
+                            tel = adapter.probe_runtime(
+                                RuntimeInstance(
+                                    deployment_id=deployment_id,
+                                    systemd_unit=spec["systemd_unit"],
+                                    health_url=str(spec["health_url"]),
+                                    listen_port=int(intent.listen_port),
+                                )
+                            )
+                            if tel.reachable:
+                                break
+                            time.sleep(0.1)
                     br_res = self.hostctl.call(
                         {"action": "systemctl", "subaction": "start", "unit": bridge["systemd_unit"]}
                     )
@@ -638,3 +738,207 @@ class DeploymentScheduler:
             }
         finally:
             lock.release()
+
+    def probe_deployment_health(self, deployment_id: str) -> dict[str, Any]:
+        """Probe live engine and bound aimee-native bridge health via EngineAdapter.probe_runtime."""
+        dep = self.store.get_deployment(deployment_id)
+        if not dep:
+            raise KeyError(f"deployment {deployment_id!r} not found")
+        adapter = self.registry.get(dep["engine"])
+        cfg = dep.get("config") or {}
+        rt = dep.get("runtime") or {}
+        port = int(cfg.get("listen_port") or 8081)
+        an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
+        an_enabled = bool(an_cfg.get("enabled"))
+        an_port = int(an_cfg.get("listen_port") or (port + 100))
+        instance = RuntimeInstance(
+            deployment_id=deployment_id,
+            systemd_unit=rt.get("systemd_unit") or f"smoothllm-deploy@{deployment_id}.service",
+            health_url=f"http://127.0.0.1:{port}/health",
+            listen_port=port,
+            aimee_native_unit=rt.get("aimee_native_unit") or (
+                f"smoothllm-aimee-native@{deployment_id}.service" if an_enabled else ""
+            ),
+            aimee_native_health_url=f"http://127.0.0.1:{an_port}/health" if an_enabled else "",
+        )
+        telemetry = adapter.probe_runtime(instance)
+        an_health = "disabled"
+        if an_enabled:
+            if telemetry.aimee_native_reachable:
+                an_health = "ready"
+            elif telemetry.aimee_native_status_code == 503:
+                an_health = "fail_closed_503"
+            else:
+                an_health = "degraded" if telemetry.reachable else "stopped"
+        updated_dep = self.store.update_deployment_runtime(
+            deployment_id,
+            readiness=telemetry.readiness,
+            health_checked_at=utc_now_iso(),
+            aimee_native_health=an_health,
+            last_error="" if telemetry.readiness == "ready" else telemetry.detail,
+        )
+        return {
+            "deployment_id": deployment_id,
+            "telemetry": telemetry.to_dict(),
+            "runtime": (updated_dep or {}).get("runtime"),
+            "fail_closed_503": telemetry.aimee_native_status_code == 503,
+        }
+
+    def reconcile_schedules(
+        self,
+        host: HostInventory,
+        *,
+        now_utc: datetime | None = None,
+        actor: str = "scheduler",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Evaluate enabled schedules, honor preemption policies, and refresh sleep-inhibit.json."""
+        evaluations: list[dict[str, Any]] = []
+        actions_taken: list[dict[str, Any]] = []
+
+        for sched in self.store.list_schedules():
+            if not sched["enabled"]:
+                continue
+            dep = self.store.get_deployment(sched["deployment_id"])
+            if not dep:
+                continue
+            rt = dep.get("runtime") or {}
+            is_live = rt.get("readiness") in ("starting", "ready")
+
+            ev = evaluate_schedule_window(sched, now_utc=now_utc)
+            evaluations.append(ev)
+
+            should_launch = (sched["kind"] == "startup" and not is_live) or (
+                sched["kind"] == "window" and bool(ev.get("should_start")) and not is_live
+            )
+            if not should_launch:
+                continue
+
+            res = self.start_deployment(dep["id"], host, actor=actor, dry_run=dry_run)
+            if (
+                not res.get("ok")
+                and sched.get("preemption_policy") == "drain_lower_priority"
+                and isinstance(res.get("admission"), dict)
+            ):
+                blockers = res["admission"].get("blocking_deployments") or []
+                lower = [b for b in blockers if int(b.get("priority", 50)) < int(dep.get("priority", 50))]
+                if lower and len(lower) == len(blockers):
+                    drained: list[str] = []
+                    for blk in lower:
+                        self.stop_deployment(blk["deployment_id"], drain=True, actor=actor, dry_run=dry_run)
+                        drained.append(blk["deployment_id"])
+                    if not dry_run:
+                        res = self.start_deployment(dep["id"], host, actor=actor, dry_run=False)
+                    actions_taken.append(
+                        {
+                            "schedule_id": sched["id"],
+                            "deployment_id": dep["id"],
+                            "preempted": drained,
+                            "started": bool(res.get("ok")),
+                            "dry_run": dry_run,
+                        }
+                    )
+                    continue
+
+            actions_taken.append(
+                {
+                    "schedule_id": sched["id"],
+                    "deployment_id": dep["id"],
+                    "preempted": [],
+                    "started": bool(res.get("ok")),
+                    "dry_run": dry_run,
+                }
+            )
+
+        # Process priority queue: attempt to admit queued deployments highest-priority first
+        queued_deps = [
+            d
+            for d in self.store.list_deployments()
+            if d.get("desired_state") == "queued"
+            and (d.get("runtime") or {}).get("readiness") not in ("starting", "ready")
+        ]
+        queued_deps.sort(key=lambda d: (-int(d.get("priority", 50)), str(d.get("created_at") or "")))
+        for qdep in queued_deps:
+            qres = self.start_deployment(qdep["id"], host, actor=actor, dry_run=dry_run)
+            if qres.get("ok"):
+                actions_taken.append(
+                    {
+                        "schedule_id": None,
+                        "deployment_id": qdep["id"],
+                        "reason": "priority_queue_admitted",
+                        "priority": int(qdep.get("priority", 50)),
+                        "preempted": [],
+                        "started": True,
+                        "dry_run": dry_run,
+                    }
+                )
+
+        sleep_state = self.sync_sleep_state()
+        return {
+            "dry_run": dry_run,
+            "evaluations": evaluations,
+            "actions": actions_taken,
+            "sleep_inhibition": sleep_state,
+        }
+
+    def restart_deployment(
+        self,
+        deployment_id: str,
+        host: HostInventory,
+        *,
+        drain: bool = True,
+        actor: str = "system",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Gracefully drain/stop and start a deployment with ordered Aimee Native lifecycle."""
+        stop_res = self.stop_deployment(deployment_id, drain=drain, actor=actor, dry_run=dry_run)
+        start_res = self.start_deployment(deployment_id, host, actor=actor, dry_run=dry_run)
+        return {
+            "ok": bool(stop_res.get("ok") and start_res.get("ok")),
+            "dry_run": dry_run,
+            "stop": stop_res,
+            "start": start_res,
+            "deployment": self.store.get_deployment(deployment_id),
+        }
+
+    def get_deployment_logs(
+        self,
+        deployment_id: str,
+        *,
+        lines: int = 100,
+        include_bridge: bool = True,
+    ) -> dict[str, Any]:
+        """Retrieve redacted systemd journal logs for a deployment (and bound aimee-native bridge)."""
+        dep = self.store.get_deployment(deployment_id)
+        if not dep:
+            raise KeyError(f"deployment {deployment_id!r} not found")
+        rt = dep.get("runtime") or {}
+        eng_unit = rt.get("systemd_unit") or f"smoothllm-deploy@{deployment_id}.service"
+        bridge_unit = rt.get("aimee_native_unit") or ""
+        n_lines = max(1, min(500, int(lines)))
+
+        sections: list[str] = []
+        units_queried = [eng_unit]
+        if include_bridge and bridge_unit:
+            units_queried.append(bridge_unit)
+
+        if self.hostctl and self.hostctl.is_available():
+            for unit in units_queried:
+                res = self.hostctl.call({"action": "journal_logs", "unit": unit, "lines": n_lines})
+                body = str(res.get("logs") or "")
+                sections.append(f"=== {unit} ===\n{body}")
+        else:
+            for unit in units_queried:
+                sections.append(
+                    f"=== {unit} ===\n"
+                    f"(journal logs unavailable: smoothllm-hostctl socket not active; readiness={rt.get('readiness', 'stopped')})"
+                )
+
+        combined = _LOG_SECRET_RE.sub("[REDACTED]", "\n".join(sections))
+        return {
+            "deployment_id": deployment_id,
+            "units": units_queried,
+            "redacted": True,
+            "logs": combined,
+        }
+

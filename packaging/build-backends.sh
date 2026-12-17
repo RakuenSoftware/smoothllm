@@ -7,20 +7,25 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKENDS_DIR="${SCRIPT_DIR}/backends"
 OUT_DIR="${SCRIPT_DIR}/out/backends"
+PAYLOAD_DIR=""
+VERIFY_DEBS_DIR=""
 VERSION="${VERSION:-0.5.0}"
 VALIDATE_ONLY=0
 TARGET_COMPONENT=""
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--verify-only|--validate-only] [--component <name>] [--version <ver>] [--out-dir <dir>]
+Usage: $(basename "$0") [--verify-only|--validate-only|--verify-debs <dir>|--payload-dir <dir>] [--component <name>] [--version <ver>] [--out-dir <dir>]
 
 Options:
-  --verify-only       Validate all packaging/backends/*.json manifests without building .deb files.
-  --validate-only     Alias for --verify-only.
-  --component <name>  Filter to a single component manifest.
-  --version <ver>     Debian package version string (default: ${VERSION}).
-  --out-dir <dir>     Output directory for built .deb packages (default: ${OUT_DIR}).
+  --verify-only         Validate all packaging/backends/*.json manifests without building .deb files.
+  --validate-only       Alias for --verify-only.
+  --verify-debs <dir>   Verify built .deb files in <dir> for license, notice, SPDX, payload, and isolation compliance.
+  --payload-dir <dir>   Staged native build outputs: one filesystem tree per Debian package name.
+                        Required when assembling packages; refuses to assemble doc-only .deb skeletons.
+  --component <name>    Filter to a single component manifest.
+  --version <ver>       Debian package version string (default: ${VERSION}).
+  --out-dir <dir>       Output directory for built .deb packages (default: ${OUT_DIR}).
 EOF
 }
 
@@ -29,6 +34,14 @@ while [[ $# -gt 0 ]]; do
     --verify-only|--validate-only)
       VALIDATE_ONLY=1
       shift
+      ;;
+    --verify-debs)
+      VERIFY_DEBS_DIR="$2"
+      shift 2
+      ;;
+    --payload-dir)
+      PAYLOAD_DIR="$2"
+      shift 2
       ;;
     --component)
       TARGET_COMPONENT="$2"
@@ -56,6 +69,7 @@ done
 
 python3 - "${BACKENDS_DIR}" "${TARGET_COMPONENT}" <<'PY'
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -87,8 +101,8 @@ for path in manifests:
     for req in ("schema_version", "component", "upstream_repo", "license", "architecture", "packages"):
         if not data.get(req):
             raise SystemExit(f"{path.name}: missing required field '{req}'")
-    if not tag or not commit:
-        raise SystemExit(f"{path.name}: missing pinned upstream tag/commit")
+    if not tag or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise SystemExit(f"{path.name}: requires a pinned upstream tag/ref and a full 40-char commit SHA")
     if not isinstance(data["packages"], list) or not data["packages"]:
         raise SystemExit(f"{path.name}: packages must be a non-empty list")
 
@@ -136,16 +150,75 @@ if [[ "${VALIDATE_ONLY}" == "1" ]]; then
   exit 0
 fi
 
-if ! command -v dpkg-deb >/dev/null 2>&1; then
-  echo "dpkg-deb is required to assemble .deb packages (use --verify-only on non-Debian hosts)." >&2
-  exit 1
+if [[ -n "${VERIFY_DEBS_DIR}" ]]; then
+  if ! command -v dpkg-deb >/dev/null 2>&1; then
+    echo "dpkg-deb is required to verify .deb packages." >&2
+    exit 1
+  fi
+  python3 - "${VERIFY_DEBS_DIR}" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+deb_dir = Path(sys.argv[1])
+debs = sorted(deb_dir.glob("*.deb"))
+if not debs:
+    raise SystemExit(f"No .deb packages found in {deb_dir}")
+
+for deb in debs:
+    info = subprocess.run(["dpkg-deb", "--info", str(deb)], capture_output=True, text=True, check=True).stdout
+    contents = subprocess.run(["dpkg-deb", "--contents", str(deb)], capture_output=True, text=True, check=True).stdout
+    pkg_name = ""
+    for line in info.splitlines():
+        if line.strip().startswith("Package:"):
+            pkg_name = line.split(":", 1)[1].strip()
+            break
+    if not pkg_name:
+        raise SystemExit(f"{deb.name}: missing Package field")
+    if f"/usr/share/doc/{pkg_name}/copyright" not in contents:
+        raise SystemExit(f"{deb.name}: missing /usr/share/doc/{pkg_name}/copyright")
+    if f"/usr/share/doc/{pkg_name}/spdx.json" not in contents:
+        raise SystemExit(f"{deb.name}: missing /usr/share/doc/{pkg_name}/spdx.json")
+    if "/etc/ld.so.conf.d/" in contents:
+        raise SystemExit(f"{deb.name}: forbidden /etc/ld.so.conf.d/ runtime override")
+    if pkg_name.startswith("smoothllm-aimee"):
+        for req_doc in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            if f"/usr/share/doc/{pkg_name}/{req_doc}" not in contents:
+                raise SystemExit(f"{deb.name}: AGPL-3.0-only package missing {req_doc}")
+    if pkg_name == "smoothllm-aimee-native" and "/usr/share/smoothllm/aimee-native/SUPPORTED_MODELS.json" not in contents:
+        raise SystemExit(f"{deb.name}: missing SUPPORTED_MODELS.json manifest")
+    if pkg_name.startswith("smoothllm-backend-radiance") and f"/usr/share/doc/{pkg_name}/NOTICE" not in contents:
+        raise SystemExit(f"{deb.name}: Apache-2.0 Radiance package missing NOTICE")
+    has_payload = False
+    for line in contents.splitlines():
+        if not line or line.startswith("d"):
+            continue
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        entry = "/" + parts[5].lstrip("./")
+        if (
+            not entry.startswith(f"/usr/share/doc/{pkg_name}/")
+            and not entry.startswith("/usr/share/smoothllm/manifests/")
+            and entry != "/usr/share/smoothllm/aimee-native/SUPPORTED_MODELS.json"
+        ):
+            has_payload = True
+            break
+    if not has_payload:
+        raise SystemExit(f"{deb.name}: contains only metadata/docs and no native payload files")
+    print(f"VERIFIED: {deb.name} ({pkg_name})")
+PY
+  exit 0
 fi
 
-mkdir -p "${OUT_DIR}"
-echo "Assembling metadata/provenance .deb skeletons into ${OUT_DIR} for version ${VERSION}..."
+if [[ -z "${PAYLOAD_DIR}" ]]; then
+  echo "--payload-dir is required: refusing to assemble packages without native build outputs." >&2
+  exit 2
+fi
 
-python3 - "${BACKENDS_DIR}" "${TARGET_COMPONENT}" "${OUT_DIR}" "${VERSION}" <<'PY'
+python3 - "${BACKENDS_DIR}" "${TARGET_COMPONENT}" "${OUT_DIR}" "${VERSION}" "${PAYLOAD_DIR}" <<'PY'
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -156,26 +229,94 @@ backends_dir = Path(sys.argv[1])
 target = sys.argv[2].strip()
 out_dir = Path(sys.argv[3])
 version = sys.argv[4]
+payload_dir = Path(sys.argv[5]).resolve()
 
+
+def validate_payload(payload: Path, data: dict, pkg: dict) -> None:
+    name = pkg["name"]
+    if not payload.is_dir() or payload.is_symlink() or (payload / "DEBIAN").exists():
+        raise SystemExit(f"{name}: expected a staged filesystem tree (no DEBIAN directory)")
+
+    def contains_elf(path: Path) -> bool:
+        if not path.is_file() or not path.resolve().is_relative_to(payload):
+            return False
+        with path.open("rb") as stream:
+            return stream.read(4) == b"\x7fELF"
+
+    for binary in pkg.get("binaries", []):
+        binary_path = payload / binary.lstrip("/")
+        if not contains_elf(binary_path) or not os.access(binary_path, os.X_OK):
+            raise SystemExit(f"{name}: missing native executable {binary}")
+
+    for plugin in pkg.get("plugins", []):
+        prefix = payload / data["install_prefix"].lstrip("/")
+        if not any(contains_elf(p) for p in prefix.glob(plugin)):
+            raise SystemExit(f"{name}: missing native plugin {plugin}")
+
+    if pkg.get("role") == "isolated-runtime":
+        prefix = payload / pkg["install_prefix"].lstrip("/")
+        for required in ("bin/rocminfo", "lib/libamdhip64.so", "lib/libhsa-runtime64.so"):
+            if not contains_elf(prefix / required):
+                raise SystemExit(f"{name}: missing isolated runtime file {required}")
+        unexpected = next(
+            (
+                p
+                for p in payload.rglob("*")
+                if not p.is_dir()
+                and not p.is_relative_to(prefix)
+                and not p.is_relative_to(payload / "usr/share/doc" / name)
+            ),
+            None,
+        )
+        if unexpected:
+            raise SystemExit(
+                f"{name}: unexpected file outside isolated prefix: {unexpected.relative_to(payload)}"
+            )
+
+    doc_dir = payload / "usr/share/doc" / name
+    for license_path in data.get("license_files", []):
+        if not (doc_dir / license_path).exists():
+            raise SystemExit(f"{name}: missing upstream license material {license_path}")
+
+    if (payload / "etc/ld.so.conf.d").exists():
+        raise SystemExit(f"{name}: forbidden /etc/ld.so.conf.d/ runtime override")
+
+
+selected = []
 for path in sorted(backends_dir.glob("*.json")):
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not target or data["component"] == target:
+        selected.append(path)
+        for pkg in data["packages"]:
+            validate_payload(payload_dir / pkg["name"], data, pkg)
+
+if not shutil.which("dpkg-deb"):
+    raise SystemExit("dpkg-deb is required to assemble .deb packages")
+
+out_dir.mkdir(parents=True, exist_ok=True)
+print(f"Assembling reproducible backend/Aimee .deb packages into {out_dir} for version {version}...")
+
+for path in selected:
+    data = json.loads(path.read_text(encoding="utf-8"))
     comp = data["component"]
-    if target and comp != target:
-        continue
     tag = data.get("upstream_tag") or data.get("pinned_tag")
     commit = data.get("upstream_commit") or data.get("pinned_commit")
     arch = data["architecture"]
     for pkg in data["packages"]:
         name = pkg["name"]
+        pkg_lic = pkg.get("license", data["license"])
         desc = pkg.get("description") or f"SmoothLLM {comp} package ({name})"
-        depends = ", ".join(pkg.get("depends") or [])
+        depends = ", ".join(
+            dep.replace("${binary:Version}", version) for dep in (pkg.get("depends") or [])
+        )
         with tempfile.TemporaryDirectory() as tmp:
-            stage = Path(tmp) / f"{name}_{version}_{arch}"
-            (stage / "DEBIAN").mkdir(parents=True)
+            stage = Path(tmp) / "package"
+            shutil.copytree(payload_dir / name, stage, symlinks=True)
+            (stage / "DEBIAN").mkdir()
             doc_dir = stage / "usr/share/doc" / name
-            doc_dir.mkdir(parents=True)
+            doc_dir.mkdir(parents=True, exist_ok=True)
             manifest_dir = stage / "usr/share/smoothllm/manifests"
-            manifest_dir.mkdir(parents=True)
+            manifest_dir.mkdir(parents=True, exist_ok=True)
 
             control_lines = [
                 f"Package: {name}",
@@ -191,51 +332,60 @@ for path in sorted(backends_dir.glob("*.json")):
                 f"Homepage: {data['upstream_repo']}",
                 f"Description: {desc}",
                 f" Pinned upstream tag {tag} ({commit}).",
-                f" License: {pkg.get('license', data['license'])}.",
+                f" License: {pkg_lic}.",
             ])
             (stage / "DEBIAN/control").write_text("\n".join(control_lines) + "\n", encoding="utf-8")
 
+            src_url = data.get("corresponding_source_url", data["upstream_repo"])
             copyright_text = (
                 f"Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
                 f"Upstream-Name: {comp}\n"
-                f"Source: {data.get('corresponding_source_url', data['upstream_repo'])}\n\n"
+                f"Source: {src_url}\n\n"
                 f"Files: *\n"
-                f"License: {pkg.get('license', data['license'])}\n"
+                f"License: {pkg_lic}\n"
             )
             (doc_dir / "copyright").write_text(copyright_text, encoding="utf-8")
-            pkg_license = pkg.get("license", data["license"])
-            src_url = data.get("corresponding_source_url", data["upstream_repo"])
-            (doc_dir / "NOTICE").write_text(
-                f"SmoothLLM package: {name}\n"
-                f"Upstream component: {comp} ({tag} @ {commit})\n"
-                f"License: {pkg_license}\n"
-                f"Corresponding source: {src_url}\n",
-                encoding="utf-8",
-            )
-            if pkg_license == "AGPL-3.0-only":
-                (doc_dir / "LICENSE").write_text(
-                    f"GNU AFFERO GENERAL PUBLIC LICENSE Version 3 (AGPL-3.0-only)\n"
-                    f"Corresponding source archive: {src_url}\n"
-                    f"Full license text: https://www.gnu.org/licenses/agpl-3.0.txt\n",
+
+            notice = doc_dir / "NOTICE"
+            if not notice.exists():
+                notice.write_text(
+                    f"SmoothLLM package: {name}\n"
+                    f"Upstream component: {comp} ({tag} @ {commit})\n"
+                    f"License: {pkg_lic}\n"
+                    f"Corresponding source: {src_url}\n",
                     encoding="utf-8",
                 )
-                (doc_dir / "THIRD_PARTY_NOTICES.md").write_text(
-                    f"# Third-Party Notices ({name})\n\n"
-                    f"- Component: `{comp}` (`{tag}`, commit `{commit}`)\n"
-                    f"- License: `AGPL-3.0-only`\n"
-                    f"- Corresponding Source: {src_url}\n",
-                    encoding="utf-8",
-                )
+
+            if name == "smoothllm-aimee-native":
+                an_share = stage / "usr/share/smoothllm/aimee-native"
+                an_share.mkdir(parents=True, exist_ok=True)
+                manifest_target = an_share / "SUPPORTED_MODELS.json"
+                if not manifest_target.exists():
+                    manifest_target.write_text(
+                        json.dumps(
+                            {
+                                "upstream_tag": tag,
+                                "upstream_commit": commit,
+                                "supported_engines": data.get("supported_engines", []),
+                                "supported_models": data.get("supported_models", []),
+                            },
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+
             (doc_dir / "spdx.json").write_text(
                 json.dumps(
                     {
                         "spdxVersion": "SPDX-2.3",
                         "name": name,
                         "version": version,
-                        "licenseConcluded": pkg.get("license", data["license"]),
+                        "licenseConcluded": pkg_lic,
                         "upstreamRepo": data["upstream_repo"],
                         "upstreamTag": tag,
                         "upstreamCommit": commit,
+                        "correspondingSourceUrl": src_url,
                     },
                     indent=2,
                 )

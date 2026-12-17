@@ -275,11 +275,17 @@ def match_aimee_native_model(
         )
         num_layers = metadata.get("num_hidden_layers") or metadata.get("block_count")
         hidden_size = metadata.get("hidden_size") or metadata.get("embedding_length")
-        num_experts = metadata.get("num_local_experts") or metadata.get("expert_count") or 0
+        num_experts = (
+            metadata.get("num_local_experts")
+            or metadata.get("expert_count")
+            or metadata.get("num_experts")
+            or 0
+        )
         has_deltanet = bool(
             metadata.get("linear_num_key_heads")
             or metadata.get("deltanet_layers")
             or metadata.get("has_gated_deltanet")
+            or metadata.get("has_deltanet")
             or "qwen4" in arch
             or "qwen3-8" in arch
             or "qwen35" in arch
@@ -325,11 +331,12 @@ def match_aimee_native_model(
             reason=UNSUPPORTED_MODEL_EXPLANATION,
         )
 
-    # Honesty rule (ADR-0002 & ADR-0007): only qwen4-35b-a3b + radiance is physically_qualified today
-    tier = matched.default_qualification_tier
-    if matched.adapter_id == "qwen4-35b-a3b" and engine_id and engine_id != "radiance":
-        tier = "package_built" if aimee_native_installed else "upstream_supported"
-    elif tier == "upstream_supported" and aimee_native_installed:
+    # Honesty rule (ADR-0002 & ADR-0007): only qwen4-35b-a3b + radiance (when installed) is physically_qualified today
+    if not aimee_native_installed:
+        tier = "upstream_supported"
+    elif matched.adapter_id == "qwen4-35b-a3b" and (not engine_id or engine_id == "radiance"):
+        tier = "physically_qualified"
+    else:
         tier = "package_built"
 
     return AimeeNativeMatch(
@@ -371,11 +378,25 @@ def verify_mtls_profile_dir(profile_dir: Path = DEFAULT_AIMEE_PROFILE_DIR) -> di
 
     for rel in required:
         path = profile_dir / rel
-        if not path.exists() and not path.is_symlink():
+        try:
+            exists = path.exists()
+            is_sym = path.is_symlink()
+        except PermissionError:
+            issues.append(
+                f"cannot stat {rel} without privileged hostctl (profile dir is 0700 smoothllm-aimee-native)"
+            )
+            files[rel] = {"present": None, "symlink": None, "mode": None}
+            continue
+        if not exists and not is_sym:
             issues.append(f"missing required mTLS file: {rel}")
             files[rel] = {"present": False, "symlink": False, "mode": None}
             continue
-        lstat_res = os.lstat(path)
+        try:
+            lstat_res = os.lstat(path)
+        except PermissionError:
+            issues.append(f"permission denied inspecting {rel}")
+            files[rel] = {"present": None, "symlink": None, "mode": None}
+            continue
         is_link = stat.S_ISLNK(lstat_res.st_mode)
         is_reg = stat.S_ISREG(lstat_res.st_mode)
         mode_oct = stat.S_IMODE(lstat_res.st_mode)
@@ -439,10 +460,11 @@ def inspect_aimee_status(
     enrollment: dict[str, Any],
     aimee_cli_bin: Path = DEFAULT_AIMEE_CLI_BIN,
     aimee_native_bin: Path = DEFAULT_AIMEE_NATIVE_BIN,
+    mtls_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return full status for SmoothGUI /aimee page without exposing secrets."""
     profile_dir = Path(str(enrollment.get("profile_dir") or DEFAULT_AIMEE_PROFILE_DIR))
-    mtls = verify_mtls_profile_dir(profile_dir)
+    mtls = mtls_override if isinstance(mtls_override, dict) else verify_mtls_profile_dir(profile_dir)
     server_state = _probe_systemd_active(AIMEE_SERVER_UNIT)
     return {
         "schema_version": 1,

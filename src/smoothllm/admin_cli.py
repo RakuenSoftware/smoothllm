@@ -62,6 +62,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Browser session idle timeout in seconds (default: 1800)",
     )
     parser.add_argument(
+        "--schedule-poll-interval",
+        type=float,
+        default=30.0,
+        help="Background schedule/queue reconciliation interval in seconds (0 disables; default: 30)",
+    )
+    parser.add_argument(
         "--profile-dir",
         help="Optional override directory for SmoothLLM TuneD profiles",
     )
@@ -145,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         artifacts_root=Path(args.artifacts_root),
         hostctl_socket_path=Path(args.hostctl_socket),
         session_idle_timeout_s=args.session_idle_timeout,
+        schedule_poll_interval_s=args.schedule_poll_interval,
     )
     server = create_server(config)
 
