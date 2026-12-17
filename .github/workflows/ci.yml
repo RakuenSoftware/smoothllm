@@ -20,7 +20,11 @@ jobs:
         run: make test
 
       - name: Validate pinned native backend & Aimee packaging manifests
-        run: ./packaging/build-backends.sh packaging/compile-backend.sh --validate-only
+        run: |
+          ./packaging/build-backends.sh --validate-only
+          for comp in llamacpp radiance strata aimee aimee-native therock-gfx906; do
+            ./packaging/compile-backend.sh --component "$comp" --plan-only >/dev/null
+          done
 
       - name: Check shell script syntax
         run: |
@@ -100,6 +104,8 @@ jobs:
           smoothllm-diag --version
           smoothllm-bench --version
           smoothllm-admin --version
+          smoothllm-ctl --version
+          smoothllm-gateway --version
           smoothllm-hostctl --version
           smoothllm-power --version
           smoothllm-wake --version
