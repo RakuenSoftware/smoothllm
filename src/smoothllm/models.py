@@ -115,7 +115,10 @@ def compute_artifact_cache_key(
     return hashlib.sha256(payload).hexdigest()
 
 
-def validate_download_uri(source_uri: str) -> tuple[str, str]:
+_SAFE_REVISION_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
+
+
+def validate_download_uri(source_uri: str, *, revision: str = "main") -> tuple[str, str]:
     """Validate and resolve hf:// or https:// download URI; reject unsafe schemes or traversal."""
     clean = source_uri.strip()
     if not clean:
@@ -127,6 +130,9 @@ def validate_download_uri(source_uri: str) -> tuple[str, str]:
         raise ValueError("source_uri must not contain path traversal ('..')")
 
     if parsed.scheme == "hf":
+        rev = (revision or "main").strip()
+        if not _SAFE_REVISION_RE.fullmatch(rev) or ".." in rev:
+            raise ValueError(f"invalid Hugging Face revision {revision!r}")
         repo_and_path = f"{parsed.netloc}{parsed.path}".strip("/")
         if not _HF_REPO_RE.fullmatch(repo_and_path):
             raise ValueError(f"invalid Hugging Face URI {source_uri!r}")
@@ -135,7 +141,7 @@ def validate_download_uri(source_uri: str) -> tuple[str, str]:
             raise ValueError("hf:// URI must include owner/repo/filename")
         repo = "/".join(parts[:2])
         rel_file = "/".join(parts[2:])
-        url = f"https://huggingface.co/{repo}/resolve/main/{rel_file}"
+        url = f"https://huggingface.co/{repo}/resolve/{rev}/{rel_file}"
         return url, Path(rel_file).name
 
     filename = Path(parsed.path).name or "model.bin"
@@ -224,10 +230,11 @@ class ModelLibrary:
         license_name: str = "",
         hf_token: str | None = None,
         expected_sha256: str | None = None,
+        extra_metadata: dict[str, Any] | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
         """Download a model with resume support, atomic staging, cancellation, and zero token logging."""
-        resolved_url, filename = validate_download_uri(source_uri)
+        resolved_url, filename = validate_download_uri(source_uri, revision=revision)
         dest_dir = self.models_root / "downloads"
         dest_path = dest_dir / filename
         part_path = dest_dir / f".{filename}.part"
@@ -307,6 +314,7 @@ class ModelLibrary:
                 source_uri=source_uri,
                 revision=revision,
                 license_name=license_name,
+                extra_metadata=extra_metadata,
             )
             self.store.update_operation(
                 op_id,

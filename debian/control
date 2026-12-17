@@ -16,7 +16,8 @@ Package: smoothllm-tools
 Architecture: all
 Depends:
  ${misc:Depends},
- ${python3:Depends}
+ ${python3:Depends},
+ adduser
 Recommends:
  ethtool,
  numactl,

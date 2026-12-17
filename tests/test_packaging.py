@@ -144,5 +144,20 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("0700 -o smoothllm-aimee-native -g smoothllm-aimee-native /var/lib/smoothllm/aimee-client", postinst)
 
 
+    def test_systemd_units_split_exec_argv_and_preserve_slot_permissions(self) -> None:
+        deploy_unit = (REPO_ROOT / "packaging/systemd/smoothllm-deploy@.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/bin/env $SMOOTHLLM_EXEC_ARGV", deploy_unit)
+        self.assertNotIn("${SMOOTHLLM_EXEC_ARGV}", deploy_unit)
+        self.assertIn("StateDirectoryMode=0751", deploy_unit)
+
+        aimee_unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-native@.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/bin/aimee-native $AIMEE_NATIVE_ARGS", aimee_unit)
+        self.assertNotIn("${AIMEE_NATIVE_ARGS}", aimee_unit)
+        self.assertNotIn("StateDirectoryMode=0700", aimee_unit)
+
+        control = (REPO_ROOT / "debian/control").read_text(encoding="utf-8")
+        tools_stanza = control.split("Package: smoothllm-ui")[0]
+        self.assertIn("adduser", tools_stanza)
+
 if __name__ == "__main__":
     unittest.main()

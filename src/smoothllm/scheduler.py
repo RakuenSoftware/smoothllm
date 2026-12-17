@@ -487,16 +487,26 @@ class DeploymentScheduler:
             self.store.update_deployment_state(deployment_id, "starting")
 
             if self.hostctl and self.hostctl.is_available():
-                if spec.get("config_files"):
-                    actions.append(
-                        self.hostctl.call(
-                            {
-                                "action": "write_deployment_spec",
-                                "deployment_id": deployment_id,
-                                "files": spec["config_files"],
-                            }
-                        )
+                write_res = self.hostctl.call(
+                    {
+                        "action": "write_deployment_spec",
+                        "deployment_id": deployment_id,
+                        "files": spec.get("config_files") or {},
+                        "argv": spec["argv"],
+                        "env": spec.get("env") or {},
+                        "aimee_native": bridge,
+                    }
+                )
+                actions.append(write_res)
+                if not write_res.get("ok"):
+                    self.store.release_reservations(deployment_id)
+                    self.store.update_deployment_state(deployment_id, "failed")
+                    self.store.update_deployment_runtime(
+                        deployment_id,
+                        readiness="failed",
+                        last_error=str(write_res.get("error") or "failed to write deployment spec"),
                     )
+                    return {"ok": False, "actions": actions, "deployment": self.store.get_deployment(deployment_id)}
                 eng_res = self.hostctl.call(
                     {"action": "systemctl", "subaction": "start", "unit": spec["systemd_unit"]}
                 )

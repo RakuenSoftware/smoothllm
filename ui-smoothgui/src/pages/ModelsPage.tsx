@@ -51,7 +51,11 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
 
   const handleImport = async (): Promise<void> => {
     try {
-      const res = await api.importModel({ local_path: localPath, name: localName || undefined });
+      const res = await api.importModel({
+        local_path: localPath,
+        name: localName || undefined,
+        metadata: detectedAdapter ? { aimee_native_default_policy: aimeePolicy } : undefined,
+      });
       toast.success(`Imported ${res.model.name} (${res.model.id})`);
       setLocalPath("");
       setLocalName("");
@@ -67,6 +71,7 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
         source_uri: sourceUri,
         name: localName || undefined,
         hf_token: hfToken || undefined,
+        metadata: detectedAdapter ? { aimee_native_default_policy: aimeePolicy } : undefined,
       });
       toast.success("Model download completed and imported");
       setSourceUri("");

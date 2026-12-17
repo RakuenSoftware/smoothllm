@@ -338,5 +338,81 @@ class TestSchedulerAndPowerIntegration(unittest.TestCase):
         )
 
 
+    def test_validate_download_uri_honors_revision_and_scheduler_writes_env_via_hostctl(self) -> None:
+        from smoothllm.models import validate_download_uri
+
+        url, fname = validate_download_uri("hf://org/qwen4-35b-a3b/model.gguf", revision="abc1234")
+        self.assertEqual(url, "https://huggingface.co/org/qwen4-35b-a3b/resolve/abc1234/model.gguf")
+        self.assertEqual(fname, "model.gguf")
+        with self.assertRaises(ValueError):
+            validate_download_uri("hf://org/repo/model.gguf", revision="../bad")
+
+        calls: list[dict] = []
+
+        class _FakeHostCtl:
+            def is_available(self) -> bool:
+                return True
+
+            def call(self, payload: dict) -> dict:
+                calls.append(payload)
+                return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = StateStore(root / "state.db")
+            gguf = root / "gemma4-e4b.gguf"
+            gguf.write_bytes(b"GGUF" + b"\x00" * 64)
+            lib = ModelLibrary(store, models_root=root / "m", artifacts_root=root / "a")
+            mdl = lib.import_local(
+                gguf,
+                name="gemma4-e4b",
+                extra_metadata={
+                    "architecture": "gemma4",
+                    "num_hidden_layers": 42,
+                    "hidden_size": 2560,
+                    "aimee_native_default_policy": {"enabled": True, "store": "all"},
+                },
+            )
+            self.assertEqual(mdl["aimee_native_adapter_id"], "gemma4-e4b")
+            host = HostInventory(
+                total_ram_bytes=64 * (1024 ** 3),
+                available_ram_bytes=56 * (1024 ** 3),
+                devices=(
+                    HostDevice(
+                        device_id="0000:c3:00.0",
+                        vendor="amd",
+                        arch="gfx1100",
+                        name="RX 7900 XTX",
+                        total_vram_bytes=24 * (1024 ** 3),
+                        free_vram_bytes=23 * (1024 ** 3),
+                    ),
+                ),
+                aimee_native_installed=True,
+                staging_free_disk_bytes=200 * (1024 ** 3),
+            )
+            dep = store.save_deployment(
+                deployment_id="dep-llama-env",
+                alias="gemma4",
+                model_id=mdl["id"],
+                engine="llamacpp",
+                config={
+                    "max_tokens_per_seq": 4096,
+                    "max_num_seqs": 2,
+                    "kv_cache_dtype": "q8_0",
+                    "listen_port": 8081,
+                },
+                device_pool=["0000:c3:00.0"],
+            )
+            sched = DeploymentScheduler(store, create_default_registry(), hostctl=_FakeHostCtl())  # type: ignore[arg-type]
+            res = sched.start_deployment(dep["id"], host, actor="test")
+            self.assertTrue(res["ok"])
+            self.assertEqual(calls[0]["action"], "write_deployment_spec")
+            self.assertTrue(calls[0]["argv"])
+            self.assertTrue(calls[0]["aimee_native"]["enabled"])
+            self.assertEqual(calls[1]["action"], "systemctl")
+            self.assertEqual(calls[1]["unit"], "smoothllm-deploy@dep-llama-env.service")
+            self.assertEqual(calls[2]["action"], "systemctl")
+            self.assertEqual(calls[2]["unit"], "smoothllm-aimee-native@dep-llama-env.service")
+
 if __name__ == "__main__":
     unittest.main()

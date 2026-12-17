@@ -253,5 +253,33 @@ class TestSmoothGUIAlignment(unittest.TestCase):
         self.assertEqual(errors, [], "\n".join(errors))
 
 
+    def test_deployments_edit_power_telemetry_and_diagnostics_tabs(self) -> None:
+        dep_tsx = (UI_SRC / "pages/DeploymentsPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("updateDeployment", dep_tsx)
+        self.assertIn("loadForEdit", dep_tsx)
+
+        sys_tsx = (UI_SRC / "pages/SystemPages.tsx").read_text(encoding="utf-8")
+        self.assertIn("Per-GPU PCI BDF Telemetry", sys_tsx)
+        self.assertIn("rollbackPlan", sys_tsx)
+        self.assertIn("<Tabs", sys_tsx)
+
+        api_ts = (UI_SRC / "api.ts").read_text(encoding="utf-8")
+        self.assertIn("updateDeployment(", api_ts)
+
+    def test_no_unused_named_imports_in_ui_tsx_files(self) -> None:
+        unused: list[str] = []
+        for tsx in sorted(UI_SRC.rglob("*.tsx")):
+            txt = tsx.read_text(encoding="utf-8")
+            for imp in re.finditer(r'import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+"[^"]+"', txt, re.S):
+                body_after = txt[: imp.start()] + txt[imp.end() :]
+                for raw in imp.group(1).split(","):
+                    part = raw.strip()
+                    if not part:
+                        continue
+                    local = part.split(" as ")[-1].strip()
+                    if local and not re.search(rf"\b{re.escape(local)}\b", body_after):
+                        unused.append(f"{tsx.name}: unused import '{local}'")
+        self.assertEqual(unused, [], "\n".join(unused))
+
 if __name__ == "__main__":
     unittest.main()

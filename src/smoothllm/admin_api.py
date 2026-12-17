@@ -1158,11 +1158,19 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     license_name=str(body.get("license") or ""),
                     hf_token=body.get("hf_token"),
                     expected_sha256=body.get("expected_sha256"),
+                    extra_metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
                     dry_run=bool(body.get("dry_run", False)),
                 )
             except (ValueError, OSError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="model.download",
+                target_id=str(body.get("source_uri") or ""),
+                dry_run=bool(body.get("dry_run", False)),
+            )
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -1503,17 +1511,31 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'interface' must be a string"})
                 return
             try:
-                result = enable_wol(
-                    interface=interface,
-                    dry_run=dry_run,
-                    root=self.server.config.system_root,
-                )
+                if not dry_run and interface and self.server.hostctl.is_available():
+                    result = self.server.hostctl.call(
+                        {"action": "wol_enable", "interface": interface, "dry_run": False}
+                    )
+                    if not result.get("ok"):
+                        raise RuntimeError(str(result.get("stderr") or result.get("error") or "wol_enable failed"))
+                else:
+                    result = enable_wol(
+                        interface=interface,
+                        dry_run=dry_run,
+                        root=self.server.config.system_root,
+                    )
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             except RuntimeError as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="power.enable_wol",
+                target_id=interface or "all",
+                dry_run=dry_run,
+            )
             self._send_json(HTTPStatus.OK, result)
             return
 
@@ -1522,24 +1544,36 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(policy, str):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'policy' must be a string"})
                 return
-            state_path = self.server.config.system_root / "run/smoothllm/amd-dpm-state.json"
-            if policy == "restore":
-                result = restore_amd_dpm_state(
-                    root=self.server.config.system_root,
-                    state_path=state_path,
-                )
-            elif policy in AMD_DPM_POLICIES:
-                result = apply_amd_dpm_policy(
-                    policy=policy,
-                    root=self.server.config.system_root,
-                    state_path=state_path,
-                )
-            else:
+            if policy != "restore" and policy not in AMD_DPM_POLICIES:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
                     {"error": f"unsupported policy {policy!r}; expected 'restore' or one of {sorted(AMD_DPM_POLICIES)}"},
                 )
                 return
+            if self.server.hostctl.is_available():
+                result = self.server.hostctl.call(
+                    {"action": "amd_dpm", "policy": policy, "dry_run": False}
+                )
+            else:
+                state_path = self.server.config.system_root / "run/smoothllm/amd-dpm-state.json"
+                if policy == "restore":
+                    result = restore_amd_dpm_state(
+                        root=self.server.config.system_root,
+                        state_path=state_path,
+                    )
+                else:
+                    result = apply_amd_dpm_policy(
+                        policy=policy,
+                        root=self.server.config.system_root,
+                        state_path=state_path,
+                    )
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="power.dpm",
+                target_id=policy,
+                outcome="ok" if result.get("ok") else "failed",
+            )
             status = HTTPStatus.OK if result.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
             self._send_json(status, result)
             return
@@ -1570,10 +1604,31 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'enabled' must be a boolean"})
                 return
             try:
-                result = set_sleep_daemon(enabled=enabled, dry_run=dry_run)
+                if not dry_run and self.server.hostctl.is_available():
+                    sub_en = "enable" if enabled else "disable"
+                    sub_act = "start" if enabled else "stop"
+                    r1 = self.server.hostctl.call(
+                        {"action": "systemctl", "subaction": sub_en, "unit": "smoothllm-sleepd.service"}
+                    )
+                    r2 = self.server.hostctl.call(
+                        {"action": "systemctl", "subaction": sub_act, "unit": "smoothllm-sleepd.service"}
+                    )
+                    if not (r1.get("ok") and r2.get("ok")):
+                        raise RuntimeError(str(r2.get("stderr") or r1.get("stderr") or "sleepd control failed"))
+                    result = {"ok": True, "enabled": enabled, "dry_run": False, "actions": [r1, r2]}
+                else:
+                    result = set_sleep_daemon(enabled=enabled, dry_run=dry_run)
             except RuntimeError as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="power.sleep_daemon",
+                target_id="smoothllm-sleepd.service",
+                dry_run=dry_run,
+                detail={"enabled": enabled},
+            )
             self._send_json(HTTPStatus.OK, result)
             return
 
@@ -1644,13 +1699,29 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'action' is required"})
                 return
             try:
-                result = control_radiance_service(action=action, dry_run=dry_run)
+                if not dry_run and self.server.hostctl.is_available():
+                    if action not in ("start", "stop", "restart"):
+                        raise ValueError("field 'action' must be one of: start, stop, restart")
+                    result = self.server.hostctl.call(
+                        {"action": "systemctl", "subaction": action, "unit": "radiance.service"}
+                    )
+                    if not result.get("ok"):
+                        raise RuntimeError(str(result.get("stderr") or result.get("error") or "radiance service failed"))
+                else:
+                    result = control_radiance_service(action=action, dry_run=dry_run)
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             except RuntimeError as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action=f"radiance.service.{action}",
+                target_id="radiance.service",
+                dry_run=dry_run,
+            )
             self._send_json(HTTPStatus.OK, result)
             return
 
@@ -1661,11 +1732,23 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'profile' is required"})
             return
         try:
-            result = select_profile(
-                profile_name,
-                search_dirs=self.server.config.profile_dirs,
-                dry_run=dry_run,
-            )
+            if not dry_run and self.server.hostctl.is_available():
+                select_profile(
+                    profile_name,
+                    search_dirs=self.server.config.profile_dirs,
+                    dry_run=True,
+                )
+                result = self.server.hostctl.call(
+                    {"action": "tuned_profile", "profile": profile_name, "dry_run": False}
+                )
+                if not result.get("ok"):
+                    raise RuntimeError(str(result.get("stderr") or result.get("error") or "tuned_profile failed"))
+            else:
+                result = select_profile(
+                    profile_name,
+                    search_dirs=self.server.config.profile_dirs,
+                    dry_run=dry_run,
+                )
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return

@@ -236,8 +236,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_dpm.add_argument(
         "--state-file",
-        default="/run/smoothllm-amd-dpm-state.json",
-        help="Path to persist/read saved per-card DPM state (default: /run/smoothllm-amd-dpm-state.json)",
+        default="/run/smoothllm/amd-dpm-state.json",
+        help="Path to persist/read saved per-card DPM state (default: /run/smoothllm/amd-dpm-state.json)",
     )
     p_dpm.set_defaults(func=_cmd_dpm_policy)
 

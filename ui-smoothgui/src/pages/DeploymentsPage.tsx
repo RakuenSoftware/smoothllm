@@ -17,6 +17,15 @@ import { AimeeNativePolicyInput, api, DeploymentItem } from "../api";
 import { AimeeNativeCheckbox } from "../components/AimeeNativeCheckbox";
 import { usePolledResource } from "../hooks/usePolledResource";
 
+const DEFAULT_AIMEE_POLICY: AimeeNativePolicyInput = {
+  enabled: true,
+  store: "all",
+  limit_tokens: 6144,
+  native_tools: true,
+  native_budget_tokens: 16384,
+  warm_on_cold: true,
+};
+
 export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
   const state = usePolledResource(
@@ -33,6 +42,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
   );
 
   // Local deployment draft (isolated from polling so edits are never overwritten)
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [alias, setAlias] = useState("primary");
   const [engine, setEngine] = useState<"llamacpp" | "radiance" | "strata">("radiance");
   const [modelId, setModelId] = useState("");
@@ -42,14 +52,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
   const [kvDtype, setKvDtype] = useState("q8_0");
   const [listenPort, setListenPort] = useState(8081);
   const [wakePolicy, setWakePolicy] = useState("restore_on_wake");
-  const [aimeePolicy, setAimeePolicy] = useState<AimeeNativePolicyInput>({
-    enabled: true,
-    store: "all",
-    limit_tokens: 6144,
-    native_tools: true,
-    native_budget_tokens: 16384,
-    warm_on_cold: true,
-  });
+  const [aimeePolicy, setAimeePolicy] = useState<AimeeNativePolicyInput>(DEFAULT_AIMEE_POLICY);
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null);
   const [confirmAction, setConfirmAction] = useState<{ kind: "drain" | "rollback" | "delete"; dep: DeploymentItem } | null>(null);
 
@@ -58,11 +61,55 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     [state.data?.models, modelId]
   );
 
+  const handleModelSelect = (nextId: string): void => {
+    setModelId(nextId);
+    const mdl = (state.data?.models ?? []).find((m) => m.id === nextId);
+    const savedPref = mdl?.metadata?.aimee_native_default_policy as AimeeNativePolicyInput | undefined;
+    if (savedPref && typeof savedPref === "object" && typeof savedPref.enabled === "boolean") {
+      setAimeePolicy({ ...DEFAULT_AIMEE_POLICY, ...savedPref });
+    } else {
+      setAimeePolicy(DEFAULT_AIMEE_POLICY);
+    }
+  };
+
+  const loadForEdit = (dep: DeploymentItem): void => {
+    const cfg = dep.config ?? {};
+    const anCfg = cfg.aimee_native as AimeeNativePolicyInput | undefined;
+    setEditingId(dep.id);
+    setAlias(dep.alias);
+    setEngine(dep.engine);
+    setModelId(dep.model_id);
+    setSelectedDevices([...dep.device_pool]);
+    setMaxTokens(Number(cfg.max_tokens_per_seq ?? 8192));
+    setMaxSeqs(Number(cfg.max_num_seqs ?? 2));
+    setKvDtype(String(cfg.kv_cache_dtype ?? "q8_0"));
+    setListenPort(Number(cfg.listen_port ?? 8081));
+    setWakePolicy(dep.wake_policy || "restore_on_wake");
+    setAimeePolicy(anCfg ? { ...DEFAULT_AIMEE_POLICY, ...anCfg } : DEFAULT_AIMEE_POLICY);
+    setPreview(null);
+  };
+
+  const resetDraft = (): void => {
+    setEditingId(null);
+    setAlias("primary");
+    setEngine("radiance");
+    setModelId("");
+    setSelectedDevices([]);
+    setMaxTokens(8192);
+    setMaxSeqs(2);
+    setKvDtype("q8_0");
+    setListenPort(8081);
+    setWakePolicy("restore_on_wake");
+    setAimeePolicy(DEFAULT_AIMEE_POLICY);
+    setPreview(null);
+  };
+
   const toggleDevice = (bdf: string): void => {
     setSelectedDevices((prev) => (prev.includes(bdf) ? prev.filter((x) => x !== bdf) : [...prev, bdf]));
   };
 
   const buildPayload = (): Record<string, unknown> => ({
+    ...(editingId ? { deployment_id: editingId } : {}),
     alias,
     engine,
     model_id: modelId,
@@ -84,10 +131,16 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     }
   };
 
-  const createDeployment = async (): Promise<void> => {
+  const saveDeployment = async (): Promise<void> => {
     try {
-      await api.createDeployment(buildPayload());
-      toast.success(`Saved deployment "${alias}"`);
+      if (editingId) {
+        await api.updateDeployment(editingId, buildPayload());
+        toast.success(`Updated deployment "${alias}" (new immutable revision saved)`);
+        setEditingId(null);
+      } else {
+        await api.createDeployment(buildPayload());
+        toast.success(`Saved deployment "${alias}"`);
+      }
       setPreview(null);
       await state.refresh();
     } catch (err) {
@@ -161,6 +214,9 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
           >
             Drain/Stop
           </Button>
+          <Button size="sm" onClick={() => loadForEdit(d)}>
+            Edit
+          </Button>
           <Button
             size="sm"
             disabled={!mutationsEnabled || d.revision <= 1}
@@ -208,7 +264,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
         </div>
       )}
 
-      <Panel title="Create & Validate Managed Deployment">
+      <Panel title={editingId ? `Edit Managed Deployment (${editingId})` : "Create & Validate Managed Deployment"}>
         <div className="sg-stack">
           <div className="sg-form-grid">
             <Field label="Deployment Alias">
@@ -226,7 +282,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
               </select>
             </Field>
             <Field label="Model">
-              <select className="sg-select" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+              <select className="sg-select" value={modelId} onChange={(e) => handleModelSelect(e.target.value)}>
                 <option value="">Select model...</option>
                 {(state.data?.models ?? []).map((m) => (
                   <option key={m.id} value={m.id}>
@@ -313,10 +369,15 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
             <Button
               variant="primary"
               disabled={!mutationsEnabled || !modelId}
-              onClick={() => void createDeployment()}
+              onClick={() => void saveDeployment()}
             >
-              Save Deployment
+              {editingId ? "Update Deployment" : "Save Deployment"}
             </Button>
+            {editingId && (
+              <Button onClick={resetDraft}>
+                Cancel Edit
+              </Button>
+            )}
           </div>
 
           {preview && (

@@ -5,15 +5,24 @@ import {
   ConfirmDialog,
   DataTable,
   Disclosure,
+  EmptyState,
   Field,
   KeyValue,
   PageHeader,
   Panel,
   Switch,
+  Tabs,
   useToast,
 } from "@rakuensoftware/smoothgui";
 import type { Column } from "@rakuensoftware/smoothgui";
-import { api, GateOrVerifyResponse, NetworkInterfaceInfo, ProfileSummary, TupleSummary } from "../api";
+import {
+  api,
+  GateOrVerifyResponse,
+  InventoryDevice,
+  NetworkInterfaceInfo,
+  ProfileSummary,
+  TupleSummary,
+} from "../api";
 import { LogViewer } from "../components/LogViewer";
 import { usePolledResource } from "../hooks/usePolledResource";
 
@@ -165,9 +174,21 @@ export function NetworkPage({ mutationsEnabled }: { mutationsEnabled: boolean })
   );
 }
 
+interface AmdDpmRow {
+  card: string;
+  dpm_level: string;
+  active_profile: string;
+}
+
 export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
-  const state = usePolledResource(() => api.powerStatus(), 8000);
+  const state = usePolledResource(
+    async () => {
+      const [power, inv] = await Promise.all([api.powerStatus(), api.inventory()]);
+      return { power, inv };
+    },
+    8000
+  );
 
   const [dirty, setDirty] = useState(false);
   const [idleMinutes, setIdleMinutes] = useState(15);
@@ -175,15 +196,42 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   const [confirmHighDpm, setConfirmHighDpm] = useState(false);
 
   useEffect(() => {
-    const cfg = state.data?.config as Record<string, unknown> | undefined;
+    const cfg = state.data?.power.config as Record<string, unknown> | undefined;
     if (!dirty && cfg) {
       setIdleMinutes(Math.max(1, Math.round(Number(cfg.idle_timeout_s ?? 900) / 60)));
       setIgnoreVram(Boolean(cfg.ignore_vram_residency));
     }
   }, [dirty, state.data]);
 
-  const sleepDaemon = state.data?.sleep_daemon as { active?: boolean; enabled?: boolean } | undefined;
-  const inhibition = state.data?.sleep_inhibition as { inhibited?: boolean; reasons?: string[] } | undefined;
+  const sleepDaemon = state.data?.power.sleep_daemon as { active?: boolean; enabled?: boolean } | undefined;
+  const inhibition = state.data?.power.sleep_inhibition as { inhibited?: boolean; reasons?: string[] } | undefined;
+  const rawDpm = state.data?.power.amd_dpm_state as Record<string, { dpm_level?: string | null; active_profile?: string | null }> | undefined;
+  const dpmRows: AmdDpmRow[] = Object.entries(rawDpm ?? {}).map(([card, info]) => ({
+    card,
+    dpm_level: info?.dpm_level ?? "unknown",
+    active_profile: info?.active_profile ?? "default",
+  }));
+
+  const dpmCols: Column<AmdDpmRow>[] = [
+    { key: "card", label: "DRM Card", render: (r) => <span className="sg-mono">{r.card}</span> },
+    { key: "dpm_level", label: "DPM Level", render: (r) => <Badge label={r.dpm_level} variant={r.dpm_level === "high" ? "warning" : "info"} /> },
+    { key: "active_profile", label: "Power Profile" },
+  ];
+
+  const gpuCols: Column<InventoryDevice>[] = [
+    { key: "device_id", label: "PCI BDF", render: (d) => <span className="sg-mono">{d.device_id}</span> },
+    { key: "vendor", label: "Vendor" },
+    { key: "arch", label: "Target", render: (d) => <span className="sg-mono">{d.arch ?? "unknown"}</span> },
+    {
+      key: "used_vram_bytes",
+      label: "VRAM Used / Total",
+      align: "right",
+      render: (d) =>
+        d.total_vram_bytes !== null && d.used_vram_bytes !== null
+          ? `${(d.used_vram_bytes / (1024 ** 3)).toFixed(1)} / ${(d.total_vram_bytes / (1024 ** 3)).toFixed(1)} GiB`
+          : "unknown",
+    },
+  ];
 
   return (
     <div className="sg-page">
@@ -196,50 +244,64 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
       )}
 
       <Panel title="Wake-on-LAN & AMD GPU DPM Policy">
-        <div className="sg-actions">
-          <Button
-            disabled={!mutationsEnabled}
-            onClick={() =>
-              void api
-                .enableWol()
-                .then(() => toast.success("Armed Wake-on-LAN"))
-                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-            }
-          >
-            Arm WoL
-          </Button>
-          <Button
-            disabled={!mutationsEnabled}
-            onClick={() =>
-              void api
-                .setAmdDpmPolicy("compute_auto")
-                .then(() => {
-                  toast.success("Applied compute_auto DPM policy");
-                  return state.refresh();
-                })
-                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-            }
-          >
-            DPM: compute_auto
-          </Button>
-          <Button disabled={!mutationsEnabled} onClick={() => setConfirmHighDpm(true)}>
-            DPM: layer_split_high (opt-in)
-          </Button>
-          <Button
-            disabled={!mutationsEnabled}
-            onClick={() =>
-              void api
-                .setAmdDpmPolicy("restore")
-                .then(() => {
-                  toast.success("Restored AMD DPM state");
-                  return state.refresh();
-                })
-                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-            }
-          >
-            Restore DPM
-          </Button>
+        <div className="sg-stack">
+          <div className="sg-actions">
+            <Button
+              disabled={!mutationsEnabled}
+              onClick={() =>
+                void api
+                  .enableWol()
+                  .then(() => toast.success("Armed Wake-on-LAN"))
+                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+              }
+            >
+              Arm WoL
+            </Button>
+            <Button
+              disabled={!mutationsEnabled}
+              onClick={() =>
+                void api
+                  .setAmdDpmPolicy("compute_auto")
+                  .then(() => {
+                    toast.success("Applied compute_auto DPM policy");
+                    return state.refresh();
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+              }
+            >
+              DPM: compute_auto
+            </Button>
+            <Button disabled={!mutationsEnabled} onClick={() => setConfirmHighDpm(true)}>
+              DPM: layer_split_high (opt-in)
+            </Button>
+            <Button
+              disabled={!mutationsEnabled}
+              onClick={() =>
+                void api
+                  .setAmdDpmPolicy("restore")
+                  .then(() => {
+                    toast.success("Restored AMD DPM state");
+                    return state.refresh();
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+              }
+            >
+              Restore DPM
+            </Button>
+          </div>
+          {dpmRows.length > 0 && (
+            <DataTable columns={dpmCols} rows={dpmRows} rowKey={(r) => r.card} />
+          )}
         </div>
+      </Panel>
+
+      <Panel title="Per-GPU PCI BDF Telemetry" count={state.data?.inv.devices.length ?? 0}>
+        <DataTable
+          columns={gpuCols}
+          rows={state.data?.inv.devices ?? []}
+          rowKey={(d) => d.device_id}
+          empty={<EmptyState inline message="No GPU accelerators detected in PCI inventory." />}
+        />
       </Panel>
 
       <Panel title="Idle Auto-Sleep (smoothllm-sleepd)">
@@ -475,15 +537,17 @@ export function ProfilesPage({ mutationsEnabled }: { mutationsEnabled: boolean }
 }
 
 export function DiagnosticsPage(): React.JSX.Element {
+  const [tab, setTab] = useState("rollback");
   const state = usePolledResource(
     async () => {
-      const [diag, apt, rollback, audit] = await Promise.all([
+      const [diag, apt, rollback, rollbackPlan, audit] = await Promise.all([
         api.diagnostics(),
         api.aptStatus(),
         api.rollback(),
+        api.rollbackPlan(),
         api.auditEvents(),
       ]);
-      return { diag, apt, rollback, audit: audit.events };
+      return { diag, apt, rollback, rollbackPlan, audit: audit.events };
     },
     15000
   );
@@ -492,29 +556,52 @@ export function DiagnosticsPage(): React.JSX.Element {
     <div className="sg-page">
       <PageHeader title="Diagnostics & Recovery" />
 
-      <Panel title="APT Pinning & LKG Rollback">
-        <div className="sg-stack">
-          <KeyValue label="APT Policy Healthy" value={String(state.data?.apt.healthy ?? "unknown")} />
-          <KeyValue label="Current Kernel" value={String(state.data?.rollback.current_kernel ?? "unknown")} mono />
-        </div>
-      </Panel>
+      <Tabs
+        ariaLabel="Diagnostics sections"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "rollback", label: "APT & LKG Rollback" },
+          { value: "audit", label: "Audit Trail" },
+          { value: "raw", label: "Raw Diagnostics" },
+        ]}
+      />
 
-      <Panel title="Audit Trail (Append-Only)" count={state.data?.audit.length ?? 0}>
-        <LogViewer
-          title="Recent Mutation Audit Events"
-          redacted
-          logs={(state.data?.audit ?? [])
-            .map((e) => `[${String(e.timestamp)}] ${String(e.actor)} ${String(e.action)} target=${String(e.target_id)} outcome=${String(e.outcome)}`)
-            .join("\n")}
-          onRefresh={() => void state.refresh()}
-        />
-      </Panel>
+      {tab === "rollback" && (
+        <Panel title="APT Pinning & LKG Rollback Plan">
+          <div className="sg-stack">
+            <KeyValue label="APT Policy Healthy" value={String(state.data?.apt.healthy ?? "unknown")} />
+            <KeyValue label="Current Kernel" value={String(state.data?.rollback.current_kernel ?? "unknown")} mono />
+            <Disclosure summary="Last-Known-Good (LKG) Rollback Plan" defaultOpen>
+              <pre className="sg-log-pre">{JSON.stringify(state.data?.rollbackPlan ?? {}, null, 2)}</pre>
+            </Disclosure>
+            <Disclosure summary="APT Pinning & Channel Inspection">
+              <pre className="sg-log-pre">{JSON.stringify(state.data?.apt ?? {}, null, 2)}</pre>
+            </Disclosure>
+          </div>
+        </Panel>
+      )}
 
-      <Panel title="Raw System Diagnostics">
-        <Disclosure summary="Inspect redacted host JSON">
-          <pre className="sg-log-pre">{JSON.stringify(state.data?.diag ?? {}, null, 2)}</pre>
-        </Disclosure>
-      </Panel>
+      {tab === "audit" && (
+        <Panel title="Audit Trail (Append-Only)" count={state.data?.audit.length ?? 0}>
+          <LogViewer
+            title="Recent Mutation Audit Events"
+            redacted
+            logs={(state.data?.audit ?? [])
+              .map((e) => `[${String(e.timestamp)}] ${String(e.actor)} ${String(e.action)} target=${String(e.target_id)} outcome=${String(e.outcome)}`)
+              .join("\n")}
+            onRefresh={() => void state.refresh()}
+          />
+        </Panel>
+      )}
+
+      {tab === "raw" && (
+        <Panel title="Raw System Diagnostics">
+          <Disclosure summary="Inspect redacted host JSON" defaultOpen>
+            <pre className="sg-log-pre">{JSON.stringify(state.data?.diag ?? {}, null, 2)}</pre>
+          </Disclosure>
+        </Panel>
+      )}
     </div>
   );
 }

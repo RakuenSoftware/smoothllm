@@ -16,7 +16,7 @@ Environment=SMOOTHLLM_STATE_DB=/var/lib/smoothllm/state.db
 Environment=SMOOTHLLM_HOSTCTL_SOCKET=/run/smoothllm/hostctl.sock
 Environment=SMOOTHLLM_ADMIN_EXTRA_ARGS=
 EnvironmentFile=-/etc/default/smoothllm-admin
-ExecStart=/usr/bin/smoothllm-admin --host ${SMOOTHLLM_ADMIN_HOST} --port ${SMOOTHLLM_ADMIN_PORT} --ui-dir ${SMOOTHLLM_ADMIN_UI_DIR} --state-db ${SMOOTHLLM_STATE_DB} --hostctl-socket ${SMOOTHLLM_HOSTCTL_SOCKET} ${SMOOTHLLM_ADMIN_EXTRA_ARGS}
+ExecStart=/usr/bin/smoothllm-admin --host ${SMOOTHLLM_ADMIN_HOST} --port ${SMOOTHLLM_ADMIN_PORT} --ui-dir ${SMOOTHLLM_ADMIN_UI_DIR} --state-db ${SMOOTHLLM_STATE_DB} --hostctl-socket ${SMOOTHLLM_HOSTCTL_SOCKET} $SMOOTHLLM_ADMIN_EXTRA_ARGS
 Restart=on-failure
 RestartSec=3
 

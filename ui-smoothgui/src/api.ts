@@ -374,6 +374,7 @@ export class SmoothLLMApiClient {
     name?: string;
     license?: string;
     quantization?: string;
+    metadata?: Record<string, unknown>;
   }): Promise<{ model: ModelItem }> {
     return this.request("/api/v1/models/import", "POST", payload);
   }
@@ -383,6 +384,7 @@ export class SmoothLLMApiClient {
     name?: string;
     revision?: string;
     hf_token?: string;
+    metadata?: Record<string, unknown>;
     dry_run?: boolean;
   }): Promise<Record<string, unknown>> {
     return this.request("/api/v1/models/download", "POST", payload);
@@ -417,6 +419,10 @@ export class SmoothLLMApiClient {
 
   createDeployment(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.request("/api/v1/deployments", "POST", payload);
+  }
+
+  updateDeployment(deploymentId: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}`, "PUT", payload);
   }
 
   startDeployment(deploymentId: string, dryRun = false): Promise<Record<string, unknown>> {

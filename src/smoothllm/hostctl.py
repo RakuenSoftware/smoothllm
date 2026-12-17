@@ -28,9 +28,12 @@ from smoothllm.power import AMD_DPM_POLICIES, apply_amd_dpm_policy, restore_amd_
 
 DEFAULT_HOSTCTL_SOCKET = Path("/run/smoothllm/hostctl.sock")
 DEFAULT_DEPLOYMENTS_ETC_DIR = Path("/etc/smoothllm/deployments")
+DEFAULT_AIMEE_NATIVE_ETC_DIR = Path("/etc/smoothllm/aimee-native")
+DEFAULT_AIMEE_SLOTS_DIR = Path("/var/lib/smoothllm/aimee-native/slots")
 DEFAULT_NETWORKD_DIR = Path("/etc/systemd/network")
 
 _SHELL_META_RE = re.compile(r"[;&|`$><\\\n\r\x00]")
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SAFE_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$")
 _NETWORK_FILENAME_RE = re.compile(r"^[0-9]{2}-[A-Za-z0-9._-]+\.network$")
@@ -64,6 +67,37 @@ def _reject_shell_meta(value: str, field: str) -> str:
     if _SHELL_META_RE.search(value):
         raise ValueError(f"{field} contains forbidden shell metacharacters")
     return value
+
+
+def _validate_argv_tokens(argv: Any, field: str) -> list[str]:
+    if not isinstance(argv, list) or not argv:
+        raise ValueError(f"{field} must be a non-empty list of strings")
+    cleaned: list[str] = []
+    for raw in argv:
+        tok = _reject_shell_meta(str(raw), field)
+        if any(ch.isspace() for ch in tok) or '"' in tok or "'" in tok:
+            raise ValueError(f"{field} token {tok!r} contains forbidden whitespace or quotes")
+        cleaned.append(tok)
+    return cleaned
+
+
+def _render_systemd_env_file(env_map: dict[str, Any] | None, *, extra_vars: dict[str, str] | None = None) -> str:
+    lines: list[str] = []
+    if env_map is not None:
+        if not isinstance(env_map, dict):
+            raise ValueError("env must be a JSON object")
+        for key, val in sorted(env_map.items()):
+            k = str(key)
+            if not _ENV_KEY_RE.fullmatch(k):
+                raise ValueError(f"invalid systemd environment variable name {k!r}")
+            v = str(val)
+            if _SHELL_META_RE.search(v) or '"' in v:
+                raise ValueError(f"environment variable {k!r} contains forbidden characters")
+            lines.append(f'{k}="{v}"')
+    if extra_vars:
+        for key, val in sorted(extra_vars.items()):
+            lines.append(f'{key}="{val}"')
+    return "\n".join(lines) + ("\n" if lines else "")
 
 
 def validate_unit_name(unit: str) -> str:
@@ -159,6 +193,8 @@ class HostCtlConfig:
     system_root: Path = Path("/")
     networkd_dir: Path = DEFAULT_NETWORKD_DIR
     deployments_etc_dir: Path = DEFAULT_DEPLOYMENTS_ETC_DIR
+    aimee_native_etc_dir: Path = DEFAULT_AIMEE_NATIVE_ETC_DIR
+    aimee_slots_dir: Path = DEFAULT_AIMEE_SLOTS_DIR
     allowed_uids: tuple[int, ...] | None = None
     allowed_gids: tuple[int, ...] | None = None
 
@@ -259,13 +295,20 @@ class HostCtlDispatcher:
 
         if action == "write_deployment_spec":
             dep_id = validate_deployment_id(str(request.get("deployment_id") or ""))
-            files = request.get("files")
-            if not isinstance(files, dict) or not files:
-                raise ValueError("write_deployment_spec requires a non-empty 'files' mapping")
-            base = (self.config.deployments_etc_dir / dep_id).resolve()
+            files = request.get("files") or {}
+            argv = request.get("argv")
+            env_map = request.get("env")
+            aimee_native = request.get("aimee_native")
+            if not isinstance(files, dict):
+                raise ValueError("write_deployment_spec 'files' must be a mapping")
+            if not files and argv is None and aimee_native is None:
+                raise ValueError("write_deployment_spec requires 'files', 'argv', or 'aimee_native'")
+
             root_base = self.config.deployments_etc_dir.resolve()
+            base = (root_base / dep_id).resolve()
             if root_base not in base.parents:
                 raise PermissionError("deployment path escapes deployments directory")
+
             written: list[str] = []
             for rel_name, file_content in files.items():
                 _reject_shell_meta(str(rel_name), "filename")
@@ -279,6 +322,42 @@ class HostCtlDispatcher:
                 written.append(str(target))
                 if not dry_run:
                     _atomic_write(target, file_content, mode=0o640)
+
+            if argv is not None:
+                cleaned_argv = _validate_argv_tokens(argv, "argv")
+                dep_env_path = (root_base / f"{dep_id}.env").resolve()
+                if dep_env_path.parent != root_base:
+                    raise PermissionError("deployment env path escapes deployments directory")
+                dep_env_text = _render_systemd_env_file(
+                    env_map if isinstance(env_map, dict) else {},
+                    extra_vars={"SMOOTHLLM_EXEC_ARGV": " ".join(cleaned_argv)},
+                )
+                written.append(str(dep_env_path))
+                if not dry_run:
+                    _atomic_write(dep_env_path, dep_env_text, mode=0o640)
+
+            if isinstance(aimee_native, dict) and aimee_native.get("enabled"):
+                bridge_argv = _validate_argv_tokens(aimee_native.get("argv"), "aimee_native.argv")
+                bridge_args = bridge_argv[1:] if len(bridge_argv) > 1 else bridge_argv
+                an_root = self.config.aimee_native_etc_dir.resolve()
+                an_env_path = (an_root / f"{dep_id}.env").resolve()
+                if an_env_path.parent != an_root:
+                    raise PermissionError("aimee-native env path escapes aimee-native directory")
+                an_env_text = _render_systemd_env_file(
+                    aimee_native.get("env") if isinstance(aimee_native.get("env"), dict) else {},
+                    extra_vars={"AIMEE_NATIVE_ARGS": " ".join(bridge_args)},
+                )
+                written.append(str(an_env_path))
+                if not dry_run:
+                    _atomic_write(an_env_path, an_env_text, mode=0o640)
+                    # Provision llama.cpp slot snapshot directory when serve-llamacpp uses --slot-save-dir
+                    if "--slot-save-dir" in bridge_args:
+                        slot_dir = (self.config.aimee_slots_dir / dep_id).resolve()
+                        slots_root = self.config.aimee_slots_dir.resolve()
+                        if slot_dir.parent == slots_root:
+                            slot_dir.mkdir(parents=True, exist_ok=True)
+                            os.chmod(slot_dir, 0o770)
+
             return {"ok": True, "dry_run": dry_run, "files": written}
 
         raise PermissionError(f"unknown or disallowed hostctl action {action!r}")

@@ -341,6 +341,64 @@ class TestHostCtl(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_write_deployment_spec_renders_systemd_env_and_aimee_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = HostCtlConfig(
+                deployments_etc_dir=root / "etc/smoothllm/deployments",
+                aimee_native_etc_dir=root / "etc/smoothllm/aimee-native",
+                aimee_slots_dir=root / "var/lib/smoothllm/aimee-native/slots",
+            )
+            disp = HostCtlDispatcher(cfg)
+            res = disp.dispatch(
+                {
+                    "action": "write_deployment_spec",
+                    "deployment_id": "dep-llama1",
+                    "files": {},
+                    "argv": ["/usr/bin/llama-server", "-m", "/var/lib/smoothllm/models/qwen4.gguf", "--port", "8081"],
+                    "env": {"GGML_BACKEND_SEARCH_PATH": "/usr/lib/smoothllm/llamacpp"},
+                    "aimee_native": {
+                        "enabled": True,
+                        "argv": [
+                            "/usr/bin/aimee-native",
+                            "serve-llamacpp",
+                            "--model",
+                            "qwen4-35b-a3b",
+                            "--slot-save-dir",
+                            "/var/lib/smoothllm/aimee-native/slots/dep-llama1",
+                        ],
+                        "env": {"AIMEE_CLIENT_PROFILE_DIR": "/var/lib/smoothllm/aimee-client"},
+                    },
+                }
+            )
+            self.assertTrue(res["ok"])
+            dep_env = (cfg.deployments_etc_dir / "dep-llama1.env").read_text(encoding="utf-8")
+            self.assertIn('GGML_BACKEND_SEARCH_PATH="/usr/lib/smoothllm/llamacpp"', dep_env)
+            self.assertIn('SMOOTHLLM_EXEC_ARGV="/usr/bin/llama-server -m /var/lib/smoothllm/models/qwen4.gguf --port 8081"', dep_env)
+            an_env = (cfg.aimee_native_etc_dir / "dep-llama1.env").read_text(encoding="utf-8")
+            self.assertIn('AIMEE_CLIENT_PROFILE_DIR="/var/lib/smoothllm/aimee-client"', an_env)
+            self.assertIn('AIMEE_NATIVE_ARGS="serve-llamacpp --model qwen4-35b-a3b --slot-save-dir /var/lib/smoothllm/aimee-native/slots/dep-llama1"', an_env)
+            self.assertTrue((cfg.aimee_slots_dir / "dep-llama1").is_dir())
+
+            # Reject shell metacharacters in argv or invalid env keys
+            with self.assertRaises(ValueError):
+                disp.dispatch(
+                    {
+                        "action": "write_deployment_spec",
+                        "deployment_id": "dep-bad",
+                        "argv": ["/usr/bin/llama-server", ";rm -rf /"],
+                    }
+                )
+            with self.assertRaises(ValueError):
+                disp.dispatch(
+                    {
+                        "action": "write_deployment_spec",
+                        "deployment_id": "dep-bad",
+                        "argv": ["/usr/bin/llama-server"],
+                        "env": {"bad-key": "1"},
+                    }
+                )
+
 
 class TestAimeeCore(unittest.TestCase):
     def test_all_six_canonical_models_match_default_on(self) -> None:

@@ -45,7 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { section: "Hardware", route: "/hardware", label: "Hardware & Topology", icon: "⊙" },
   { section: "Hardware", route: "/benchmarks", label: "Benchmarks", icon: "⏱" },
   { section: "System", route: "/system/network", label: "Network", icon: "⬡" },
-  { section: "System", route: "/system/power", label: "Power & WoL", icon: "⚡" },
+  { section: "System", route: "/system/power", label: "Power & WoL", icon: "⚡\uFE0E" },
   { section: "System", route: "/system/tuples", label: "Tuples & Gate", icon: "★" },
   { section: "System", route: "/system/profiles", label: "TuneD Profiles", icon: "⚙" },
   { section: "System", route: "/system/diagnostics", label: "Diagnostics & Recovery", icon: "⎊" },

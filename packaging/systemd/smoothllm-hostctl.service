@@ -10,7 +10,7 @@ Group=smoothllm-admin
 Environment=SMOOTHLLM_HOSTCTL_SOCKET=/run/smoothllm/hostctl.sock
 Environment=SMOOTHLLM_HOSTCTL_EXTRA_ARGS=
 EnvironmentFile=-/etc/default/smoothllm-hostctl
-ExecStart=/usr/bin/smoothllm-hostctl --socket ${SMOOTHLLM_HOSTCTL_SOCKET} ${SMOOTHLLM_HOSTCTL_EXTRA_ARGS}
+ExecStart=/usr/bin/smoothllm-hostctl --socket ${SMOOTHLLM_HOSTCTL_SOCKET} $SMOOTHLLM_HOSTCTL_EXTRA_ARGS
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=smoothllm
