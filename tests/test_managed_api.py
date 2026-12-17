@@ -1184,6 +1184,30 @@ class TestManagedInferenceAPI(unittest.TestCase):
                 self.assertEqual(st, 202)
                 self.assertEqual(retry_res["retried_from"], op_id)
                 self.assertNotEqual(retry_res["operation"]["id"], op_id)
+
+                # 4. Redacted diagnostics export scrubs secrets and prompts
+                srv.store.record_audit_event(
+                    actor="admin",
+                    source="api",
+                    action="gateway.test",
+                    target_id="dep-secret",
+                    detail={
+                        "prompt": "super secret user prompt",
+                        "hf_token": "hf_SecretToken1234567890",
+                        "note": "Authorization: Bearer smllm_deadbeef12345678",
+                    },
+                )
+                st, dhdrs, raw = self._req(f"{base}/api/v1/diagnostics?export=1", headers=hdrs)
+                self.assertEqual(st, 200)
+                self.assertIn("smoothllm-diagnostics-redacted.json", dhdrs.get("Content-Disposition", ""))
+                exp = json.loads(raw.decode("utf-8"))
+                self.assertTrue(exp["redacted"])
+                self.assertEqual(exp["schema_version"], 1)
+                serialized = json.dumps(exp)
+                self.assertNotIn("super secret user prompt", serialized)
+                self.assertNotIn("hf_SecretToken1234567890", serialized)
+                self.assertNotIn("smllm_deadbeef12345678", serialized)
+                self.assertIn("[REDACTED]", serialized)
             finally:
                 srv.shutdown()
                 srv.server_close()

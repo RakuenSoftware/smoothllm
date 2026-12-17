@@ -29,6 +29,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
     5000
   );
 
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [deploymentId, setDeploymentId] = useState("");
   const [kind, setKind] = useState<"window" | "startup" | "on_demand" | "manual">("window");
   const [tz, setTz] = useState("UTC");
@@ -42,6 +43,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
   const saveSchedule = async (): Promise<void> => {
     try {
       await api.saveSchedule({
+        ...(editingScheduleId ? { id: editingScheduleId } : {}),
         deployment_id: deploymentId,
         kind,
         timezone: tz,
@@ -49,7 +51,31 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
         preemption_policy: preemptPolicy,
         spec: kind === "window" ? { start: startHHMM, end: endHHMM, days: [0, 1, 2, 3, 4, 5, 6] } : {},
       });
-      toast.success("Schedule saved");
+      toast.success(editingScheduleId ? "Schedule updated" : "Schedule saved");
+      setEditingScheduleId(null);
+      await state.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const beginEditSchedule = (sched: ScheduleItem): void => {
+    setEditingScheduleId(sched.id);
+    setDeploymentId(sched.deployment_id);
+    setKind(sched.kind as "window" | "startup" | "on_demand" | "manual");
+    setTz(sched.timezone || "UTC");
+    setMissedPolicy((sched.missed_event_policy as "skip" | "run_once_if_within_window") || "skip");
+    setPreemptPolicy((sched.preemption_policy as "never_preempt" | "drain_lower_priority") || "never_preempt");
+    const spec = sched.spec ?? {};
+    if (typeof spec.start === "string") setStartHHMM(spec.start);
+    if (typeof spec.end === "string") setEndHHMM(spec.end);
+  };
+
+  const adjustPriority = async (dep: DeploymentItem, delta: number): Promise<void> => {
+    const nextPriority = Math.max(0, Math.min(1000, Number(dep.priority ?? 50) + delta));
+    try {
+      await api.updateDeployment(dep.id, { priority: nextPriority });
+      toast.success(`Updated priority for "${dep.alias}" to ${nextPriority}`);
       await state.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -106,6 +132,13 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
       label: "Actions",
       render: (s) => (
         <div className="sg-actions">
+          <Button
+            size="sm"
+            disabled={!mutationsEnabled}
+            onClick={() => beginEditSchedule(s)}
+          >
+            Edit
+          </Button>
           <Button
             size="sm"
             disabled={!mutationsEnabled}
@@ -169,13 +202,29 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
         const st = d.runtime?.readiness ?? d.desired_state;
         const canRelease = st === "ready" || st === "queued" || st === "starting";
         return (
-          <Button
-            size="sm"
-            disabled={!mutationsEnabled || !canRelease}
-            onClick={() => setDrainTarget(d)}
-          >
-            {st === "queued" ? "Cancel Queue" : "Drain & Release"}
-          </Button>
+          <div className="sg-actions">
+            <Button
+              size="sm"
+              disabled={!mutationsEnabled}
+              onClick={() => void adjustPriority(d, 10)}
+            >
+              Priority +10
+            </Button>
+            <Button
+              size="sm"
+              disabled={!mutationsEnabled}
+              onClick={() => void adjustPriority(d, -10)}
+            >
+              Priority -10
+            </Button>
+            <Button
+              size="sm"
+              disabled={!mutationsEnabled || !canRelease}
+              onClick={() => setDrainTarget(d)}
+            >
+              {st === "queued" ? "Cancel Queue" : "Drain & Release"}
+            </Button>
+          </div>
         );
       },
     },
@@ -224,7 +273,7 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
         />
       </Panel>
 
-      <Panel title="Create Deterministic Schedule">
+      <Panel title={editingScheduleId ? `Edit Schedule (${editingScheduleId})` : "Create Deterministic Schedule"}>
         <div className="sg-stack">
           <div className="sg-form-grid">
             <Field label="Deployment">
@@ -285,8 +334,13 @@ export function SchedulingPage({ mutationsEnabled }: { mutationsEnabled: boolean
           </div>
           <div className="sg-actions">
             <Button variant="primary" disabled={!mutationsEnabled || !deploymentId} onClick={() => void saveSchedule()}>
-              Save Schedule
+              {editingScheduleId ? "Update Schedule" : "Save Schedule"}
             </Button>
+            {editingScheduleId && (
+              <Button onClick={() => setEditingScheduleId(null)}>
+                Cancel Edit
+              </Button>
+            )}
             <Button disabled={!mutationsEnabled} onClick={() => void reconcileNow(true)}>
               Dry-Run Reconcile
             </Button>

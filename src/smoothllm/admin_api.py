@@ -97,7 +97,7 @@ from smoothllm.scheduler import (
     compute_sleep_inhibition,
     evaluate_schedule_window,
 )
-from smoothllm.state import StateStore
+from smoothllm.state import StateStore, utc_now_iso
 from smoothllm.system import collect_sleep_eligibility_report, collect_system_report
 from smoothllm.topology import probe_topology
 from smoothllm.tuples import load_tuple, verify_system_against_tuple
@@ -199,8 +199,41 @@ def _list_benchmarks(benchmarks_dir: Path) -> list[dict[str, Any]]:
     return items
 
 
+_SENSITIVE_KEY_TOKENS = (
+    "token",
+    "secret",
+    "password",
+    "private_key",
+    "client_key",
+    "authorization",
+    "cookie",
+    "prompt",
+    "messages",
+    "invitation",
+    "csrf",
+)
+
+
 def _redact_log_text(text: str) -> str:
     return _SECRET_REDACT_RE.sub("[REDACTED]", text)
+
+
+def _redact_diagnostics_payload(value: Any) -> Any:
+    """Recursively scrub secrets, bearer tokens, private keys, and prompt text."""
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in value.items():
+            kl = str(k).lower()
+            if any(tok in kl for tok in _SENSITIVE_KEY_TOKENS):
+                cleaned[k] = "[REDACTED]"
+            else:
+                cleaned[k] = _redact_diagnostics_payload(v)
+        return cleaned
+    if isinstance(value, list):
+        return [_redact_diagnostics_payload(item) for item in value]
+    if isinstance(value, str):
+        return _redact_log_text(value)
+    return value
 
 
 class SmoothLLMAdminServer(ThreadingHTTPServer):
@@ -482,6 +515,46 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
 
         # Existing M0.2-0.4 endpoints (preserved intact)
         if path == "/api/v1/diagnostics":
+            if query.get("export", [""])[0].lower() in ("1", "true", "yes"):
+                deployments_summary = [
+                    {
+                        "id": d["id"],
+                        "alias": d["alias"],
+                        "engine": d["engine"],
+                        "desired_state": d["desired_state"],
+                        "device_pool": d.get("device_pool", []),
+                        "readiness": (d.get("runtime") or {}).get("readiness"),
+                        "aimee_native_enabled": bool(
+                            ((d.get("config") or {}).get("aimee_native") or {}).get("enabled", False)
+                        ),
+                    }
+                    for d in self.server.store.list_deployments()
+                ]
+                bundle = {
+                    "schema_version": 1,
+                    "exported_at": utc_now_iso(),
+                    "redacted": True,
+                    "diagnostics": _redact_diagnostics_payload(collect_system_report()),
+                    "apt": _redact_diagnostics_payload(inspect_apt_config()),
+                    "rollback": _redact_diagnostics_payload(
+                        inspect_rollback_status(snapshot_dir=self.server.config.snapshots_dir)
+                    ),
+                    "deployments": deployments_summary,
+                    "aimee_enrollment": _redact_diagnostics_payload(
+                        self.server.store.get_aimee_enrollment()
+                    ),
+                    "recent_audit_events": _redact_diagnostics_payload(
+                        self.server.store.list_audit_events(limit=50)
+                    ),
+                }
+                self._send_json(
+                    HTTPStatus.OK,
+                    bundle,
+                    extra_headers={
+                        "Content-Disposition": 'attachment; filename="smoothllm-diagnostics-redacted.json"'
+                    },
+                )
+                return
             self._send_json(HTTPStatus.OK, collect_system_report())
             return
 
