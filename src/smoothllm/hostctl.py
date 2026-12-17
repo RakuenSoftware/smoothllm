@@ -48,6 +48,7 @@ _EXACT_ALLOWED_UNITS = frozenset(
         "smoothllm-aimee-server.service",
         "radiance.service",
         "smoothllm-sleepd.service",
+        "smoothllm-gateway.service",
         "aimee-native-radiance.service",
     }
 )

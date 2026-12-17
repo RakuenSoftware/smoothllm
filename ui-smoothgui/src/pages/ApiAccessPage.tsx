@@ -107,8 +107,13 @@ export function ApiAccessPage({ mutationsEnabled }: { mutationsEnabled: boolean 
     { key: "alias", label: "Alias" },
     { key: "engine", label: "Engine" },
     {
+      key: "gateway_endpoint",
+      label: "Gateway Alias URL",
+      render: (r) => <span className="sg-mono">{String(r.gateway_endpoint ?? "/v1")}</span>,
+    },
+    {
       key: "managed_endpoint",
-      label: "Managed OpenAI Endpoint",
+      label: "Upstream Bridge / Engine",
       render: (r) => <span className="sg-mono">{String(r.managed_endpoint ?? "")}</span>,
     },
     {

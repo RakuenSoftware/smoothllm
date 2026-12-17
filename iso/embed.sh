@@ -61,6 +61,7 @@ fi
 for unit in \
   smoothllm-hostctl.service \
   smoothllm-admin.service \
+  smoothllm-gateway.service \
   smoothllm-deploy@.service \
   smoothllm-aimee-native@.service \
   smoothllm-aimee-server.service \
@@ -121,3 +122,19 @@ export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 -m smoothllm.wake_cli "$@"
 EOF
 chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-wake"
+
+cat > "${TARGET_ROOT}/usr/local/bin/smoothllm-gateway" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m smoothllm.gateway_cli "$@"
+EOF
+chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-gateway"
+
+cat > "${TARGET_ROOT}/usr/local/bin/smoothllm-ctl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m smoothllm.ctl_cli "$@"
+EOF
+chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-ctl"

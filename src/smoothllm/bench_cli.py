@@ -21,6 +21,7 @@ from smoothllm.bench import (
     translate_bench_extra_to_cli_args,
 )
 from smoothllm.load_bench import run_load_benchmark
+from smoothllm.managed_bench import run_managed_benchmark
 from smoothllm.monitor import run_monitor
 from smoothllm.serving_bench import (
     compare_serving_repeats,
@@ -318,6 +319,33 @@ def _cmd_compare_os(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+def _cmd_managed(args: argparse.Namespace) -> int:
+    try:
+        report = run_managed_benchmark(
+            engine=args.engine,
+            model_id=args.model_id or args.model,
+            model_alias=args.model,
+            endpoint_url=args.url,
+            profile_id=args.profile,
+            suite_path=Path(args.suite) if args.suite else None,
+            repeats_override=args.repeats,
+            concurrency_override=args.concurrency,
+            max_tokens_override=args.max_tokens,
+            hardware_arch=args.hardware_arch or "",
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    text = json.dumps(report, indent=2)
+    if args.output:
+        Path(args.output).write_text(text + "\n", encoding="utf-8")
+    else:
+        print(text)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-bench",
@@ -452,6 +480,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_lt.add_argument("-r", "--repeats", type=int, default=3)
     p_lt.add_argument("--output", "-o", help="Write JSON output to file instead of stdout")
     p_lt.set_defaults(func=_cmd_load_time)
+
+
+    p_mg = sub.add_parser("managed", help="Run a matched 0.5-managed-engines profile against a live managed endpoint")
+    p_mg.add_argument("--engine", choices=("llamacpp", "radiance", "strata"), required=True)
+    p_mg.add_argument("--url", required=True, help="Base OpenAI /v1 endpoint or /v1/chat/completions URL")
+    p_mg.add_argument("--model", required=True, help="Deployed model alias")
+    p_mg.add_argument("--model-id", default="", help="Optional model library ID for provenance")
+    p_mg.add_argument("--profile", default="short_ctx_single", help="Suite profile ID (default: short_ctx_single)")
+    p_mg.add_argument("--suite", help="Optional path to 0.5-managed-engines.json")
+    p_mg.add_argument("--hardware-arch", default="", help="Hardware architecture label (e.g. gfx1100)")
+    p_mg.add_argument("-r", "--repeats", type=int, default=None)
+    p_mg.add_argument("--concurrency", type=int, default=None)
+    p_mg.add_argument("--max-tokens", type=int, default=None)
+    p_mg.add_argument("--output", "-o", help="Write JSON report to file instead of stdout")
+    p_mg.set_defaults(func=_cmd_managed)
 
     return parser
 

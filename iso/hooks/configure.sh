@@ -38,6 +38,7 @@ fi
 
 chroot "$TARGET" systemctl enable smoothllm-hostctl.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable smoothllm-admin.service 2>/dev/null || true
+chroot "$TARGET" systemctl enable smoothllm-gateway.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable tuned.service 2>/dev/null || true
 if [ -f "$TARGET/usr/lib/systemd/system/smoothllm-aimee-server.service" ] && [ -x "$TARGET/usr/bin/aimee-server" ]; then
     chroot "$TARGET" systemctl enable smoothllm-aimee-server.service 2>/dev/null || true

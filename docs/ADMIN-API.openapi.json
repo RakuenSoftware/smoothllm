@@ -1397,6 +1397,55 @@
           }
         }
       }
+    },
+    "/api/v1/models/discover": {
+      "get": {
+        "summary": "Discover Hugging Face models and annotate Aimee Native support (M3)",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 12
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discovered Hugging Face model cards"
+          }
+        }
+      }
+    },
+    "/api/v1/operations/{operation_id}/retry": {
+      "post": {
+        "summary": "Retry a failed or cancelled durable operation (M3 / M6)",
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "New retry operation queued"
+          }
+        }
+      }
     }
   }
 }

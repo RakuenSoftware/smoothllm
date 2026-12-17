@@ -1,0 +1,30 @@
+[Unit]
+Description=SmoothLLM Dedicated OpenAI-Compatible Managed Inference Gateway
+Documentation=https://github.com/RakuenSoftware/smoothllm
+After=network.target smoothllm-admin.service
+Wants=smoothllm-admin.service
+
+[Service]
+Type=simple
+User=smoothllm-admin
+Group=smoothllm-admin
+Environment=SMOOTHLLM_GATEWAY_HOST=127.0.0.1
+Environment=SMOOTHLLM_GATEWAY_PORT=8421
+Environment=SMOOTHLLM_STATE_DB=/var/lib/smoothllm/state.db
+Environment=SMOOTHLLM_GATEWAY_EXTRA_ARGS=
+EnvironmentFile=-/etc/default/smoothllm-gateway
+ExecStart=/usr/bin/smoothllm-gateway --host ${SMOOTHLLM_GATEWAY_HOST} --port ${SMOOTHLLM_GATEWAY_PORT} --state-db ${SMOOTHLLM_STATE_DB} $SMOOTHLLM_GATEWAY_EXTRA_ARGS
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/
+ReadWritePaths=/var/lib/smoothllm
+StateDirectory=smoothllm
+StateDirectoryMode=0751
+
+[Install]
+WantedBy=multi-user.target

@@ -605,6 +605,10 @@ class DeploymentScheduler:
                         last_error=str(eng_res.get("stderr") or eng_res.get("error") or "start failed"),
                     )
                     return {"ok": False, "actions": actions, "deployment": self.store.get_deployment(deployment_id)}
+                if dep.get("startup_policy") == "startup":
+                    actions.append(
+                        self.hostctl.call({"action": "systemctl", "subaction": "enable", "unit": spec["systemd_unit"]})
+                    )
                 bridge_health = "ready" if bridge else "disabled"
                 bridge_error = ""
                 if bridge:
@@ -840,6 +844,21 @@ class DeploymentScheduler:
                     )
                     continue
 
+            if not dry_run and res.get("ok") and sched["kind"] == "window":
+                spec_copy = dict(sched.get("spec") or {})
+                local_iso = str(ev.get("local_time") or "")
+                if len(local_iso) >= 10:
+                    spec_copy["last_triggered_date"] = local_iso[:10]
+                    self.store.save_schedule(
+                        schedule_id=sched["id"],
+                        deployment_id=sched["deployment_id"],
+                        kind=sched["kind"],
+                        spec=spec_copy,
+                        timezone_name=sched["timezone"],
+                        missed_event_policy=sched["missed_event_policy"],
+                        preemption_policy=sched["preemption_policy"],
+                        enabled=bool(sched["enabled"]),
+                    )
             actions_taken.append(
                 {
                     "schedule_id": sched["id"],

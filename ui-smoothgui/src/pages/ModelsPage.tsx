@@ -44,6 +44,9 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
   const [localName, setLocalName] = useState("");
   const [sourceUri, setSourceUri] = useState("");
   const [hfToken, setHfToken] = useState("");
+  const [discoverQuery, setDiscoverQuery] = useState("");
+  const [discoverResults, setDiscoverResults] = useState<Array<Record<string, unknown>>>([]);
+  const [discovering, setDiscovering] = useState(false);
   const [aimeePolicy, setAimeePolicy] = useState<AimeeNativePolicyInput>({
     enabled: true,
     store: "all",
@@ -60,6 +63,22 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
   const [confirmReclaim, setConfirmReclaim] = useState<Record<string, unknown> | null>(null);
 
   const detectedAdapter = detectHintSupport(`${localName} ${localPath} ${sourceUri}`);
+
+  const handleDiscover = async (): Promise<void> => {
+    if (!discoverQuery.trim()) return;
+    setDiscovering(true);
+    try {
+      const res = await api.discoverModels(discoverQuery.trim(), 12, hfToken || undefined);
+      setDiscoverResults(res.results);
+      if (res.results.length === 0) {
+        toast.info(`No Hugging Face models matched "${discoverQuery.trim()}"`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiscovering(false);
+    }
+  };
 
   const handleImport = async (): Promise<void> => {
     try {
@@ -216,6 +235,66 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
           </Button>
         }
       />
+
+      <Panel title="Discover Models on Hugging Face Hub">
+        <div className="sg-stack">
+          <div className="sg-form-grid">
+            <Field label="Search Hugging Face Hub (e.g. gemma4, qwen4, gguf)">
+              <input
+                className="sg-input"
+                placeholder="gemma4 gguf"
+                value={discoverQuery}
+                onChange={(e) => setDiscoverQuery(e.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="sg-actions">
+            <Button
+              disabled={discovering || !discoverQuery.trim()}
+              onClick={() => void handleDiscover()}
+            >
+              {discovering ? "Searching..." : "Discover on Hugging Face"}
+            </Button>
+          </div>
+          {discoverResults.length > 0 && (
+            <DataTable
+              columns={[
+                { key: "repo_id", label: "Repository", render: (r) => <span className="sg-mono">{String(r.repo_id ?? "")}</span> },
+                { key: "license", label: "License", render: (r) => String(r.license || "—") },
+                {
+                  key: "aimee_native",
+                  label: "Aimee Native",
+                  render: (r) => {
+                    const an = r.aimee_native as { supported?: boolean; adapter_id?: string } | undefined;
+                    return an?.supported ? (
+                      <Badge label={`${an.adapter_id ?? "supported"} (default ON)`} variant="success" />
+                    ) : (
+                      <Badge label="Standard" variant="neutral" />
+                    );
+                  },
+                },
+                {
+                  key: "use",
+                  label: "Select",
+                  render: (r) => (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setSourceUri(String(r.suggested_source_uri ?? ""));
+                        setLocalName(String(r.repo_id ?? "").split("/").pop() ?? "");
+                      }}
+                    >
+                      Use URI
+                    </Button>
+                  ),
+                },
+              ]}
+              rows={discoverResults}
+              rowKey={(r) => String(r.repo_id ?? "")}
+            />
+          )}
+        </div>
+      </Panel>
 
       <Panel title="Import Local Model or Download from Hugging Face">
         <div className="sg-stack">

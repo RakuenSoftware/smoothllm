@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# Reproducible native compiler & Debian payload stager for SmoothLLM P0 engines,
+# Aimee / aimee-native, and isolated experimental TheRock runtimes (ADR-0003 / ADR-0007).
+#
+# Reads pinned commit SHAs, flags, and package layouts from packaging/backends/<component>.json,
+# builds upstream sources cleanly into per-package --payload-dir trees, and delegates final
+# .deb assembly + verification to packaging/build-backends.sh.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+BACKENDS_DIR="${SCRIPT_DIR}/backends"
+WORK_DIR="${WORK_DIR:-/tmp/smoothllm-backend-build}"
+OUT_DIR="${SCRIPT_DIR}/out/backends"
+VERSION="${VERSION:-0.5.0}"
+COMPONENT=""
+PLAN_ONLY=0
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+GPU_BACKENDS="${GPU_BACKENDS:-cpu,vulkan}"
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") --component <name> [--plan-only] [--version <ver>] [--work-dir <dir>] [--out-dir <dir>] [--jobs <n>] [--gpu-backends <csv>]
+
+Components:
+  llamacpp | radiance | strata | aimee | aimee-native | therock-gfx906
+
+Options:
+  --component <name>    Required component matching packaging/backends/<name>.json.
+  --plan-only           Emit deterministic JSON build plan from pinned manifest without cloning or compiling.
+  --version <ver>       Debian package version string (default: ${VERSION}).
+  --work-dir <dir>      Build scratch directory (default: ${WORK_DIR}).
+  --out-dir <dir>       Output directory for built .deb packages (default: ${OUT_DIR}).
+  --jobs <n>            Parallel compiler jobs (default: ${JOBS}).
+  --gpu-backends <csv>  Optional comma-separated GPU backends for llamacpp (default: ${GPU_BACKENDS}).
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --component)
+      COMPONENT="$2"
+      shift 2
+      ;;
+    --plan-only)
+      PLAN_ONLY=1
+      shift
+      ;;
+    --version)
+      VERSION="$2"
+      shift 2
+      ;;
+    --work-dir)
+      WORK_DIR="$2"
+      shift 2
+      ;;
+    --out-dir)
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    --jobs)
+      JOBS="$2"
+      shift 2
+      ;;
+    --gpu-backends)
+      GPU_BACKENDS="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "${COMPONENT}" ]]; then
+  echo "error: --component is required" >&2
+  usage >&2
+  exit 2
+fi
+
+MANIFEST="${BACKENDS_DIR}/${COMPONENT}.json"
+if [[ ! -f "${MANIFEST}" ]]; then
+  echo "error: manifest not found: ${MANIFEST}" >&2
+  exit 2
+fi
+
+# Always validate manifest invariants before planning or compiling
+"${SCRIPT_DIR}/build-backends.sh" --validate-only --component "${COMPONENT}" >/dev/null
+
+PLAN_JSON="$(python3 - "${MANIFEST}" "${VERSION}" "${WORK_DIR}" "${OUT_DIR}" "${GPU_BACKENDS}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+version, work_dir, out_dir, gpu_backends = sys.argv[2:6]
+plan = {
+    "component": manifest["component"],
+    "upstream_repo": manifest["upstream_repo"],
+    "upstream_tag": manifest.get("upstream_tag") or manifest.get("pinned_tag"),
+    "upstream_commit": manifest.get("upstream_commit") or manifest.get("pinned_commit"),
+    "license": manifest["license"],
+    "architecture": manifest["architecture"],
+    "build_system": manifest.get("build_system", "cmake"),
+    "version": version,
+    "work_dir": work_dir,
+    "out_dir": out_dir,
+    "gpu_backends": [x.strip() for x in gpu_backends.split(",") if x.strip()],
+    "packages": [p["name"] for p in manifest["packages"]],
+    "license_files": manifest.get("license_files", []),
+    "cmake_flags": manifest.get("cmake_flags", []),
+    "cargo_manifest_path": manifest.get("cargo_manifest_path"),
+    "toolchain": manifest.get("toolchain", {}),
+    "install_prefix": manifest.get("install_prefix"),
+}
+print(json.dumps(plan, indent=2))
+PY
+)"
+
+if [[ "${PLAN_ONLY}" == "1" ]]; then
+  printf '%s\n' "${PLAN_JSON}"
+  exit 0
+fi
+
+UPSTREAM_REPO="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["upstream_repo"])' "${PLAN_JSON}")"
+UPSTREAM_COMMIT="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["upstream_commit"])' "${PLAN_JSON}")"
+SRC_DIR="${WORK_DIR}/src/${COMPONENT}"
+BUILD_DIR="${WORK_DIR}/build/${COMPONENT}"
+PAYLOAD_DIR="${WORK_DIR}/payload/${COMPONENT}"
+
+rm -rf "${BUILD_DIR}" "${PAYLOAD_DIR}"
+mkdir -p "${WORK_DIR}/src" "${BUILD_DIR}" "${PAYLOAD_DIR}"
+
+if [[ ! -d "${SRC_DIR}/.git" ]]; then
+  git clone --no-checkout "${UPSTREAM_REPO}" "${SRC_DIR}"
+fi
+git -C "${SRC_DIR}" fetch --depth 1 origin "${UPSTREAM_COMMIT}" || git -C "${SRC_DIR}" fetch origin
+git -C "${SRC_DIR}" checkout --force "${UPSTREAM_COMMIT}"
+ACTUAL_SHA="$(git -C "${SRC_DIR}" rev-parse HEAD)"
+if [[ "${ACTUAL_SHA}" != "${UPSTREAM_COMMIT}" ]]; then
+  echo "error: pinned commit mismatch for ${COMPONENT}: expected ${UPSTREAM_COMMIT}, got ${ACTUAL_SHA}" >&2
+  exit 1
+fi
+
+stage_licenses() {
+  local pkg_name="$1"
+  local doc_dir="${PAYLOAD_DIR}/${pkg_name}/usr/share/doc/${pkg_name}"
+  mkdir -p "${doc_dir}"
+  for lic in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
+    if [[ -f "${SRC_DIR}/${lic}" ]]; then
+      cp -a "${SRC_DIR}/${lic}" "${doc_dir}/${lic}"
+    fi
+  done
+  if [[ -d "${SRC_DIR}/notices" ]]; then
+    cp -a "${SRC_DIR}/notices" "${doc_dir}/notices"
+  fi
+}
+
+case "${COMPONENT}" in
+  llamacpp)
+    CMAKE_ARGS=(
+      -S "${SRC_DIR}"
+      -B "${BUILD_DIR}"
+      -DCMAKE_BUILD_TYPE=Release
+      -DGGML_BACKEND_DL=ON
+      -DGGML_CPU_ALL_VARIANTS=ON
+      -DGGML_NATIVE=OFF
+      -DLLAMA_BUILD_SERVER=ON
+      -DLLAMA_BUILD_TESTS=OFF
+    )
+    [[ ",${GPU_BACKENDS}," == *",vulkan,"* ]] && CMAKE_ARGS+=(-DGGML_VULKAN=ON)
+    [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && CMAKE_ARGS+=(-DGGML_HIP=ON)
+    [[ ",${GPU_BACKENDS}," == *",cuda,"* ]] && CMAKE_ARGS+=(-DGGML_CUDA=ON)
+    [[ ",${GPU_BACKENDS}," == *",sycl,"* ]] && CMAKE_ARGS+=(-DGGML_SYCL=ON)
+
+    cmake "${CMAKE_ARGS[@]}"
+    cmake --build "${BUILD_DIR}" -j "${JOBS}" --target llama-server llama-bench llama-cli
+
+    base_pkg="smoothllm-backend-llamacpp"
+    mkdir -p "${PAYLOAD_DIR}/${base_pkg}/usr/bin" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/llamacpp"
+    install -m 0755 "${BUILD_DIR}/bin/llama-server" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/llama-server"
+    install -m 0755 "${BUILD_DIR}/bin/llama-bench" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/llama-bench"
+    install -m 0755 "${BUILD_DIR}/bin/llama-cli" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/llama-cli"
+    cp -a "${BUILD_DIR}/bin"/libggml-cpu*.so* "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/llamacpp/"
+    cp -a "${BUILD_DIR}/bin"/libllama*.so* "${BUILD_DIR}/bin"/libggml*.so* "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/llamacpp/" 2>/dev/null || true
+    rm -f "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/llamacpp"/libggml-{vulkan,hip,cuda,sycl}*.so*
+    stage_licenses "${base_pkg}"
+
+    for backend in vulkan hip cuda sycl; do
+      plug_pkg="smoothllm-backend-llamacpp-${backend}"
+      if compgen -G "${BUILD_DIR}/bin/libggml-${backend}*.so*" >/dev/null; then
+        mkdir -p "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/llamacpp"
+        cp -a "${BUILD_DIR}/bin/libggml-${backend}"*.so* "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/llamacpp/"
+        stage_licenses "${plug_pkg}"
+      fi
+    done
+    ;;
+
+  aimee-native)
+    manifest_path="${SRC_DIR}/distribution/launcher/Cargo.toml"
+    cargo build --release --locked --manifest-path "${manifest_path}" --target-dir "${BUILD_DIR}"
+    pkg="smoothllm-aimee-native"
+    mkdir -p "${PAYLOAD_DIR}/${pkg}/usr/bin" "${PAYLOAD_DIR}/${pkg}/usr/lib/systemd/system"
+    install -m 0755 "${BUILD_DIR}/release/aimee-native" "${PAYLOAD_DIR}/${pkg}/usr/bin/aimee-native"
+    install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-native@.service" \
+      "${PAYLOAD_DIR}/${pkg}/usr/lib/systemd/system/smoothllm-aimee-native@.service"
+    stage_licenses "${pkg}"
+    ;;
+
+  aimee)
+    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "${BUILD_DIR}" -j "${JOBS}"
+    for pkg in smoothllm-aimee-cli smoothllm-aimee-server; do
+      mkdir -p "${PAYLOAD_DIR}/${pkg}/usr/bin"
+      stage_licenses "${pkg}"
+    done
+    install -m 0755 "${BUILD_DIR}/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"
+    install -m 0755 "${BUILD_DIR}/aimee-server" "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee-server"
+    mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system"
+    install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-server.service" \
+      "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system/smoothllm-aimee-server.service"
+    ;;
+
+  radiance)
+    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DRADIANCE_BUILD_PLUGINS=ON
+    cmake --build "${BUILD_DIR}" -j "${JOBS}"
+    base_pkg="smoothllm-backend-radiance"
+    mkdir -p "${PAYLOAD_DIR}/${base_pkg}/usr/bin" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/arch"
+    install -m 0755 "${BUILD_DIR}/radiance" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/radiance"
+    [[ -x "${BUILD_DIR}/radiance-convert" ]] && install -m 0755 "${BUILD_DIR}/radiance-convert" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/radiance-convert"
+    cp -a "${BUILD_DIR}"/arch/*.so "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/arch/" 2>/dev/null || true
+    for core_so in libavx.so libgeneric.so libquant.so; do
+      [[ -f "${BUILD_DIR}/${core_so}" ]] && cp -a "${BUILD_DIR}/${core_so}" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/"
+    done
+    stage_licenses "${base_pkg}"
+    for kspec in r3d:libr3d.so r4d:libr4d.so r2d:libr2d.so halo:libhalo.so v20:libv20.so cdna:libcdna.so; do
+      slug="${kspec%%:*}"
+      soname="${kspec#*:}"
+      if [[ -f "${BUILD_DIR}/${soname}" ]]; then
+        kpkg="smoothllm-backend-radiance-${slug}"
+        mkdir -p "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance"
+        cp -a "${BUILD_DIR}/${soname}" "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance/${soname}"
+        stage_licenses "${kpkg}"
+      fi
+    done
+    ;;
+
+  strata)
+    cmake -S "${SRC_DIR}/engine" -B "${BUILD_DIR}/control" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "${BUILD_DIR}/control" -j "${JOBS}" --target strata-control
+    mkdir -p "${PAYLOAD_DIR}/smoothllm-backend-strata/usr/bin"
+    install -m 0755 "${BUILD_DIR}/control/strata-control" "${PAYLOAD_DIR}/smoothllm-backend-strata/usr/bin/strata-control"
+    stage_licenses "smoothllm-backend-strata"
+    ;;
+
+  therock-gfx906)
+    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release \
+      -DTHEROCK_AMDGPU_TARGETS="gfx1100;gfx906" \
+      -DCMAKE_INSTALL_PREFIX="/opt/smoothllm/therock"
+    cmake --build "${BUILD_DIR}" -j "${JOBS}"
+    DESTDIR="${PAYLOAD_DIR}/smoothllm-rocm-therock-gfx906" cmake --install "${BUILD_DIR}"
+    stage_licenses "smoothllm-rocm-therock-gfx906"
+    ;;
+
+  *)
+    echo "error: unsupported component '${COMPONENT}'" >&2
+    exit 2
+    ;;
+esac
+
+"${SCRIPT_DIR}/build-backends.sh" \
+  --component "${COMPONENT}" \
+  --payload-dir "${PAYLOAD_DIR}" \
+  --version "${VERSION}" \
+  --out-dir "${OUT_DIR}"
+
+"${SCRIPT_DIR}/build-backends.sh" --verify-debs "${OUT_DIR}"

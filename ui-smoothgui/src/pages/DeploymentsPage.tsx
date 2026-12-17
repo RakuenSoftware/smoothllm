@@ -122,6 +122,30 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     setSelectedDevices((prev) => (prev.includes(bdf) ? prev.filter((x) => x !== bdf) : [...prev, bdf]));
   };
 
+  const applyPreset = (preset: "balanced" | "quality" | "speed" | "context" | "concurrency"): void => {
+    if (preset === "quality") {
+      setKvDtype("q8_0");
+      setMaxTokens(32768);
+      setMaxSeqs(2);
+    } else if (preset === "speed") {
+      setKvDtype("f16");
+      setMaxTokens(8192);
+      setMaxSeqs(1);
+    } else if (preset === "context") {
+      setKvDtype("q8_0");
+      setMaxTokens(131072);
+      setMaxSeqs(2);
+    } else if (preset === "concurrency") {
+      setKvDtype("q8_0");
+      setMaxTokens(16384);
+      setMaxSeqs(8);
+    } else {
+      setKvDtype("q8_0");
+      setMaxTokens(8192);
+      setMaxSeqs(2);
+    }
+  };
+
   const buildPayload = (): Record<string, unknown> => ({
     ...(editingId ? { deployment_id: editingId } : {}),
     alias,
@@ -391,6 +415,15 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
                 <option value="keep_stopped">Keep stopped after sleep</option>
               </select>
             </Field>
+          </div>
+
+          <div className="sg-actions">
+            <span className="sg-muted">Presets:</span>
+            <Button size="sm" onClick={() => applyPreset("balanced")}>Balanced</Button>
+            <Button size="sm" onClick={() => applyPreset("quality")}>Quality (Q8 KV)</Button>
+            <Button size="sm" onClick={() => applyPreset("speed")}>Speed (Low Latency)</Button>
+            <Button size="sm" onClick={() => applyPreset("context")}>Long Context (128K)</Button>
+            <Button size="sm" onClick={() => applyPreset("concurrency")}>High Concurrency (c=8)</Button>
           </div>
 
           <AimeeNativeCheckbox

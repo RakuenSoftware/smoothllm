@@ -21,6 +21,7 @@ packaging/power/power.json etc/smoothllm
 packaging/sysctl/99-smoothllm-watchdog.conf etc/sysctl.d
 packaging/systemd/10-smoothllm-sync.conf etc/systemd/journald.conf.d
 packaging/systemd/smoothllm-admin.service usr/lib/systemd/system
+packaging/systemd/smoothllm-gateway.service usr/lib/systemd/system
 packaging/systemd/smoothllm-hostctl.service usr/lib/systemd/system
 packaging/systemd/smoothllm-deploy@.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-native@.service usr/lib/systemd/system
