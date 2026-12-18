@@ -305,7 +305,7 @@ case "${COMPONENT}" in
       mkdir -p "${troot}"
       # Move arch-specific device code objects and Tensile/rocBLAS libraries into per-target package
       while IFS= read -r -d '' match; do
-        rel="${match#${PAYLOAD_DIR}/${base_pkg}/opt/smoothllm/therock/}"
+        rel="${match#"${PAYLOAD_DIR}/${base_pkg}/opt/smoothllm/therock/"}"
         mkdir -p "$(dirname "${troot}/${rel}")"
         mv "${match}" "${troot}/${rel}"
       done < <(find "${PAYLOAD_DIR}/${base_pkg}/opt/smoothllm/therock" -type f -iname "*${arch}*" -print0 2>/dev/null)
