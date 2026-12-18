@@ -2,6 +2,7 @@ tuples/0.1-gfx1100.json usr/share/smoothllm/tuples
 tuples/0.1-cpu-vulkan.json usr/share/smoothllm/tuples
 tuples/0.3-rtx5080-cuda.json usr/share/smoothllm/tuples
 tuples/0.4-intel-sycl-vulkan.json usr/share/smoothllm/tuples
+tuples/0.5-amd-therock.json usr/share/smoothllm/tuples
 tuples/0.5-gfx1100-gfx906-experimental.json usr/share/smoothllm/tuples
 bench/suites/0.1-baseline.json usr/share/smoothllm/suites
 bench/suites/0.2-vllm-serving.json usr/share/smoothllm/suites
@@ -11,7 +12,7 @@ packaging/backends/radiance.json usr/share/smoothllm/backends
 packaging/backends/strata.json usr/share/smoothllm/backends
 packaging/backends/aimee.json usr/share/smoothllm/backends
 packaging/backends/aimee-native.json usr/share/smoothllm/backends
-packaging/backends/therock-gfx906.json usr/share/smoothllm/backends
+packaging/backends/therock.json usr/share/smoothllm/backends
 ui/index.html usr/share/smoothllm/ui-fallback
 ui/app.js usr/share/smoothllm/ui-fallback
 ui/style.css usr/share/smoothllm/ui-fallback

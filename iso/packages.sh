@@ -37,11 +37,17 @@ PACKAGES=(
   "vulkan-tools"
   "firmware-amd-graphics"
 
-  # Pinned AMD ROCm 10.2 runtime for gfx1100 (optional: set SMOOTHLLM_INCLUDE_ROCM=0 for Vulkan/CPU-only)
+  # Pinned SmoothLLM ROCm/TheRock runtime + per-arch targets (optional: set SMOOTHLLM_INCLUDE_ROCM=0 for Vulkan/CPU-only)
 )
 
 if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
-  PACKAGES+=("${SMOOTHLLM_ROCM_RUNTIME}")
+  # Default to SmoothLLM's native ROCm/TheRock runtime unless explicitly overridden
+  ROCM_RUNTIME="${SMOOTHLLM_ROCM_RUNTIME_OVERRIDE:-smoothllm-rocm-therock}"
+  ROCM_TARGETS="${SMOOTHLLM_ROCM_TARGETS:-gfx1100 gfx906}"
+  PACKAGES+=("${ROCM_RUNTIME}")
+  for arch in ${ROCM_TARGETS}; do
+    PACKAGES+=("smoothllm-rocm-therock-${arch}")
+  done
 fi
 
 # First-class Aimee & aimee-native appliance defaults (ADR-0003 / ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)

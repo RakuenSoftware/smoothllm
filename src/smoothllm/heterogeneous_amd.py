@@ -95,6 +95,15 @@ AMD_ARCH_KERNEL_PLUGINS: dict[str, dict[str, Any]] = {
         "native_fp8_matrix": False,
         "native_bf16_matrix": True,
     },
+    "gfx942": {
+        "family": "cdna",
+        "wave_size": 64,
+        "plugin": "libcdna.so",
+        "supported_quantizations": ("q8_0", "q6_k", "q4_0", "iqr", "fp8", "bf16", "fp16"),
+        "supported_kv_dtypes": ("i8", "q8_0", "fp8", "bf16", "f16", "f32"),
+        "native_fp8_matrix": True,
+        "native_bf16_matrix": True,
+    },
 }
 
 # Operations forbidden on gfx906 (never emulate missing matrix ISA instructions)

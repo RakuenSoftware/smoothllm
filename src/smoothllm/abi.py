@@ -44,14 +44,18 @@ def analyze_compute_runtime_paths(resolved: list[dict[str, str | None]]) -> dict
         soname = entry.get("soname") or ""
         path = entry.get("path") or ""
 
-        # Detect AMD ROCm 10.x (/opt/rocm/core-10.X/...)
-        m_core = re.search(r"/opt/rocm/core-(\d+\.\d+)", path)
-        if m_core:
-            rocm_generations.add(f"amd-rocm-{m_core.group(1)}")
-        elif "libamdhip64.so.5" in soname or (
-            "/usr/lib/" in path and any(k in soname for k in ("libamdhip64", "librocblas", "libhipblas"))
-        ):
-            rocm_generations.add("debian-rocm-5.x")
+        # Detect SmoothLLM default ROCm/TheRock (/opt/smoothllm/therock/...)
+        if re.search(r"/opt/smoothllm/therock(?:-[^/]+)?/", path):
+            rocm_generations.add("therock")
+        else:
+            # Detect legacy AMD ROCm 10.x (/opt/rocm/core-10.X/...)
+            m_core = re.search(r"/opt/rocm/core-(\d+\.\d+)", path)
+            if m_core:
+                rocm_generations.add(f"amd-rocm-{m_core.group(1)}")
+            elif "libamdhip64.so.5" in soname or (
+                "/usr/lib/" in path and any(k in soname for k in ("libamdhip64", "librocblas", "libhipblas"))
+            ):
+                rocm_generations.add("debian-rocm-5.x")
 
         # Detect CUDA runtime versions (libcudart.so.12 / 13 or /usr/local/cuda-13.5)
         m_cuda_path = re.search(r"/cuda-(\d+\.\d+)", path)

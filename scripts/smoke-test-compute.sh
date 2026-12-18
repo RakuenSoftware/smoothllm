@@ -13,7 +13,15 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TUPLE_PATH=""
 MODEL_PATH=""
 LLAMA_CLI="${LLAMA_CLI:-llama-cli}"
-ROCM_BIN="${ROCM_BIN:-/opt/rocm/core-10.2/bin}"
+if [[ -z "${ROCM_BIN:-}" ]]; then
+  if [[ -d /opt/smoothllm/therock/bin ]]; then
+    ROCM_BIN="/opt/smoothllm/therock/bin"
+  elif [[ -d /opt/rocm/core-10.2/bin ]]; then
+    ROCM_BIN="/opt/rocm/core-10.2/bin"
+  else
+    ROCM_BIN="/opt/smoothllm/therock/bin"
+  fi
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

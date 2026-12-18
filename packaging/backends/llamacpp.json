@@ -36,8 +36,8 @@
       "name": "smoothllm-backend-llamacpp-hip",
       "role": "gpu-plugin",
       "backend": "hip",
-      "depends": ["smoothllm-backend-llamacpp (= ${binary:Version})"],
-      "runtime_family": "rocm-10.2",
+      "depends": ["smoothllm-backend-llamacpp (= ${binary:Version})", "smoothllm-rocm-therock"],
+      "runtime_family": "therock",
       "plugins": ["libggml-hip.so"]
     },
     {

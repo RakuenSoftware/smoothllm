@@ -7,7 +7,7 @@ Its first deliverable is a qualified native compute environment: signed, upgrade
 ```mermaid
 flowchart LR
     Client["Client / IDE / Wake Proxy"] --> Apps["Unmodified Engines (llama.cpp, vLLM, Radiance)"]
-    Apps --> Runtimes["Pinned Compute Runtimes (ROCm 10.2, Mesa 26.1.6, CUDA 13.5, GGML_BACKEND_DL)"]
+    Apps --> Runtimes["Pinned Compute Runtimes (ROCm/TheRock, Mesa 26.1.6, CUDA 13.5, GGML_BACKEND_DL)"]
     Runtimes --> OS["SmoothKernel + TuneD + iommu=pt + udev"]
     OS --> HW["Bare-Metal Hardware (AMD / NVIDIA / Intel)"]
     Admin["smoothllm-admin + SmoothGUI + smoothllm-sleepd"] -. "diagnostics, rollback, power" .-> OS
@@ -25,7 +25,7 @@ SmoothLLM shares four repositories with the Smooth* ecosystem: [SmoothKernel](ht
 
 ## Components in this repository
 
-- **Tuple manifests (`tuples/`):** `0.1-gfx1100.json` (`qualified`), `0.1-cpu-vulkan.json`, `0.3-rtx5080-cuda.json` (`experimental`), and `0.4-intel-sycl-vulkan.json` (`experimental`).
+- **Tuple manifests (`tuples/`):** `0.5-amd-therock.json` (default ROCm/TheRock multi-arch including MI50 `gfx906`), `0.1-gfx1100.json` (`qualified` legacy ROCm 10.2), `0.1-cpu-vulkan.json`, `0.3-rtx5080-cuda.json` (`experimental`), `0.4-intel-sycl-vulkan.json` (`experimental`), and `0.5-gfx1100-gfx906-experimental.json`.
 - **APT and udev policy (`packaging/`):** deb822 sources, pinning rules blocking unversioned metapackages and `amdgpu-dkms` or Debian ROCm 5.x mixing, opt-in NVIDIA CUDA pins, least-privilege `/dev/kfd` + render node rules, and `ACTION=="add|move"` Wake-on-LAN rules.
 - **Python 3.11+ stdlib CLIs and admin service (`src/smoothllm/`):** `smoothllm-diag`, `smoothllm-bench`, `smoothllm-admin`, `smoothllm-power`, and `smoothllm-wake`, with zero third-party Python dependencies.
 - **Web UI (`ui-smoothgui/` and `ui/`):** React/TypeScript admin UI built on `@rakuensoftware/smoothgui` (`0.13.0`), plus a zero-Node static fallback and nginx HTTPS proxy template (`packaging/nginx/smoothllm-admin.conf`).

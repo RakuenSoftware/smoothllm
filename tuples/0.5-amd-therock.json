@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "tuple_id": "smoothllm-0.5-amd-therock",
+  "milestone": "0.5",
+  "tier": "candidate",
+  "checked_date": "2026-12-18",
+  "notes": "Default SmoothLLM AMD ROCm/TheRock tuple supporting MI50 (gfx906) and multi-architecture AMD GPUs (gfx1100, gfx1201, gfx1151, gfx1030, gfx90a, gfx942) via unified smoothllm-rocm-therock base + per-arch target packages under /opt/smoothllm/therock. Never modifies /opt/rocm or global ld.so.conf and forbids HSA_OVERRIDE_GFX_VERSION. Legacy AMD Debian ROCm 10.2 remains available in tuples/0.1-gfx1100.json.",
+  "os": {
+    "id": "debian",
+    "version_codename": "trixie",
+    "architecture": "amd64"
+  },
+  "hardware": {
+    "vendor": "amd",
+    "gpu_arch": "gfx906+gfx1100+gfx1201+gfx1151+gfx1030+gfx90a+gfx942",
+    "reference_devices": [
+      "AMD Radeon RX 7900 XTX",
+      "AMD Instinct MI50 32GB",
+      "AMD Radeon RX 9070 XT",
+      "AMD Ryzen AI Max (Strix Halo)",
+      "AMD Radeon RX 6900 XT",
+      "AMD Instinct MI210",
+      "AMD Instinct MI300X"
+    ]
+  },
+  "kernel": {
+    "provider": "smoothkernel",
+    "release_pattern": "7.2.15-93-smoothkernel",
+    "image_package": "linux-image-7.2.15-93-smoothkernel",
+    "headers_package": "linux-headers-7.2.15-93-smoothkernel",
+    "allow_unpinned_metapackage": false,
+    "allow_experimental_variant": false,
+    "required_modules": [
+      "amdgpu"
+    ]
+  },
+  "stacks": {
+    "rocm": {
+      "enabled": true,
+      "repo_uri": "https://updates.rakuensoftware.com/public/",
+      "repo_suite": "smoothllm",
+      "minor_release": "therock-1a6e9b33",
+      "install_prefix": "/opt/smoothllm/therock",
+      "runtime_packages": [
+        "smoothllm-rocm-therock"
+      ],
+      "target_packages": [
+        "smoothllm-rocm-therock-gfx906",
+        "smoothllm-rocm-therock-gfx1100",
+        "smoothllm-rocm-therock-gfx1201",
+        "smoothllm-rocm-therock-gfx1151",
+        "smoothllm-rocm-therock-gfx1030",
+        "smoothllm-rocm-therock-gfx90a",
+        "smoothllm-rocm-therock-gfx942"
+      ]
+    },
+    "vulkan": {
+      "enabled": true,
+      "source": "trixie-backports",
+      "mesa_min_version": "26.1.0",
+      "firmware_min_version": "20260916",
+      "packages": [
+        "mesa-vulkan-drivers",
+        "libvulkan1",
+        "vulkan-tools",
+        "firmware-amd-graphics"
+      ]
+    },
+    "cpu": {
+      "enabled": true,
+      "fallback_required": true
+    }
+  },
+  "forbidden_packages": [
+    "linux-image-smoothkernel",
+    "linux-headers-smoothkernel",
+    "amdgpu-dkms",
+    "amdrocm",
+    "amdrocm-core-sdk",
+    "libamdhip64-5"
+  ],
+  "guardrails": {
+    "forbid_global_env": [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "HSA_OVERRIDE_GFX_VERSION"
+    ],
+    "require_device_nodes": [
+      "/dev/kfd"
+    ],
+    "require_render_nodes": true
+  }
+}

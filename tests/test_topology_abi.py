@@ -97,6 +97,27 @@ class TestBinaryABI(unittest.TestCase):
             self.assertEqual(len(res["bundled_wheel_libs"]), 1)
             self.assertEqual(res["rocm_generations"], ["amd-rocm-10.2"])
 
+    def test_clean_therock_passes_and_mixed_therock_rocm10_fails(self) -> None:
+        clean_ldd = (
+            "\tlibamdhip64.so.7 => /opt/smoothllm/therock/lib/libamdhip64.so.7 (0x00007f01)\n"
+            "\tlibrocblas.so.4 => /opt/smoothllm/therock/lib/librocblas.so.4 (0x00007f02)\n"
+            "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f03)\n"
+        )
+        resolved, missing = parse_ldd_output(clean_ldd)
+        self.assertEqual(missing, [])
+        analysis = analyze_compute_runtime_paths(resolved)
+        self.assertEqual(analysis["rocm_generations"], ["therock"])
+        self.assertEqual(analysis["issues"], [])
+
+        mixed_ldd = (
+            "\tlibamdhip64.so.7 => /opt/smoothllm/therock/lib/libamdhip64.so.7 (0x00007f01)\n"
+            "\tlibrocblas.so.4 => /opt/rocm/core-10.2/lib/librocblas.so.4 (0x00007f02)\n"
+        )
+        resolved_mixed, _ = parse_ldd_output(mixed_ldd)
+        analysis_mixed = analyze_compute_runtime_paths(resolved_mixed)
+        self.assertEqual(analysis_mixed["rocm_generations"], ["amd-rocm-10.2", "therock"])
+        self.assertTrue(any("mixed ROCm generations" in i for i in analysis_mixed["issues"]))
+
 
 if __name__ == "__main__":
     unittest.main()

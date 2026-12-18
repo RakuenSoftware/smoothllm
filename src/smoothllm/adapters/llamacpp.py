@@ -560,12 +560,24 @@ class LlamaCppAdapter:
             "aimee_native_enabled": bool(bridge_spec),
         }
 
+        env: dict[str, str] = {"GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir)}
+        by_id = host.devices_by_id()
+        pool_devs = (
+            [by_id[did] for did in intent.device_pool if did in by_id]
+            if intent.device_pool
+            else list(host.devices)
+        )
+        has_amd_device = any(d.vendor == "amd" for d in pool_devs)
+        if has_amd_device and "hip" in install.backends and host.therock_root.is_dir():
+            env["LD_LIBRARY_PATH"] = f"{host.therock_root}/lib:{host.therock_root}/lib64"
+            env["ROCM_PATH"] = str(host.therock_root)
+
         return RenderedLaunchSpec(
             valid=len(issues) == 0,
             engine_id="llamacpp",
             systemd_unit=f"smoothllm-deploy@{intent.deployment_id}.service",
             argv=tuple(argv),
-            env={"GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir)},
+            env=env,
             config_files={},
             health_url=f"http://127.0.0.1:{intent.listen_port}/health",
             effective_config=effective,

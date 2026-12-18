@@ -132,11 +132,16 @@ for path in manifests:
         if inv.get("min_cuda_sm") != 80 or not inv.get("forbid_single_instance_mixed_gfx906_gfx1100"):
             raise SystemExit(f"{path.name}: Strata invariants must enforce min_cuda_sm=80 and forbid mixed gfx906+gfx1100")
 
-    if comp in ("therock-gfx906", "rocm-therock-gfx906"):
+    if comp in ("therock", "rocm-therock", "therock-gfx906", "rocm-therock-gfx906"):
         inv = data.get("isolation_invariants") or data.get("isolation_policy") or {}
         prefix = data.get("install_prefix") or inv.get("install_prefix")
         if prefix != "/opt/smoothllm/therock":
             raise SystemExit(f"{path.name}: TheRock install_prefix must be /opt/smoothllm/therock")
+        targets = set(data.get("default_amdgpu_targets") or data.get("amdgpu_targets") or [])
+        if "gfx906" not in targets or "gfx1100" not in targets:
+            raise SystemExit(f"{path.name}: TheRock manifest must include at least gfx906 and gfx1100 targets")
+        if inv.get("modifies_opt_rocm") is not False or inv.get("modifies_ld_so_conf") is not False:
+            raise SystemExit(f"{path.name}: TheRock manifest must forbid modifying /opt/rocm or ld.so.conf")
 
     validated += 1
     print(f"OK: {path.name} ({comp} {tag}@{commit}, {len(data['packages'])} package(s))")
@@ -258,6 +263,34 @@ def validate_payload(payload: Path, data: dict, pkg: dict) -> None:
         for required in ("bin/rocminfo", "lib/libamdhip64.so", "lib/libhsa-runtime64.so"):
             if not contains_elf(prefix / required):
                 raise SystemExit(f"{name}: missing isolated runtime file {required}")
+        unexpected = next(
+            (
+                p
+                for p in payload.rglob("*")
+                if not p.is_dir()
+                and not p.is_relative_to(prefix)
+                and not p.is_relative_to(payload / "usr/share/doc" / name)
+            ),
+            None,
+        )
+        if unexpected:
+            raise SystemExit(
+                f"{name}: unexpected file outside isolated prefix: {unexpected.relative_to(payload)}"
+            )
+
+    if pkg.get("role") == "runtime-target":
+        prefix = payload / pkg["install_prefix"].lstrip("/")
+        has_target_artifact = prefix.is_dir() and any(
+            p.is_file()
+            and (
+                contains_elf(p)
+                or p.suffix in {".co", ".hsaco", ".dat", ".bc", ".a"}
+                or ".so" in p.name
+            )
+            for p in prefix.rglob("*")
+        )
+        if not has_target_artifact:
+            raise SystemExit(f"{name}: missing native target artifacts under {pkg['install_prefix']}")
         unexpected = next(
             (
                 p

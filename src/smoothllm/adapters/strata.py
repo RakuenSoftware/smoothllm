@@ -563,6 +563,9 @@ class StrataAdapter:
             argv.extend(["--prefix-cache-ram-mib", str(int(intent.extra_options["prefix_cache_ram_mib"]))])
 
         env: dict[str, str] = {}
+        if selected_backend.startswith("hip-") and host.therock_root.is_dir():
+            env["LD_LIBRARY_PATH"] = f"{host.therock_root}/lib:{host.therock_root}/lib64"
+            env["ROCM_PATH"] = str(host.therock_root)
         bridge_spec: dict[str, Any] | None = None
         prefix_dir: str | None = None
         if (
