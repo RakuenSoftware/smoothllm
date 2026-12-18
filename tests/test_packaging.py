@@ -268,6 +268,9 @@ class TestPackaging(unittest.TestCase):
                 self.assertIn("gfx1201", plan["therock_targets"])
                 self.assertIn("smoothllm-rocm-therock", plan["packages"])
                 self.assertIn("smoothllm-rocm-therock-gfx906", plan["packages"])
+            if comp == "radiance":
+                self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/smooth-radiance")
+                self.assertEqual(plan["upstream_commit"], "76680376f483d8babda1d8f2342c4e6ce2475f08")
 
     def test_gateway_service_and_nginx_streaming_v1_route(self) -> None:
         gw_unit = (REPO_ROOT / "packaging/systemd/smoothllm-gateway.service").read_text(encoding="utf-8")

@@ -1,26 +1,45 @@
 {
   "schema_version": 1,
   "component": "radiance",
-  "upstream_repo": "https://codeberg.org/StillDeadcode/radiance",
-  "upstream_tag": "v2.10.1",
-  "upstream_commit": "fb0b4a3cfdf4f810592f1bdb3d02dd1f10fa8949",
+  "provider": "smooth-radiance",
+  "upstream_repo": "https://github.com/RakuenSoftware/smooth-radiance",
+  "upstream_tag": "v2.10.1+smoothradiance",
+  "upstream_commit": "76680376f483d8babda1d8f2342c4e6ce2475f08",
   "license": "Apache-2.0",
   "license_files": ["LICENSE", "NOTICE"],
   "architecture": "amd64",
   "build_system": "cmake",
+  "cmake_presets": ["smoothllm-gfx1100", "smoothllm-gfx1100-gfx906"],
   "cmake_flags": [
+    "-G",
+    "Ninja",
     "-DCMAKE_BUILD_TYPE=Release",
-    "-DRADIANCE_BUILD_PLUGINS=ON"
+    "-DRAD_BUILD_TESTS=OFF",
+    "-DRAD_HIP_RPATH=ON"
+  ],
+  "default_gpu_targets": [
+    "gfx1100",
+    "gfx906",
+    "gfx1201",
+    "gfx1151",
+    "gfx1030",
+    "gfx908"
   ],
   "install_prefix": "/usr/lib/smoothllm/radiance",
+  "features": [
+    "native_banks_v1",
+    "load_workers",
+    "fused_r3d_paged_attention_moe",
+    "smoothllm_cmake_presets"
+  ],
   "packages": [
     {
       "name": "smoothllm-backend-radiance",
       "role": "base",
-      "description": "Pinned Radiance core engine, converter tools, arch/*.so plugins, and CPU/generic libraries",
+      "description": "Pinned RakuenSoftware smooth-radiance core engine, CLI tools (rad-convert, rad-info, rad-yaml), architectures/*.so plugins, and CPU/quantizer libraries",
       "depends": ["libc6", "libstdc++6"],
-      "binaries": ["/usr/bin/radiance", "/usr/bin/radiance-convert"],
-      "plugins": ["arch/*.so", "libavx.so", "libgeneric.so", "libquant.so"]
+      "binaries": ["/usr/bin/radiance", "/usr/bin/rad-convert"],
+      "plugins": ["architectures/*.so", "kernels/libavx.so", "kernels/libquant.so"]
     },
     {
       "name": "smoothllm-backend-radiance-r3d",
@@ -28,7 +47,7 @@
       "target_arch": "gfx1100",
       "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
       "runtime_family": "therock",
-      "plugins": ["libr3d.so"]
+      "plugins": ["kernels/libr3d.so"]
     },
     {
       "name": "smoothllm-backend-radiance-r4d",
@@ -36,7 +55,7 @@
       "target_arch": "gfx1201",
       "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1201"],
       "runtime_family": "therock",
-      "plugins": ["libr4d.so"]
+      "plugins": ["kernels/libr4d.so"]
     },
     {
       "name": "smoothllm-backend-radiance-r2d",
@@ -44,7 +63,7 @@
       "target_arch": "gfx1030",
       "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1030"],
       "runtime_family": "therock",
-      "plugins": ["libr2d.so"]
+      "plugins": ["kernels/libr2d.so"]
     },
     {
       "name": "smoothllm-backend-radiance-halo",
@@ -52,7 +71,7 @@
       "target_arch": "gfx1151",
       "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1151"],
       "runtime_family": "therock",
-      "plugins": ["libhalo.so"]
+      "plugins": ["kernels/libhalo.so"]
     },
     {
       "name": "smoothllm-backend-radiance-v20",
@@ -60,15 +79,15 @@
       "target_arch": "gfx906",
       "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx906"],
       "runtime_family": "therock",
-      "plugins": ["libv20.so"]
+      "plugins": ["kernels/libv20.so"]
     },
     {
       "name": "smoothllm-backend-radiance-cdna",
       "role": "kernel-plugin",
-      "target_arch": "gfx90a",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx90a"],
+      "target_arch": "gfx908",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock"],
       "runtime_family": "therock",
-      "plugins": ["libcdna.so"]
+      "plugins": ["kernels/libcdna.so"]
     }
   ],
   "smoke_checks": [

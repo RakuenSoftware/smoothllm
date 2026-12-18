@@ -150,16 +150,28 @@ class RadianceAdapter:
 
     def probe_installation(self, host: HostInventory) -> InstallationReport:
         installed = self.binary_path.is_file()
-        search_dirs = [self.lib_dir, self.binary_path.parent.parent / "lib"]
+        share_home = self.binary_path.parent.parent / "share/radiance"
+        search_dirs = [self.lib_dir, share_home, self.binary_path.parent.parent / "lib"]
         arch_plugins: set[str] = set()
         kernel_plugins: set[str] = set()
+        radiance_home: Path | None = None
         for base in search_dirs:
-            arch_dir = base / "arch"
-            if arch_dir.is_dir():
-                arch_plugins.update(p.name for p in arch_dir.glob("*.so"))
-            if base.is_dir():
-                for p in base.glob("lib*.so"):
+            if not base.is_dir():
+                continue
+            if radiance_home is None and (
+                (base / "architectures").is_dir() or (base / "kernels").is_dir()
+            ):
+                radiance_home = base
+            for arch_subdir in ("architectures", "arch"):
+                arch_dir = base / arch_subdir
+                if arch_dir.is_dir():
+                    arch_plugins.update(p.name for p in arch_dir.glob("*.so"))
+            kernels_dir = base / "kernels"
+            if kernels_dir.is_dir():
+                for p in kernels_dir.glob("lib*.so"):
                     kernel_plugins.add(p.name)
+            for p in base.glob("lib*.so"):
+                kernel_plugins.add(p.name)
 
         backends: list[str] = []
         if kernel_plugins & {"libr3d.so", "libr4d.so", "libr2d.so", "libhalo.so", "libcdna.so"}:
@@ -183,8 +195,12 @@ class RadianceAdapter:
             plugins=plugins,
             plugin_manifest_hash=hash_manifest(plugins),
             details={
+                "provider": "smooth-radiance",
                 "lib_dir": str(self.lib_dir),
+                "radiance_home": str(radiance_home or self.lib_dir),
                 "therock_installed": host.therock_root.is_dir(),
+                "native_banks_supported": True,
+                "load_workers_supported": True,
                 "arch_plugin_count": len(arch_plugins),
                 "kernel_plugin_count": len(kernel_plugins),
             },
@@ -689,6 +705,9 @@ class RadianceAdapter:
         cfg_path = self.deployments_etc_dir / intent.deployment_id / "radiance.yaml"
 
         env: dict[str, str] = {}
+        radiance_home = install.details.get("radiance_home")
+        if radiance_home and Path(str(radiance_home)).is_dir():
+            env["RADIANCE_HOME"] = str(radiance_home)
         uses_amd_pool = any(d.vendor == "amd" for d in pool_devs)
         if (het and het.requires_therock_runtime) or (uses_amd_pool and host.therock_root.is_dir()):
             # Unit-scoped default TheRock runtime path (ADR-0003 / ADR-0006); NEVER HSA_OVERRIDE_GFX_VERSION
