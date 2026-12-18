@@ -26,49 +26,48 @@
       "name": "smoothllm-backend-radiance-r3d",
       "role": "kernel-plugin",
       "target_arch": "gfx1100",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
-      "runtime_family": "rocm-10.2",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
+      "runtime_family": "therock",
       "plugins": ["libr3d.so"]
     },
     {
       "name": "smoothllm-backend-radiance-r4d",
       "role": "kernel-plugin",
       "target_arch": "gfx1201",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
-      "runtime_family": "rocm-10.2",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1201"],
+      "runtime_family": "therock",
       "plugins": ["libr4d.so"]
     },
     {
       "name": "smoothllm-backend-radiance-r2d",
       "role": "kernel-plugin",
       "target_arch": "gfx1030",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
-      "runtime_family": "rocm-10.2",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1030"],
+      "runtime_family": "therock",
       "plugins": ["libr2d.so"]
     },
     {
       "name": "smoothllm-backend-radiance-halo",
       "role": "kernel-plugin",
       "target_arch": "gfx1151",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
-      "runtime_family": "rocm-10.2",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1151"],
+      "runtime_family": "therock",
       "plugins": ["libhalo.so"]
     },
     {
       "name": "smoothllm-backend-radiance-v20",
       "role": "kernel-plugin",
       "target_arch": "gfx906",
-      "tier": "experimental",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock-gfx906"],
-      "runtime_family": "therock-gfx906",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx906"],
+      "runtime_family": "therock",
       "plugins": ["libv20.so"]
     },
     {
       "name": "smoothllm-backend-radiance-cdna",
       "role": "kernel-plugin",
       "target_arch": "gfx90a",
-      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
-      "runtime_family": "rocm-10.2",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx90a"],
+      "runtime_family": "therock",
       "plugins": ["libcdna.so"]
     }
   ],

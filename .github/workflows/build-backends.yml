@@ -1,12 +1,12 @@
 # Reproducible native amd64 Debian packaging workflow for SmoothLLM P0 engines,
-# first-class Aimee / aimee-native packages, and experimental TheRock gfx906 (ADR-0003 / ADR-0007).
+# first-class Aimee / aimee-native packages, and default ROCm/TheRock runtimes (ADR-0003 / ADR-0007).
 name: build-backends
 
 on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Component to build (all, llamacpp, aimee-native, aimee, radiance, strata, therock-gfx906)"
+        description: "Component to build (all, llamacpp, aimee-native, aimee, radiance, strata, therock)"
         required: true
         default: "llamacpp"
         type: choice
@@ -17,7 +17,7 @@ on:
           - aimee
           - radiance
           - strata
-          - therock-gfx906
+          - therock
       version:
         description: "Debian package version string"
         required: false
@@ -42,7 +42,7 @@ jobs:
       - name: Validate manifests and emit deterministic compile plans
         run: |
           ./packaging/build-backends.sh --validate-only
-          for comp in llamacpp radiance strata aimee aimee-native therock-gfx906; do
+          for comp in llamacpp radiance strata aimee aimee-native therock; do
             ./packaging/compile-backend.sh --component "$comp" --plan-only
           done
 

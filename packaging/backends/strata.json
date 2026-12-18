@@ -36,7 +36,8 @@
       "backend": "hip-rx7900",
       "target_arch": "gfx1100",
       "cmake_flags": ["-DSTRATA_GEOMETRY=flash_next", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
-      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "runtime_family": "therock",
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
       "binaries": ["/usr/lib/smoothllm/strata/strata-engine-hip-rx7900"]
     },
     {
@@ -56,7 +57,8 @@
       "backend": "hip-rx7900",
       "target_arch": "gfx1100",
       "cmake_flags": ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
-      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "runtime_family": "therock",
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
       "binaries": ["/usr/lib/smoothllm/strata/strata-q4-lite-hip-rx7900"]
     },
     {
@@ -76,7 +78,8 @@
       "backend": "hip-rx7900",
       "target_arch": "gfx1100",
       "cmake_flags": ["-DSTRATA_GEOMETRY=hy4", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
-      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "runtime_family": "therock",
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
       "binaries": ["/usr/lib/smoothllm/strata/strata-hy4-hip-rx7900"]
     },
     {
@@ -86,7 +89,8 @@
       "backend": "hip-rx7900",
       "target_arch": "gfx1100",
       "cmake_flags": ["-DSTRATA_GEOMETRY=inkling", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
-      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "runtime_family": "therock",
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
       "binaries": ["/usr/lib/smoothllm/strata/strata-inkling-hip-rx7900"]
     },
     {
@@ -96,8 +100,20 @@
       "backend": "hip-rx7900",
       "target_arch": "gfx1100",
       "cmake_flags": ["-DSTRATA_GEOMETRY=ling32", "-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_HIP_ARCH=gfx1100"],
-      "depends": ["smoothllm-backend-strata (= ${binary:Version})"],
+      "runtime_family": "therock",
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx1100"],
       "binaries": ["/usr/lib/smoothllm/strata/strata-ling32-hip-rx7900"]
+    },
+    {
+      "name": "smoothllm-backend-strata-flashnext-hip-gfx906",
+      "role": "geometry-backend",
+      "geometry": "flash_next",
+      "backend": "hip-gfx906",
+      "target_arch": "gfx906",
+      "cmake_flags": ["-DSTRATA_GEOMETRY=flash_next", "-DSTRATA_HIP_GFX906=ON"],
+      "runtime_family": "therock",
+      "depends": ["smoothllm-backend-strata (= ${binary:Version})", "smoothllm-rocm-therock", "smoothllm-rocm-therock-gfx906"],
+      "binaries": ["/usr/lib/smoothllm/strata/strata-engine-hip-gfx906"]
     }
   ],
   "smoke_checks": [

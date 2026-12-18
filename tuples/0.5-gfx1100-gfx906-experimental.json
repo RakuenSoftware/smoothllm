@@ -37,6 +37,8 @@
       "minor_release": "therock-1a6e9b33",
       "install_prefix": "/opt/smoothllm/therock",
       "runtime_packages": [
+        "smoothllm-rocm-therock",
+        "smoothllm-rocm-therock-gfx1100",
         "smoothllm-rocm-therock-gfx906"
       ],
       "sdk_packages": [

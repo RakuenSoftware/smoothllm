@@ -17,22 +17,25 @@ COMPONENT=""
 PLAN_ONLY=0
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 GPU_BACKENDS="${GPU_BACKENDS:-cpu,vulkan}"
+THEROCK_TARGETS="${THEROCK_TARGETS:-}"
+THEROCK_ROOT="${THEROCK_ROOT:-/opt/smoothllm/therock}"
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") --component <name> [--plan-only] [--version <ver>] [--work-dir <dir>] [--out-dir <dir>] [--jobs <n>] [--gpu-backends <csv>]
+Usage: $(basename "$0") --component <name> [--plan-only] [--version <ver>] [--work-dir <dir>] [--out-dir <dir>] [--jobs <n>] [--gpu-backends <csv>] [--therock-targets <csv>]
 
 Components:
-  llamacpp | radiance | strata | aimee | aimee-native | therock-gfx906
+  llamacpp | radiance | strata | aimee | aimee-native | therock
 
 Options:
-  --component <name>    Required component matching packaging/backends/<name>.json.
-  --plan-only           Emit deterministic JSON build plan from pinned manifest without cloning or compiling.
-  --version <ver>       Debian package version string (default: ${VERSION}).
-  --work-dir <dir>      Build scratch directory (default: ${WORK_DIR}).
-  --out-dir <dir>       Output directory for built .deb packages (default: ${OUT_DIR}).
-  --jobs <n>            Parallel compiler jobs (default: ${JOBS}).
-  --gpu-backends <csv>  Optional comma-separated GPU backends for llamacpp (default: ${GPU_BACKENDS}).
+  --component <name>       Required component matching packaging/backends/<name>.json.
+  --plan-only              Emit deterministic JSON build plan from pinned manifest without cloning or compiling.
+  --version <ver>          Debian package version string (default: ${VERSION}).
+  --work-dir <dir>         Build scratch directory (default: ${WORK_DIR}).
+  --out-dir <dir>          Output directory for built .deb packages (default: ${OUT_DIR}).
+  --jobs <n>               Parallel compiler jobs (default: ${JOBS}).
+  --gpu-backends <csv>     Optional comma-separated GPU backends for llamacpp (default: ${GPU_BACKENDS}).
+  --therock-targets <csv>  Optional comma-separated AMDGPU targets for therock (default: manifest default_amdgpu_targets).
 EOF
 }
 
@@ -66,6 +69,10 @@ while [[ $# -gt 0 ]]; do
       GPU_BACKENDS="$2"
       shift 2
       ;;
+    --therock-targets)
+      THEROCK_TARGETS="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -93,13 +100,19 @@ fi
 # Always validate manifest invariants before planning or compiling
 "${SCRIPT_DIR}/build-backends.sh" --validate-only --component "${COMPONENT}" >/dev/null
 
-PLAN_JSON="$(python3 - "${MANIFEST}" "${VERSION}" "${WORK_DIR}" "${OUT_DIR}" "${GPU_BACKENDS}" <<'PY'
+PLAN_JSON="$(python3 - "${MANIFEST}" "${VERSION}" "${WORK_DIR}" "${OUT_DIR}" "${GPU_BACKENDS}" "${THEROCK_TARGETS}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-version, work_dir, out_dir, gpu_backends = sys.argv[2:6]
+version, work_dir, out_dir, gpu_backends, therock_targets_arg = sys.argv[2:7]
+default_targets = manifest.get("default_amdgpu_targets") or manifest.get("amdgpu_targets") or []
+selected_targets = (
+    [x.strip() for x in therock_targets_arg.split(",") if x.strip()]
+    if therock_targets_arg.strip()
+    else list(default_targets)
+)
 plan = {
     "component": manifest["component"],
     "upstream_repo": manifest["upstream_repo"],
@@ -112,6 +125,7 @@ plan = {
     "work_dir": work_dir,
     "out_dir": out_dir,
     "gpu_backends": [x.strip() for x in gpu_backends.split(",") if x.strip()],
+    "therock_targets": selected_targets,
     "packages": [p["name"] for p in manifest["packages"]],
     "license_files": manifest.get("license_files", []),
     "cmake_flags": manifest.get("cmake_flags", []),
@@ -175,7 +189,12 @@ case "${COMPONENT}" in
       -DLLAMA_BUILD_TESTS=OFF
     )
     [[ ",${GPU_BACKENDS}," == *",vulkan,"* ]] && CMAKE_ARGS+=(-DGGML_VULKAN=ON)
-    [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && CMAKE_ARGS+=(-DGGML_HIP=ON)
+    if [[ ",${GPU_BACKENDS}," == *",hip,"* ]]; then
+      CMAKE_ARGS+=(-DGGML_HIP=ON)
+      if [[ -d "${THEROCK_ROOT}" ]]; then
+        CMAKE_ARGS+=(-DCMAKE_PREFIX_PATH="${THEROCK_ROOT}" -DROCM_PATH="${THEROCK_ROOT}")
+      fi
+    fi
     [[ ",${GPU_BACKENDS}," == *",cuda,"* ]] && CMAKE_ARGS+=(-DGGML_CUDA=ON)
     [[ ",${GPU_BACKENDS}," == *",sycl,"* ]] && CMAKE_ARGS+=(-DGGML_SYCL=ON)
 
@@ -228,7 +247,11 @@ case "${COMPONENT}" in
     ;;
 
   radiance)
-    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DRADIANCE_BUILD_PLUGINS=ON
+    RADIANCE_CMAKE_ARGS=(-S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DRADIANCE_BUILD_PLUGINS=ON)
+    if [[ -d "${THEROCK_ROOT}" ]]; then
+      RADIANCE_CMAKE_ARGS+=(-DCMAKE_PREFIX_PATH="${THEROCK_ROOT}" -DROCM_PATH="${THEROCK_ROOT}")
+    fi
+    cmake "${RADIANCE_CMAKE_ARGS[@]}"
     cmake --build "${BUILD_DIR}" -j "${JOBS}"
     base_pkg="smoothllm-backend-radiance"
     mkdir -p "${PAYLOAD_DIR}/${base_pkg}/usr/bin" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/arch"
@@ -259,13 +282,35 @@ case "${COMPONENT}" in
     stage_licenses "smoothllm-backend-strata"
     ;;
 
-  therock-gfx906)
+  therock)
+    TARGETS_SEMI="$(python3 -c 'import json,sys; print(";".join(json.loads(sys.argv[1])["therock_targets"]))' "${PLAN_JSON}")"
     cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release \
-      -DTHEROCK_AMDGPU_TARGETS="gfx1100;gfx906" \
+      -DTHEROCK_AMDGPU_TARGETS="${TARGETS_SEMI}" \
       -DCMAKE_INSTALL_PREFIX="/opt/smoothllm/therock"
     cmake --build "${BUILD_DIR}" -j "${JOBS}"
-    DESTDIR="${PAYLOAD_DIR}/smoothllm-rocm-therock-gfx906" cmake --install "${BUILD_DIR}"
-    stage_licenses "smoothllm-rocm-therock-gfx906"
+    STAGE_ALL="${WORK_DIR}/therock-stage"
+    rm -rf "${STAGE_ALL}"
+    DESTDIR="${STAGE_ALL}" cmake --install "${BUILD_DIR}"
+
+    # Split staged /opt/smoothllm/therock into base runtime + per-target packages
+    base_pkg="smoothllm-rocm-therock"
+    mkdir -p "${PAYLOAD_DIR}/${base_pkg}"
+    cp -a "${STAGE_ALL}/." "${PAYLOAD_DIR}/${base_pkg}/"
+    stage_licenses "${base_pkg}"
+
+    IFS=';' read -r -a TARGET_ARR <<< "${TARGETS_SEMI}"
+    for arch in "${TARGET_ARR[@]}"; do
+      tpkg="smoothllm-rocm-therock-${arch}"
+      troot="${PAYLOAD_DIR}/${tpkg}/opt/smoothllm/therock"
+      mkdir -p "${troot}"
+      # Move arch-specific device code objects and Tensile/rocBLAS libraries into per-target package
+      while IFS= read -r -d '' match; do
+        rel="${match#"${PAYLOAD_DIR}/${base_pkg}/opt/smoothllm/therock/"}"
+        mkdir -p "$(dirname "${troot}/${rel}")"
+        mv "${match}" "${troot}/${rel}"
+      done < <(find "${PAYLOAD_DIR}/${base_pkg}/opt/smoothllm/therock" -type f -iname "*${arch}*" -print0 2>/dev/null)
+      stage_licenses "${tpkg}"
+    done
     ;;
 
   *)

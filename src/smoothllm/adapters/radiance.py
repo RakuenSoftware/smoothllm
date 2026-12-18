@@ -163,7 +163,7 @@ class RadianceAdapter:
 
         backends: list[str] = []
         if kernel_plugins & {"libr3d.so", "libr4d.so", "libr2d.so", "libhalo.so", "libcdna.so"}:
-            backends.append("rocm-hip")
+            backends.append("therock-hip" if host.therock_root.is_dir() else "rocm-hip")
         if "libv20.so" in kernel_plugins:
             backends.append("therock-gfx906" if host.therock_root.is_dir() else "v20-plugin-only")
         if "libavx.so" in kernel_plugins or "libgeneric.so" in kernel_plugins or installed:
@@ -218,12 +218,16 @@ class RadianceAdapter:
             entries.append(
                 CapabilityEntry(
                     engine_id="radiance",
-                    backend="therock-hip" if dev.arch == "gfx906" else "rocm-hip",
+                    backend="therock-hip" if (host.therock_root.is_dir() or dev.arch == "gfx906") else "rocm-hip",
                     device_arch=str(dev.arch),
                     feature=f"kernel_plugin:{plugin}",
                     qualification_tier=tier,
                     notes="Native AMD kernel plugin"
-                    + (" (requires isolated /opt/smoothllm/therock)" if dev.arch == "gfx906" else ""),
+                    + (
+                        " (default /opt/smoothllm/therock runtime)"
+                        if host.therock_root.is_dir()
+                        else (" (requires /opt/smoothllm/therock)" if dev.arch == "gfx906" else " (legacy /opt/rocm runtime)")
+                    ),
                 )
             )
             if tier == "physically_qualified":
@@ -685,8 +689,9 @@ class RadianceAdapter:
         cfg_path = self.deployments_etc_dir / intent.deployment_id / "radiance.yaml"
 
         env: dict[str, str] = {}
-        if het and het.requires_therock_runtime:
-            # Isolated per-unit TheRock runtime path (ADR-0003 / ADR-0006); NEVER HSA_OVERRIDE_GFX_VERSION
+        uses_amd_pool = any(d.vendor == "amd" for d in pool_devs)
+        if (het and het.requires_therock_runtime) or (uses_amd_pool and host.therock_root.is_dir()):
+            # Unit-scoped default TheRock runtime path (ADR-0003 / ADR-0006); NEVER HSA_OVERRIDE_GFX_VERSION
             env["LD_LIBRARY_PATH"] = f"{host.therock_root}/lib:{host.therock_root}/lib64"
             env["ROCM_PATH"] = str(host.therock_root)
 

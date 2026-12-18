@@ -428,6 +428,14 @@ def probe_dpkg_packages(package_names: list[str] | None = None) -> dict[str, str
 
 def probe_runtimes(root: Path = Path("/")) -> dict[str, Any]:
     rocm_prefixes: list[str] = []
+    opt_therock = root / "opt/smoothllm/therock"
+    if opt_therock.exists():
+        rocm_prefixes.append(str(opt_therock))
+    opt_smoothllm = root / "opt/smoothllm"
+    if opt_smoothllm.exists():
+        for sub in sorted(opt_smoothllm.glob("therock-*")):
+            if str(sub) not in rocm_prefixes:
+                rocm_prefixes.append(str(sub))
     opt_rocm = root / "opt/rocm"
     if opt_rocm.exists():
         rocm_prefixes.append(str(opt_rocm))
@@ -448,6 +456,7 @@ def probe_runtimes(root: Path = Path("/")) -> dict[str, Any]:
     tracked_prefixes = (
         "linux-image-",
         "linux-headers-",
+        "smoothllm-rocm-therock",
         "amdrocm",
         "mesa-vulkan-drivers",
         "libvulkan1",

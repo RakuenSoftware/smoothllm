@@ -165,6 +165,21 @@ class TestTuples(unittest.TestCase):
         self.assertIn("nvidia-kernel-open-dkms cuda-toolkit-13-5", cuda_pins)
         self.assertIn("Pin: origin developer.download.nvidia.com", cuda_pins)
 
+    def test_default_amd_therock_tuple_and_apt_pins(self) -> None:
+        therock_spec = load_tuple(REPO_ROOT / "tuples/0.5-amd-therock.json")
+        report = _compliant_report()
+        report["runtimes"]["rocm_prefixes"] = ["/opt/smoothllm/therock"]
+        report["runtimes"]["tracked_packages"].pop("amdrocm10.2-gfx1100", None)
+        report["runtimes"]["tracked_packages"]["smoothllm-rocm-therock"] = "0.5.0"
+        report["runtimes"]["tracked_packages"]["smoothllm-rocm-therock-gfx906"] = "0.5.0"
+        res = verify_system_against_tuple(report, therock_spec)
+        self.assertTrue(res.passed, msg=f"Unexpected failures: {res.to_dict()}")
+
+        pins = render_apt_preferences(therock_spec)
+        self.assertIn("smoothllm-rocm-therock smoothllm-rocm-therock-*", pins)
+        self.assertIn("Pin: release a=smoothllm", pins)
+        self.assertNotIn("origin stable.repo.amd.com", pins)
+
 
 if __name__ == "__main__":
     unittest.main()

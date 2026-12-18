@@ -408,19 +408,37 @@ def render_apt_preferences(tuple_spec: dict[str, Any]) -> str:
     stacks = tuple_spec.get("stacks", {})
     rocm = stacks.get("rocm", {})
     if rocm.get("enabled"):
-        minor = rocm.get("minor_release", "")
-        lines.extend(
-            [
-                "Package: *",
-                "Pin: origin stable.repo.amd.com",
-                "Pin-Priority: 100",
-                "",
-                f"Package: amdrocm{minor}-* amdrocm-core-sdk{minor}-*",
-                "Pin: origin stable.repo.amd.com",
-                "Pin-Priority: 900",
-                "",
-            ]
+        minor = str(rocm.get("minor_release", ""))
+        install_prefix = str(rocm.get("install_prefix", ""))
+        repo_uri = str(rocm.get("repo_uri", ""))
+        is_therock = (
+            install_prefix.startswith("/opt/smoothllm/therock")
+            or minor.startswith("therock")
+            or ("updates.rakuensoftware.com" in repo_uri)
         )
+        if is_therock:
+            suite = str(rocm.get("repo_suite", "smoothllm"))
+            lines.extend(
+                [
+                    "Package: smoothllm-rocm-therock smoothllm-rocm-therock-*",
+                    f"Pin: release a={suite}",
+                    "Pin-Priority: 900",
+                    "",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "Package: *",
+                    "Pin: origin stable.repo.amd.com",
+                    "Pin-Priority: 100",
+                    "",
+                    f"Package: amdrocm{minor}-* amdrocm-core-sdk{minor}-*",
+                    "Pin: origin stable.repo.amd.com",
+                    "Pin-Priority: 900",
+                    "",
+                ]
+            )
 
     cuda = stacks.get("cuda", {})
     if cuda.get("enabled"):

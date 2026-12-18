@@ -17,11 +17,11 @@ M0 source and repository inspection ([M0-AUDIT.md §3](../M0-AUDIT.md#3-heteroge
 
 ## Decision
 
-### 1. Isolated Experimental TheRock `gfx906` + `gfx1100` Runtime Package
+### 1. Default Native TheRock Runtime Package (`smoothllm-rocm-therock` + per-arch targets)
 
-- Preserve `tuples/0.1-gfx1100.json` and production ROCm 10.2 (`amdrocm-core-sdk10.2-gfx1100`) untouched for homogeneous RDNA3 hosts.
-- Build an isolated, reproducible experimental package (`smoothllm-rocm-therock-gfx906`) from a pinned `ROCm/TheRock` commit targeting both `gfx1100` and `gfx906`, installed strictly under `/opt/smoothllm/therock/`.
-- **No architecture spoofing or global overrides:** Prohibit `HSA_OVERRIDE_GFX_VERSION`, global `LD_LIBRARY_PATH`, or `/etc/ld.so.conf.d/` edits. Only systemd units explicitly opting into an experimental mixed-AMD tuple receive unit-scoped library paths / `RPATH`.
+- Adopt `ROCm/TheRock` as SmoothLLM's default native ROCm runtime (`packaging/backends/therock.json`, `tuples/0.5-amd-therock.json`) via a unified base package (`smoothllm-rocm-therock`) and per-architecture target packages (`smoothllm-rocm-therock-{gfx906,gfx1100,gfx1201,gfx1151,gfx1030,gfx90a,gfx942}`) installed strictly under `/opt/smoothllm/therock/`.
+- Preserve `tuples/0.1-gfx1100.json` and AMD Debian 13 ROCm 10.2 (`amdrocm-core-sdk10.2-gfx1100`) as a legacy/optional compatibility lane.
+- **No architecture spoofing or global overrides:** Prohibit `HSA_OVERRIDE_GFX_VERSION`, global `LD_LIBRARY_PATH`, or `/etc/ld.so.conf.d/` edits. Systemd deployment units set unit-scoped `ROCM_PATH` and `LD_LIBRARY_PATH` / `RPATH` pointing to `/opt/smoothllm/therock`.
 - Never attempt to emulate unavailable hardware instructions (e.g., native FP8/BF16 matrix ops absent on `gfx906`); restrict `gfx906` ranks to verified native FP16/FP32/INT8/quantized `libv20` paths and reject unsupported ops explicitly during planning.
 
 ### 2. Targeted Radiance Patchset for Mixed-Family Execution (`M5`)

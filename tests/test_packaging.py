@@ -120,8 +120,8 @@ class TestPackaging(unittest.TestCase):
             self.assertIn("missing upstream license material", no_lic.stderr)
             self.assertFalse(output.exists())
 
-            # Isolated runtime (therock-gfx906) must reject files outside /opt/smoothllm/therock.
-            tr_root = root / "smoothllm-rocm-therock-gfx906"
+            # Isolated runtime (therock) must reject files outside /opt/smoothllm/therock.
+            tr_root = root / "smoothllm-rocm-therock"
             for rel in (
                 "opt/smoothllm/therock/bin/rocminfo",
                 "opt/smoothllm/therock/lib/libamdhip64.so",
@@ -138,7 +138,7 @@ class TestPackaging(unittest.TestCase):
                 "bash",
                 script,
                 "--component",
-                "therock-gfx906",
+                "therock",
                 "--out-dir",
                 str(output),
                 "--payload-dir",
@@ -250,7 +250,7 @@ class TestPackaging(unittest.TestCase):
     def test_compile_backend_plan_only_all_six_components(self) -> None:
         script = REPO_ROOT / "packaging/compile-backend.sh"
         self.assertTrue(script.is_file())
-        for comp in ("llamacpp", "radiance", "strata", "aimee", "aimee-native", "therock-gfx906"):
+        for comp in ("llamacpp", "radiance", "strata", "aimee", "aimee-native", "therock"):
             proc = subprocess.run(
                 [str(script), "--component", comp, "--plan-only"],
                 capture_output=True,
@@ -262,6 +262,12 @@ class TestPackaging(unittest.TestCase):
             self.assertEqual(plan["component"], comp)
             self.assertEqual(len(plan["upstream_commit"]), 40)
             self.assertGreaterEqual(len(plan["packages"]), 1)
+            if comp == "therock":
+                self.assertIn("gfx906", plan["therock_targets"])
+                self.assertIn("gfx1100", plan["therock_targets"])
+                self.assertIn("gfx1201", plan["therock_targets"])
+                self.assertIn("smoothllm-rocm-therock", plan["packages"])
+                self.assertIn("smoothllm-rocm-therock-gfx906", plan["packages"])
 
     def test_gateway_service_and_nginx_streaming_v1_route(self) -> None:
         gw_unit = (REPO_ROOT / "packaging/systemd/smoothllm-gateway.service").read_text(encoding="utf-8")

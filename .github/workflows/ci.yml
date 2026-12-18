@@ -22,7 +22,7 @@ jobs:
       - name: Validate pinned native backend & Aimee packaging manifests
         run: |
           ./packaging/build-backends.sh --validate-only
-          for comp in llamacpp radiance strata aimee aimee-native therock-gfx906; do
+          for comp in llamacpp radiance strata aimee aimee-native therock; do
             ./packaging/compile-backend.sh --component "$comp" --plan-only >/dev/null
           done
 

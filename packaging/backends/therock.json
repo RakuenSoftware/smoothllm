@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "component": "therock",
+  "tier": "default",
+  "upstream_repo": "https://github.com/ROCm/TheRock",
+  "upstream_tag": "1a6e9b33a7569badc72e189a9bd32f68a1a974d5",
+  "upstream_commit": "1a6e9b33a7569badc72e189a9bd32f68a1a974d5",
+  "license": "MIT AND Apache-2.0 WITH LLVM-exception",
+  "license_files": ["LICENSE"],
+  "architecture": "amd64",
+  "build_system": "cmake",
+  "install_prefix": "/opt/smoothllm/therock",
+  "default_amdgpu_targets": [
+    "gfx906",
+    "gfx1100",
+    "gfx1201",
+    "gfx1151",
+    "gfx1030",
+    "gfx90a",
+    "gfx942"
+  ],
+  "target_profiles": {
+    "gfx906": {
+      "family": "vega20",
+      "wave_size": 64,
+      "reference_devices": ["AMD Instinct MI50 32GB", "AMD Radeon VII"],
+      "excluded_projects": [
+        "hipBLASLt",
+        "hipSPARSELt",
+        "composable_kernel",
+        "rocWMMA",
+        "hipTensor",
+        "rocprofiler-compute"
+      ]
+    },
+    "gfx1100": {
+      "family": "rdna3",
+      "wave_size": 32,
+      "reference_devices": ["AMD Radeon RX 7900 XTX", "AMD Radeon RX 7900 XT", "AMD Radeon PRO W7900", "AMD Radeon PRO W7800"],
+      "excluded_projects": []
+    },
+    "gfx1201": {
+      "family": "rdna4",
+      "wave_size": 32,
+      "reference_devices": ["AMD Radeon RX 9070 XT", "AMD Radeon RX 9070"],
+      "excluded_projects": []
+    },
+    "gfx1151": {
+      "family": "rdna3.5",
+      "wave_size": 32,
+      "reference_devices": ["AMD Ryzen AI Max (Strix Halo)"],
+      "excluded_projects": []
+    },
+    "gfx1030": {
+      "family": "rdna2",
+      "wave_size": 32,
+      "reference_devices": ["AMD Radeon RX 6900 XT", "AMD Radeon RX 6800 XT", "AMD Radeon RX 6800"],
+      "excluded_projects": []
+    },
+    "gfx90a": {
+      "family": "cdna2",
+      "wave_size": 64,
+      "reference_devices": ["AMD Instinct MI210", "AMD Instinct MI250", "AMD Instinct MI250X"],
+      "excluded_projects": []
+    },
+    "gfx942": {
+      "family": "cdna3",
+      "wave_size": 64,
+      "reference_devices": ["AMD Instinct MI300X", "AMD Instinct MI300A"],
+      "excluded_projects": []
+    }
+  },
+  "packages": [
+    {
+      "name": "smoothllm-rocm-therock",
+      "role": "isolated-runtime",
+      "tier": "default",
+      "description": "Default SmoothLLM ROCm/TheRock base runtime (ROCr, HIP, LLVM/clang, rocminfo, RCCL) under /opt/smoothllm/therock without modifying /opt/rocm or global ld.so.conf",
+      "depends": ["libc6", "libstdc++6", "libnuma1"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx906",
+      "role": "runtime-target",
+      "target_arch": "gfx906",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx906 (Instinct MI50 / Vega 20) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx1100",
+      "role": "runtime-target",
+      "target_arch": "gfx1100",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx1100 (RX 7900 XTX / RDNA3) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx1201",
+      "role": "runtime-target",
+      "target_arch": "gfx1201",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx1201 (RX 9070 XT / RDNA4) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx1151",
+      "role": "runtime-target",
+      "target_arch": "gfx1151",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx1151 (Strix Halo / RDNA3.5) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx1030",
+      "role": "runtime-target",
+      "target_arch": "gfx1030",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx1030 (RX 6800/6900 XT / RDNA2) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx90a",
+      "role": "runtime-target",
+      "target_arch": "gfx90a",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx90a (Instinct MI210/MI250 / CDNA2) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    },
+    {
+      "name": "smoothllm-rocm-therock-gfx942",
+      "role": "runtime-target",
+      "target_arch": "gfx942",
+      "tier": "default",
+      "description": "SmoothLLM ROCm/TheRock native gfx942 (Instinct MI300X/MI300A / CDNA3) device code objects and math libraries under /opt/smoothllm/therock",
+      "depends": ["smoothllm-rocm-therock (= ${binary:Version})"],
+      "install_prefix": "/opt/smoothllm/therock"
+    }
+  ],
+  "isolation_invariants": {
+    "modifies_opt_rocm": false,
+    "modifies_ld_so_conf": false,
+    "forbid_hsa_override_gfx_version": true,
+    "unit_scoped_rpath_only": true
+  },
+  "smoke_checks": [
+    "/opt/smoothllm/therock/bin/rocminfo --help"
+  ],
+  "global_env_forbidden": ["LD_LIBRARY_PATH", "LD_PRELOAD", "HSA_OVERRIDE_GFX_VERSION"]
+}

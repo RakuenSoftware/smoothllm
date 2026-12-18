@@ -2,12 +2,13 @@
 
 Vendor support matrices and SmoothLLM qualification are separate facts. A GPU enters the `qualified` tier only after passing bare-metal SmoothKernel boot, ABI audit, 3-repeat greedy determinism, and sustained thermal load ([SCOPE.md](SCOPE.md#support-tiers)).
 
-## AMD: `0.1-gfx1100` qualified on ROCm 10.2 and Mesa 26.1.6
+## AMD: Default ROCm/TheRock (MI50 `gfx906` + multi-arch) and legacy `0.1-gfx1100` ROCm 10.2
 
 SmoothLLM uses SmoothKernel's in-tree `amdgpu` and `amdkfd` drivers rather than external `amdgpu-dkms` packages. `70-smoothllm-compute.rules` exposes `/dev/kfd` and `/dev/dri/renderD*` to the `render` group with least privilege.
 
-- **Qualified stack (`.252`, dual RX 7900 XTX `gfx1100`):** `7.2.15-93-smoothkernel`, `amdrocm10.2-gfx1100` (`10.2.0-2` from AMD's native Debian 13 repository), `mesa-vulkan-drivers` (`26.1.6-1~bpo13+1`), and `firmware-amd-graphics` (`20260916-1~bpo13+1`). Passed `18/18` gate checks, 3-repeat determinism on HIP and Vulkan/RADV, and upstream `vLLM 0.35.0` (`tp=2`) ([BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md)).
-- **No ROCm generation mixing:** Debian 13's stock ROCm `5.7`/`6.1` is too old for current `llama.cpp` HIP and must never sit on the same load path as ROCm `10.2` (`/opt/rocm/core-10.2`). `smoothllm-diag abi` enforces this.
+- **Default ROCm stack (`tuples/0.5-amd-therock.json`, `packaging/backends/therock.json`):** SmoothLLM natively builds and ships `ROCm/TheRock` as its default ROCm runtime under `/opt/smoothllm/therock` via a unified base package (`smoothllm-rocm-therock`) plus per-architecture target packages (`smoothllm-rocm-therock-gfx906` for Instinct MI50 / Vega 20, `gfx1100`, `gfx1201`, `gfx1151`, `gfx1030`, `gfx90a`, and `gfx942`). Units opt into `/opt/smoothllm/therock` via unit-scoped `ROCM_PATH` / `LD_LIBRARY_PATH` or `RPATH`, never touching `/opt/rocm` or `/etc/ld.so.conf.d/`, and never spoofing `HSA_OVERRIDE_GFX_VERSION`.
+- **Legacy qualified stack (`tuples/0.1-gfx1100.json`, `.252`, dual RX 7900 XTX `gfx1100`):** `7.2.15-93-smoothkernel`, `amdrocm10.2-gfx1100` (`10.2.0-2` from AMD's native Debian 13 repository), `mesa-vulkan-drivers` (`26.1.6-1~bpo13+1`), and `firmware-amd-graphics` (`20260916-1~bpo13+1`). Passed `18/18` gate checks, 3-repeat determinism on HIP and Vulkan/RADV, and upstream `vLLM 0.35.0` (`tp=2`) ([BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md)). Retained as an optional compatibility lane.
+- **No ROCm generation mixing:** Debian 13's stock ROCm `5.7`/`6.1`, legacy AMD ROCm `10.2` (`/opt/rocm/core-10.2`), and SmoothLLM TheRock (`/opt/smoothllm/therock`) must never sit on the same load path. `smoothllm-diag abi` enforces this.
 - **DPM nuance on `gfx1100`:** `smoothllm-performance` selects `5 COMPUTE` with `DPM=auto`, preserving dynamic SCLK boost on lockstep `tp=2` Radiance (**680.4 tok/s** at `c=8`, `+8.4%` over `DPM=high`).
 
 ## NVIDIA: `0.3-rtx5080-cuda` LXC-verified on CUDA 13.5 and driver 620
@@ -32,14 +33,14 @@ Debian Trixie freezes GPU userspace at release, while LLM runtimes need current 
 |---|---|---|---|
 | Mesa (RADV, ANV, NVK) | `25.0.7` | **`26.1.6-1~bpo13+1`** | Upstream `26.3.x` |
 | `firmware-amd-graphics` | `20250410` | **`20260916-1~bpo13+1`** | `linux-firmware.git` |
-| AMD ROCm | `5.7` / `6.1` (too old) | None | **`10.2.0`** (`stable.repo.amd.com`) |
+| AMD ROCm | `5.7` / `6.1` (too old) | None | **`TheRock` (default, SmoothAPT)** / legacy `10.2.0` (`stable.repo.amd.com`) |
 | NVIDIA CUDA | None | None | **`13.5.1`** + driver **`620.70.10`** |
 
 When `trixie-backports` lags a required Mesa fix, SmoothLLM will consume SmoothKernel's shared Rakuen Mesa pipeline ([GRAPHICS.md](https://github.com/RakuenSoftware/smoothkernel/blob/main/docs/GRAPHICS.md)) from `smoothapt`.
 
 ## Runtime layout and isolation
 
-Prefer normal Debian and vendor package paths (`/opt/rocm/core-10.2`, `/usr/local/cuda-13.5`) with scoped RPATH rather than global `LD_LIBRARY_PATH` or `LD_PRELOAD`. Python virtual environments do not isolate native shared-library ABI; verify live process mappings with `smoothllm-diag abi --pid <pid>`.
+Prefer SmoothLLM's isolated runtime prefix (`/opt/smoothllm/therock`) or normal vendor paths (`/opt/rocm/core-10.2`, `/usr/local/cuda-13.5`) with unit-scoped `ROCM_PATH` / `RPATH` rather than global `LD_LIBRARY_PATH` or `LD_PRELOAD`. Python virtual environments do not isolate native shared-library ABI; verify live process mappings with `smoothllm-diag abi --pid <pid>`.
 
 ## References
 
