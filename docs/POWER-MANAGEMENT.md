@@ -76,6 +76,49 @@ smoothllm-wake proxy \
 - **AMD (`amdgpu` / `amdkfd`):** Stopping resident ROCm/KFD services via `stop_services_before_sleep` before `systemctl suspend` prevents S3 kernel hangs on dual RX 7900 XTX (`gfx1100`). Verified end-to-end across repeated idle-sleep and proxy-wake cycles.
 - **NVIDIA (`nvidia-open`):** Enable `nvidia-suspend.service`, `nvidia-resume.service`, and `NVreg_PreserveVideoMemoryAllocations=1` when preserving VRAM allocations across suspend.
 
+## Per-GPU wattage caps and power-efficiency benchmarking
+
+SmoothLLM can set per-GPU power caps safely across AMD (`amdgpu` hwmon `power1_cap`), NVIDIA (`nvidia-smi -pl`), and Intel (`xe`/`i915` hwmon) cards where hardware/driver support is exposed. Caps are strictly bounded by hardware `min_cap_w` and `max_cap_w` (overclocking / exceeding VBIOS limits is rejected), verified by readback, and rolled back atomically across all cards on any partial failure.
+
+### Inspecting, setting, and persisting GPU power caps
+
+Targets can be specified by canonical PCI BDF (`0000:03:00.0`), DRM card (`card0`), architecture target (`gfx1100`, `gfx906`), or `all`:
+
+```bash
+# Inspect detected GPUs, current draw, current cap, and safe min/max ranges
+smoothllm-power gpu-cap status
+
+# Cap dual RX 7900 XTXs to 210W and an MI50 to 170W, persisting to /etc/smoothllm/power.json
+sudo smoothllm-power gpu-cap set gfx1100=210 gfx906=170 --persist
+
+# Restore previous saved caps (or hardware/VBIOS defaults with --default)
+sudo smoothllm-power gpu-cap restore --default --persist
+```
+
+Persisted caps are stored under `"gpu_power_caps_w"` in `/etc/smoothllm/power.json` and are automatically re-applied on S3 wake inside `smoothllm-sleepd` (since `amdgpu` resets `power1_cap` to VBIOS default across S3 suspend/resume). The same controls are exposed in SmoothGUI (**Power, WoL & GPU DPM** -> **GPU Wattage Caps**) and via `POST /api/v1/power/gpu-cap` (delegated through `smoothllm-hostctl`).
+
+### Directly benchmarking wattage caps (`smoothllm-bench power-sweep`)
+
+To measure throughput, latency, average/peak wattage, temperature, and energy efficiency (`tok/J`) across multiple power caps in a single controlled run (automatically restoring initial caps on exit):
+
+```bash
+# Offline llama-bench sweep on RX 7900 XTX (stock vs 250W vs 210W vs 180W)
+sudo smoothllm-bench power-sweep \
+  --caps stock --caps gfx1100=250 --caps gfx1100=210 --caps gfx1100=180 \
+  --model /srv/models/model.gguf \
+  -p 512 -n 128 -r 3 \
+  -o xtx-power-sweep.json --markdown
+
+# Live Radiance / OpenAI-compatible server sweep across heterogeneous 7900 XTX + MI50
+sudo smoothllm-bench power-sweep \
+  --caps stock --caps gfx1100=210,gfx906=170 --caps gfx1100=180,gfx906=150 \
+  --url http://127.0.0.1:8000/v1 \
+  --model qwen4 --engine radiance --profile short_ctx_single -r 3 \
+  -o radiance-power-sweep.json --markdown
+```
+
+Single runs also accept `--gpu-cap TARGET=WATTS` on `smoothllm-bench run` and `smoothllm-bench managed` (and `gpu_power_caps` in `POST /api/v1/benchmarks/run` / SmoothGUI **Benchmarks**), temporarily applying the cap for the run and restoring it afterward.
+
 ## Reducing wake-to-ready latency
 
 When `radiance.service` is stopped across S3, total wake time breaks down into: wake-proxy probe (~0.35 s) + BIOS/kernel S3 resume (~8–15 s) + `smoothllm-sleepd` resume settle (~1 s) + Radiance model load. To inspect and shrink the model-load share:

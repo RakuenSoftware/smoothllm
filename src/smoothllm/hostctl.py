@@ -27,6 +27,7 @@ from typing import Any
 
 from smoothllm import __version__
 from smoothllm.aimee import DEFAULT_AIMEE_CLI_BIN, DEFAULT_AIMEE_PROFILE_DIR, verify_mtls_profile_dir
+from smoothllm.gpu_power import apply_gpu_power_caps, restore_gpu_power_caps
 from smoothllm.power import AMD_DPM_POLICIES, apply_amd_dpm_policy, restore_amd_dpm_state
 
 DEFAULT_HOSTCTL_SOCKET = Path("/run/smoothllm/hostctl.sock")
@@ -359,6 +360,36 @@ class HostCtlDispatcher:
                 root=self.config.system_root,
                 state_path=state_path,
             )
+
+        if action == "gpu_power_cap":
+            subaction = str(request.get("subaction") or "")
+            state_path = self.config.system_root / "run/smoothllm/gpu-power-cap-state.json"
+            if subaction == "restore":
+                raw_targets = request.get("targets")
+                targets = (
+                    [str(t) for t in raw_targets if str(t).strip()]
+                    if isinstance(raw_targets, list)
+                    else None
+                )
+                return restore_gpu_power_caps(
+                    targets=targets,
+                    use_hardware_default=bool(request.get("use_hardware_default", False)),
+                    root=self.config.system_root,
+                    state_path=state_path,
+                    dry_run=dry_run,
+                )
+            if subaction == "set":
+                raw_caps = request.get("caps")
+                if not isinstance(raw_caps, dict) or not raw_caps:
+                    raise ValueError("gpu_power_cap 'set' requires a non-empty 'caps' mapping")
+                caps = {str(k): float(v) for k, v in raw_caps.items()}
+                return apply_gpu_power_caps(
+                    caps,
+                    root=self.config.system_root,
+                    state_path=state_path,
+                    dry_run=dry_run,
+                )
+            raise ValueError(f"unsupported gpu_power_cap subaction {subaction!r}")
 
         if action == "apt":
             sub = str(request.get("subaction") or "")

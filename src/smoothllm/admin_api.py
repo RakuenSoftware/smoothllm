@@ -61,6 +61,11 @@ from smoothllm.manifest import build_runtime_manifest
 from smoothllm.managed_bench import execute_managed_benchmark_operation, load_managed_suite_profile
 from smoothllm.models import DEFAULT_ARTIFACTS_ROOT, DEFAULT_MODELS_ROOT, ModelLibrary, discover_hf_models
 from smoothllm.network import DEFAULT_NETWORKD_DIR, configure_interface, inspect_network
+from smoothllm.gpu_power import (
+    apply_gpu_power_caps,
+    probe_gpu_power_caps,
+    restore_gpu_power_caps,
+)
 from smoothllm.power import (
     AMD_DPM_POLICIES,
     DEFAULT_POWER_CONFIG_PATH,
@@ -612,6 +617,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "sleep_inhibition": compute_sleep_inhibition(self.server.store),
                     "amd_dpm_state": read_amd_dpm_state(root=self.server.config.system_root),
                     "amd_dpm_policies": sorted(AMD_DPM_POLICIES),
+                    "gpu_power_caps": probe_gpu_power_caps(root=self.server.config.system_root),
                 },
             )
             return
@@ -2429,6 +2435,50 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             repeats_opt = int(body["repeats"]) if body.get("repeats") is not None else None
             conc_opt = int(body["concurrency"]) if body.get("concurrency") is not None else None
             max_tok_opt = int(body["max_tokens"]) if body.get("max_tokens") is not None else None
+            raw_gpu_caps = body.get("gpu_power_caps")
+            gpu_caps_opt: dict[str, float] | None = None
+            if raw_gpu_caps is not None:
+                if not isinstance(raw_gpu_caps, dict):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "field 'gpu_power_caps' must be an object mapping GPU selector to wattage"},
+                    )
+                    return
+                try:
+                    gpu_caps_opt = {str(k).strip().lower(): float(v) for k, v in raw_gpu_caps.items()}
+                except (TypeError, ValueError):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "all values in 'gpu_power_caps' must be positive numbers"},
+                    )
+                    return
+                if any(w <= 0 for w in gpu_caps_opt.values()):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "all wattages in 'gpu_power_caps' must be > 0"},
+                    )
+                    return
+
+            def _apply_bench_caps(caps: dict[str, float]) -> dict[str, Any]:
+                if self.server.hostctl.is_available():
+                    return self.server.hostctl.call(
+                        {"action": "gpu_power_cap", "subaction": "set", "caps": caps, "dry_run": False}
+                    )
+                return apply_gpu_power_caps(
+                    caps,
+                    root=self.server.config.system_root,
+                    state_path=self.server.config.system_root / "run/smoothllm/gpu-power-cap-state.json",
+                )
+
+            def _restore_bench_caps() -> dict[str, Any]:
+                if self.server.hostctl.is_available():
+                    return self.server.hostctl.call(
+                        {"action": "gpu_power_cap", "subaction": "restore", "dry_run": False}
+                    )
+                return restore_gpu_power_caps(
+                    root=self.server.config.system_root,
+                    state_path=self.server.config.system_root / "run/smoothllm/gpu-power-cap-state.json",
+                )
 
             def _bg_bench() -> None:
                 try:
@@ -2448,6 +2498,9 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                         concurrency_override=conc_opt,
                         max_tokens_override=max_tok_opt,
                         system_root=self.server.config.system_root,
+                        gpu_power_caps=gpu_caps_opt,
+                        apply_cap_fn=_apply_bench_caps if gpu_caps_opt else None,
+                        restore_cap_fn=_restore_bench_caps if gpu_caps_opt else None,
                     )
                 except Exception as exc:
                     cur = self.server.store.get_operation(op["id"])
@@ -2541,6 +2594,99 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 source="api",
                 action="power.dpm",
                 target_id=policy,
+                outcome="ok" if result.get("ok") else "failed",
+            )
+            status = HTTPStatus.OK if result.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
+            self._send_json(status, result)
+            return
+
+        if path == "/api/v1/power/gpu-cap":
+            subaction = str(body.get("action") or "set").strip().lower()
+            dry_run = bool(body.get("dry_run", False))
+            persist = bool(body.get("persist", False))
+            if subaction not in {"set", "restore"}:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"unsupported action {subaction!r}; expected 'set' or 'restore'"},
+                )
+                return
+            try:
+                if subaction == "set":
+                    raw_caps = body.get("caps")
+                    if not isinstance(raw_caps, dict) or not raw_caps:
+                        raise ValueError("field 'caps' must be a non-empty object mapping GPU target to wattage")
+                    caps = {str(k).strip().lower(): float(v) for k, v in raw_caps.items()}
+                    if self.server.hostctl.is_available():
+                        result = self.server.hostctl.call(
+                            {
+                                "action": "gpu_power_cap",
+                                "subaction": "set",
+                                "caps": caps,
+                                "dry_run": dry_run,
+                            }
+                        )
+                    else:
+                        result = apply_gpu_power_caps(
+                            caps,
+                            root=self.server.config.system_root,
+                            state_path=self.server.config.system_root / "run/smoothllm/gpu-power-cap-state.json",
+                            dry_run=dry_run,
+                        )
+                    if persist and not dry_run and result.get("ok"):
+                        cfg = PowerConfig.from_file(self.server.config.power_config_path)
+                        cfg.gpu_power_caps_w.update(result.get("resolved_caps_w") or caps)
+                        save_power_config(cfg, path=self.server.config.power_config_path)
+                        result["persisted"] = True
+                else:
+                    raw_targets = body.get("targets")
+                    targets = (
+                        [str(t) for t in raw_targets if str(t).strip()]
+                        if isinstance(raw_targets, list)
+                        else None
+                    )
+                    use_default = bool(body.get("use_hardware_default", False))
+                    if self.server.hostctl.is_available():
+                        result = self.server.hostctl.call(
+                            {
+                                "action": "gpu_power_cap",
+                                "subaction": "restore",
+                                "targets": targets,
+                                "use_hardware_default": use_default,
+                                "dry_run": dry_run,
+                            }
+                        )
+                    else:
+                        result = restore_gpu_power_caps(
+                            targets=targets,
+                            use_hardware_default=use_default,
+                            root=self.server.config.system_root,
+                            state_path=self.server.config.system_root / "run/smoothllm/gpu-power-cap-state.json",
+                            dry_run=dry_run,
+                        )
+                    if persist and not dry_run and result.get("ok"):
+                        cfg = PowerConfig.from_file(self.server.config.power_config_path)
+                        if targets:
+                            for t in targets:
+                                cfg.gpu_power_caps_w.pop(t.strip().lower(), None)
+                            for item in result.get("restored", []):
+                                cfg.gpu_power_caps_w.pop(str(item["device_id"]).lower(), None)
+                        else:
+                            cfg.gpu_power_caps_w = {}
+                        save_power_config(cfg, path=self.server.config.power_config_path)
+                        result["persisted"] = True
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action=f"power.gpu_cap.{subaction}",
+                target_id=",".join(sorted((result.get("resolved_caps_w") or {}).keys())) or "all",
+                dry_run=dry_run,
                 outcome="ok" if result.get("ok") else "failed",
             )
             status = HTTPStatus.OK if result.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
@@ -2964,6 +3110,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             "/api/v1/power/config",
             "/api/v1/power/sleep-daemon",
             "/api/v1/power/dpm",
+            "/api/v1/power/gpu-cap",
             "/api/v1/network/configure",
             "/api/v1/radiance/configure",
             "/api/v1/radiance/service",

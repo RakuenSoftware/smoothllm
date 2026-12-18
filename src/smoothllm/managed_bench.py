@@ -20,6 +20,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from smoothllm.gateway import resolve_deployment_route
+from smoothllm.gpu_power import (
+    DEFAULT_GPU_CAP_STATE_PATH,
+    GpuPowerSampler,
+    apply_gpu_power_caps,
+    probe_gpu_power_caps,
+    restore_gpu_power_caps,
+)
 from smoothllm.state import StateStore, utc_now_iso
 
 DEFAULT_SUITE_CANDIDATES = (
@@ -209,6 +216,10 @@ def run_managed_benchmark(
     system_root: Path = Path("/"),
     is_cancelled: Callable[[], bool] | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    gpu_power_caps: dict[str, float] | None = None,
+    sample_interval_s: float = 0.5,
+    apply_cap_fn: Callable[[dict[str, float]], dict[str, Any]] | None = None,
+    restore_cap_fn: Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute a real measured managed benchmark profile against an OpenAI-compatible endpoint."""
     profile, default_repeats = load_managed_suite_profile(profile_id, suite_path=suite_path)
@@ -223,67 +234,106 @@ def run_managed_benchmark(
     prompt_words = min(prompt_tokens, 2048)
     prompt_text = " ".join(["benchmark"] * prompt_words)
 
+    cap_state_path = (
+        DEFAULT_GPU_CAP_STATE_PATH
+        if system_root == Path("/")
+        else system_root / "run/smoothllm/gpu-power-cap-state.json"
+    )
+    if gpu_power_caps:
+        cap_res = (
+            apply_cap_fn(gpu_power_caps)
+            if apply_cap_fn is not None
+            else apply_gpu_power_caps(gpu_power_caps, root=system_root, state_path=cap_state_path)
+        )
+        if not cap_res.get("ok"):
+            raise RuntimeError(
+                f"Failed to apply GPU power caps: {cap_res.get('errors') or cap_res}"
+            )
+
     round_results: list[dict[str, Any]] = []
     all_ttfts: list[float] = []
     all_itls: list[float] = []
     per_stream_rates: list[float] = []
     agg_rates: list[float] = []
     power_samples: list[float] = []
+    power_telemetry: dict[str, Any] | None = None
+    active_caps_w: dict[str, float] = {}
 
-    for r_idx in range(repeats):
-        if is_cancelled and is_cancelled():
-            return {"cancelled": True, "completed_rounds": r_idx}
-        if progress_cb:
-            progress_cb(r_idx, repeats, f"Running repeat {r_idx + 1}/{repeats} ({profile_id}, c={concurrency})")
+    try:
+        active_devices = probe_gpu_power_caps(root=system_root)
+        active_caps_w = {
+            str(d["device_id"]): float(d["current_cap_w"])
+            for d in active_devices
+            if d.get("current_cap_w") is not None
+        }
 
-        if collect_energy:
-            p0 = _sample_gpu_power_watts(system_root)
-            if p0 is not None:
-                power_samples.append(p0)
+        sampler = GpuPowerSampler(interval_s=sample_interval_s, root=system_root) if collect_energy else None
+        if sampler is not None:
+            sampler.start()
+        try:
+            for r_idx in range(repeats):
+                if is_cancelled and is_cancelled():
+                    return {"cancelled": True, "completed_rounds": r_idx}
+                if progress_cb:
+                    progress_cb(r_idx, repeats, f"Running repeat {r_idx + 1}/{repeats} ({profile_id}, c={concurrency})")
 
-        round_t0 = time.perf_counter()
-        samples: list[dict[str, Any]] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-            futs = [
-                pool.submit(
-                    _single_completion_request,
-                    endpoint_url=endpoint_url,
-                    model_alias=model_alias,
-                    prompt_text=prompt_text,
-                    max_tokens=max_tokens,
-                    aimee_native=aimee_native,
+                if collect_energy:
+                    p0 = _sample_gpu_power_watts(system_root)
+                    if p0 is not None:
+                        power_samples.append(p0)
+
+                round_t0 = time.perf_counter()
+                samples: list[dict[str, Any]] = []
+                with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    futs = [
+                        pool.submit(
+                            _single_completion_request,
+                            endpoint_url=endpoint_url,
+                            model_alias=model_alias,
+                            prompt_text=prompt_text,
+                            max_tokens=max_tokens,
+                            aimee_native=aimee_native,
+                        )
+                        for _ in range(concurrency)
+                    ]
+                    for fut in concurrent.futures.as_completed(futs):
+                        samples.append(fut.result())
+                round_wall_s = max(1e-6, time.perf_counter() - round_t0)
+
+                if collect_energy:
+                    p1 = _sample_gpu_power_watts(system_root)
+                    if p1 is not None:
+                        power_samples.append(p1)
+
+                total_completion = sum(int(s["completion_tokens"]) for s in samples)
+                agg_tok_s = total_completion / round_wall_s
+                agg_rates.append(agg_tok_s)
+                for s in samples:
+                    all_ttfts.append(float(s["ttft_ms"]))
+                    all_itls.extend(float(x) for x in s["itls_ms"])
+                    per_stream_rates.append(float(s["decode_tok_s"]))
+
+                round_results.append(
+                    {
+                        "repeat": r_idx + 1,
+                        "wall_s": round(round_wall_s, 4),
+                        "total_completion_tokens": total_completion,
+                        "aggregate_decode_tok_s": round(agg_tok_s, 3),
+                        "samples": [
+                            {k: v for k, v in s.items() if k != "itls_ms"}
+                            for s in samples
+                        ],
+                    }
                 )
-                for _ in range(concurrency)
-            ]
-            for fut in concurrent.futures.as_completed(futs):
-                samples.append(fut.result())
-        round_wall_s = max(1e-6, time.perf_counter() - round_t0)
-
-        if collect_energy:
-            p1 = _sample_gpu_power_watts(system_root)
-            if p1 is not None:
-                power_samples.append(p1)
-
-        total_completion = sum(int(s["completion_tokens"]) for s in samples)
-        agg_tok_s = total_completion / round_wall_s
-        agg_rates.append(agg_tok_s)
-        for s in samples:
-            all_ttfts.append(float(s["ttft_ms"]))
-            all_itls.extend(float(x) for x in s["itls_ms"])
-            per_stream_rates.append(float(s["decode_tok_s"]))
-
-        round_results.append(
-            {
-                "repeat": r_idx + 1,
-                "wall_s": round(round_wall_s, 4),
-                "total_completion_tokens": total_completion,
-                "aggregate_decode_tok_s": round(agg_tok_s, 3),
-                "samples": [
-                    {k: v for k, v in s.items() if k != "itls_ms"}
-                    for s in samples
-                ],
-            }
-        )
+        finally:
+            if sampler is not None:
+                power_telemetry = sampler.stop()
+    finally:
+        if gpu_power_caps:
+            if restore_cap_fn is not None:
+                restore_cap_fn()
+            else:
+                restore_gpu_power_caps(root=system_root, state_path=cap_state_path)
 
     if progress_cb:
         progress_cb(repeats, repeats, f"Completed {repeats} repeat(s) for {profile_id}")
@@ -291,7 +341,18 @@ def run_managed_benchmark(
     avg_decode = round(statistics.mean(per_stream_rates), 3) if per_stream_rates else 0.0
     avg_agg = round(statistics.mean(agg_rates), 3) if agg_rates else 0.0
     decode_sd = round(statistics.stdev(agg_rates), 3) if len(agg_rates) > 1 else 0.0
-    avg_watts = round(statistics.mean(power_samples), 3) if power_samples else None
+    sampler_total = (power_telemetry or {}).get("total_power_w") or {}
+    if sampler_total.get("mean") is not None:
+        avg_watts = round(float(sampler_total["mean"]), 3)
+    else:
+        avg_watts = round(statistics.mean(power_samples), 3) if power_samples else None
+    max_watts = round(float(sampler_total["max"]), 3) if sampler_total.get("max") is not None else None
+    per_gpu_temps = (power_telemetry or {}).get("per_gpu_max_temp_c") or {}
+    max_temp_c = (
+        max((float(v["max"]) for v in per_gpu_temps.values() if v.get("max") is not None), default=None)
+        if per_gpu_temps
+        else None
+    )
     tok_per_joule = round(avg_agg / avg_watts, 4) if (avg_watts and avg_watts > 0) else None
 
     metrics: dict[str, Any] = {
@@ -307,7 +368,10 @@ def run_managed_benchmark(
         "prompt_tokens_target": prompt_tokens,
         "gen_tokens_target": max_tokens,
         "avg_power_watts": avg_watts,
+        "max_power_watts": max_watts,
+        "max_temp_c": max_temp_c,
         "tok_per_joule": tok_per_joule,
+        "gpu_power_caps_w": active_caps_w or None,
     }
     if profile_id.startswith("long_ctx"):
         metrics["long_ctx_tok_s"] = avg_decode
@@ -325,6 +389,11 @@ def run_managed_benchmark(
         "hardware_arch": hardware_arch,
         "device_pool": device_pool or [],
         "aimee_native_enabled": aimee_native,
+        "gpu_power_caps": {
+            "requested": dict(gpu_power_caps) if gpu_power_caps else None,
+            "active_caps_w": active_caps_w,
+        },
+        "power_telemetry": power_telemetry,
         "metrics": metrics,
         "rounds": round_results,
     }
@@ -346,6 +415,9 @@ def execute_managed_benchmark_operation(
     concurrency_override: int | None = None,
     max_tokens_override: int | None = None,
     system_root: Path = Path("/"),
+    gpu_power_caps: dict[str, float] | None = None,
+    apply_cap_fn: Callable[[dict[str, float]], dict[str, Any]] | None = None,
+    restore_cap_fn: Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute a tracked SQLite benchmark operation and persist measured results + JSON export."""
     profile, _ = load_managed_suite_profile(profile_id)
@@ -436,8 +508,11 @@ def execute_managed_benchmark_operation(
             system_root=system_root,
             is_cancelled=_is_cancelled,
             progress_cb=_on_progress,
+            gpu_power_caps=gpu_power_caps,
+            apply_cap_fn=apply_cap_fn,
+            restore_cap_fn=restore_cap_fn,
         )
-    except (OSError, urllib.error.URLError, ValueError) as exc:
+    except (OSError, urllib.error.URLError, ValueError, RuntimeError) as exc:
         msg = f"Benchmark endpoint {resolved_url} failed: {exc}"
         log_fn(f"ERROR: {msg}")
         store.update_operation(

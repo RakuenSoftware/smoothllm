@@ -663,6 +663,7 @@ export class SmoothLLMApiClient {
     repeats?: number;
     concurrency?: number;
     max_tokens?: number;
+    gpu_power_caps?: Record<string, number>;
     dry_run?: boolean;
     force?: boolean;
   }): Promise<Record<string, unknown>> {
@@ -715,6 +716,33 @@ export class SmoothLLMApiClient {
 
   setAmdDpmPolicy(policy: "compute_auto" | "layer_split_high" | "restore"): Promise<Record<string, unknown>> {
     return this.request("/api/v1/power/dpm", "POST", { policy });
+  }
+
+  setGpuPowerCaps(
+    caps: Record<string, number>,
+    options?: { persist?: boolean; dry_run?: boolean }
+  ): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power/gpu-cap", "POST", {
+      action: "set",
+      caps,
+      persist: Boolean(options?.persist),
+      dry_run: Boolean(options?.dry_run),
+    });
+  }
+
+  restoreGpuPowerCaps(options?: {
+    targets?: string[];
+    use_hardware_default?: boolean;
+    persist?: boolean;
+    dry_run?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/power/gpu-cap", "POST", {
+      action: "restore",
+      ...(options?.targets ? { targets: options.targets } : {}),
+      use_hardware_default: Boolean(options?.use_hardware_default),
+      persist: Boolean(options?.persist),
+      dry_run: Boolean(options?.dry_run),
+    });
   }
 
   network(): Promise<NetworkStatusResponse> {
