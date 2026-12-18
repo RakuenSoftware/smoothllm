@@ -20,9 +20,11 @@ from smoothllm.bench import (
     run_llama_bench,
     translate_bench_extra_to_cli_args,
 )
+from smoothllm.gpu_power import parse_gpu_cap_specs
 from smoothllm.load_bench import run_load_benchmark
 from smoothllm.managed_bench import run_managed_benchmark
 from smoothllm.monitor import run_monitor
+from smoothllm.power_bench import render_power_sweep_markdown, run_power_cap_sweep
 from smoothllm.serving_bench import (
     compare_serving_repeats,
     compare_serving_runs,
@@ -32,6 +34,7 @@ from smoothllm.serving_bench import (
 
 def _cmd_run(args: argparse.Namespace) -> int:
     try:
+        gpu_caps = parse_gpu_cap_specs(args.gpu_cap) if args.gpu_cap else None
         report = run_llama_bench(
             llama_bench=args.llama_bench,
             model_path=Path(args.model),
@@ -40,8 +43,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
             repeats=args.repeats,
             extra_args=args.extra,
             require_idle=args.require_idle,
+            gpu_power_caps=gpu_caps,
         )
-    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -323,6 +327,7 @@ def _cmd_compare_os(args: argparse.Namespace) -> int:
 
 def _cmd_managed(args: argparse.Namespace) -> int:
     try:
+        gpu_caps = parse_gpu_cap_specs(args.gpu_cap) if args.gpu_cap else None
         report = run_managed_benchmark(
             engine=args.engine,
             model_id=args.model_id or args.model,
@@ -334,6 +339,7 @@ def _cmd_managed(args: argparse.Namespace) -> int:
             concurrency_override=args.concurrency,
             max_tokens_override=args.max_tokens,
             hardware_arch=args.hardware_arch or "",
+            gpu_power_caps=gpu_caps,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -343,6 +349,49 @@ def _cmd_managed(args: argparse.Namespace) -> int:
         Path(args.output).write_text(text + "\n", encoding="utf-8")
     else:
         print(text)
+    return 0
+
+
+def _cmd_power_sweep(args: argparse.Namespace) -> int:
+    mode = "managed" if args.url else "llama_bench"
+    try:
+        report = run_power_cap_sweep(
+            cap_specs=args.caps,
+            mode=mode,
+            model_path=Path(args.model) if mode == "llama_bench" else None,
+            llama_bench=args.llama_bench,
+            prompt_tokens=args.prompt_tokens,
+            gen_tokens=args.gen_tokens,
+            repeats=args.repeats,
+            extra_args=args.extra,
+            require_idle=args.require_idle,
+            endpoint_url=args.url,
+            model_alias=args.model if mode == "managed" else None,
+            engine=args.engine,
+            profile_id=args.profile,
+            suite_path=Path(args.suite) if args.suite else None,
+            concurrency_override=args.concurrency,
+            max_tokens_override=args.max_tokens,
+            hardware_arch=args.hardware_arch or "",
+            settle_s=args.settle,
+            sample_interval_s=args.sample_interval,
+            keep_last=args.keep_last,
+            sigma_threshold=args.sigma,
+        )
+    except (FileNotFoundError, OSError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.output:
+        Path(args.output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    if args.markdown:
+        print(render_power_sweep_markdown(report, title=args.title), end="")
+    elif not args.output:
+        print(json.dumps(report, indent=2))
+    else:
+        # Print concise comparison summary to stdout when JSON was written to -o
+        print(render_power_sweep_markdown(report, title=args.title), end="")
     return 0
 
 
@@ -365,6 +414,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-idle",
         action="store_true",
         help="Fail if host load or GPU VRAM indicates active workloads",
+    )
+    p_run.add_argument(
+        "--gpu-cap",
+        action="append",
+        default=[],
+        help="Optional temporary GPU wattage cap (repeatable, e.g. --gpu-cap gfx1100=210 --gpu-cap gfx906=170)",
     )
     p_run.add_argument("--output", "-o", help="Write JSON results to file instead of stdout")
     p_run.add_argument(
@@ -493,8 +548,52 @@ def build_parser() -> argparse.ArgumentParser:
     p_mg.add_argument("-r", "--repeats", type=int, default=None)
     p_mg.add_argument("--concurrency", type=int, default=None)
     p_mg.add_argument("--max-tokens", type=int, default=None)
+    p_mg.add_argument(
+        "--gpu-cap",
+        action="append",
+        default=[],
+        help="Optional temporary GPU wattage cap (repeatable, e.g. --gpu-cap gfx1100=210)",
+    )
     p_mg.add_argument("--output", "-o", help="Write JSON report to file instead of stdout")
     p_mg.set_defaults(func=_cmd_managed)
+
+    p_ps = sub.add_parser(
+        "power-sweep",
+        help="Benchmark across GPU wattage-cap profiles (e.g. --caps stock --caps gfx1100=210,gfx906=170)",
+    )
+    p_ps.add_argument(
+        "--caps",
+        action="append",
+        required=True,
+        help="Repeatable wattage profile: 'stock', 'current', or TARGET=WATTS[,TARGET=WATTS] (e.g. gfx1100=210,gfx906=170)",
+    )
+    p_ps.add_argument("--model", required=True, help="GGUF path (llama-bench mode) or model alias (--url mode)")
+    p_ps.add_argument("--url", default=None, help="Live OpenAI /v1 endpoint (selects managed/live server mode)")
+    p_ps.add_argument("--llama-bench", default="llama-bench", help="Path to llama-bench binary (offline mode)")
+    p_ps.add_argument("-p", "--prompt-tokens", type=int, default=512, help="Prompt tokens for llama-bench")
+    p_ps.add_argument("-n", "--gen-tokens", type=int, default=128, help="Generation tokens for llama-bench")
+    p_ps.add_argument("-r", "--repeats", type=int, default=3, help="Repeats per cap profile (default: 3)")
+    p_ps.add_argument("--require-idle", action="store_true", help="Require idle host in llama-bench mode")
+    p_ps.add_argument("--engine", choices=("llamacpp", "radiance", "strata"), default="radiance", help="Engine label (--url mode)")
+    p_ps.add_argument("--profile", default="short_ctx_single", help="Managed suite profile ID (--url mode)")
+    p_ps.add_argument("--suite", default=None, help="Optional path to 0.5-managed-engines.json")
+    p_ps.add_argument("--concurrency", type=int, default=None, help="Override concurrency (--url mode)")
+    p_ps.add_argument("--max-tokens", type=int, default=None, help="Override max tokens (--url mode)")
+    p_ps.add_argument("--hardware-arch", default="", help="Hardware architecture label (--url mode)")
+    p_ps.add_argument("--settle", type=float, default=1.0, help="Seconds to wait after changing caps (default: 1.0)")
+    p_ps.add_argument("--sample-interval", type=float, default=0.5, help="GPU power sampling interval in seconds (default: 0.5)")
+    p_ps.add_argument("--keep-last", action="store_true", help="Do not restore initial GPU power caps after sweep")
+    p_ps.add_argument("--sigma", type=float, default=2.0, help="Combined-sigma threshold (default: 2.0)")
+    p_ps.add_argument("--markdown", action="store_true", help="Render Markdown comparison table to stdout")
+    p_ps.add_argument("--title", default="SmoothLLM GPU Wattage-Cap Benchmark Sweep", help="Markdown report title")
+    p_ps.add_argument("--output", "-o", help="Write full JSON sweep report to file")
+    p_ps.add_argument(
+        "--extra",
+        nargs=argparse.REMAINDER,
+        default=[],
+        help="Extra flags forwarded directly to llama-bench",
+    )
+    p_ps.set_defaults(func=_cmd_power_sweep)
 
     return parser
 

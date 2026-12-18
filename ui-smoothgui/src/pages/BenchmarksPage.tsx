@@ -35,6 +35,7 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
   const [runRepeats, setRunRepeats] = useState("3");
   const [runConcurrency, setRunConcurrency] = useState("1");
   const [runMaxTokens, setRunMaxTokens] = useState("128");
+  const [runGpuCaps, setRunGpuCaps] = useState("");
   const [conflictConfirm, setConflictConfirm] = useState<Array<Record<string, unknown>> | null>(null);
   const [recordTokS, setRecordTokS] = useState("65.0");
   const [recordArch, setRecordArch] = useState("gfx1100");
@@ -62,17 +63,38 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
     }
   };
 
-  const buildRunPayload = (dryRun: boolean, force = false) => ({
-    engine: runEngine,
-    model_id: modelId,
-    profile: runProfile,
-    hardware_arch: recordArch || undefined,
-    repeats: Math.max(1, Number(runRepeats) || 3),
-    concurrency: Math.max(1, Number(runConcurrency) || 1),
-    max_tokens: Math.max(1, Number(runMaxTokens) || 128),
-    dry_run: dryRun,
-    ...(force ? { force: true } : {}),
-  });
+  const parseGpuCapsInput = (): Record<string, number> | undefined => {
+    const raw = runGpuCaps.trim();
+    if (!raw) return undefined;
+    const out: Record<string, number> = {};
+    for (const part of raw.split(",")) {
+      const tok = part.trim();
+      if (!tok) continue;
+      const [k, v] = tok.split("=", 2);
+      const watts = Number((v ?? "").trim().replace(/[wW]$/, ""));
+      if (!k?.trim() || !Number.isFinite(watts) || watts <= 0) {
+        throw new Error(`Invalid GPU cap '${tok}' (use e.g. gfx1100=210, gfx906=170)`);
+      }
+      out[k.trim().toLowerCase()] = watts;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+
+  const buildRunPayload = (dryRun: boolean, force = false) => {
+    const gpuCaps = parseGpuCapsInput();
+    return {
+      engine: runEngine,
+      model_id: modelId,
+      profile: runProfile,
+      hardware_arch: recordArch || undefined,
+      repeats: Math.max(1, Number(runRepeats) || 3),
+      concurrency: Math.max(1, Number(runConcurrency) || 1),
+      max_tokens: Math.max(1, Number(runMaxTokens) || 128),
+      ...(gpuCaps ? { gpu_power_caps: gpuCaps } : {}),
+      dry_run: dryRun,
+      ...(force ? { force: true } : {}),
+    };
+  };
 
   const requestBenchmarkRun = async (): Promise<void> => {
     try {
@@ -200,13 +222,21 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
     },
     {
       key: "energy",
-      label: "Energy (tok/J · W)",
+      label: "Energy (tok/J · W · Cap)",
       align: "right",
       render: (r) => {
         const m = r.metrics as Record<string, unknown> | undefined;
-        if (!m || m.tok_per_joule == null) return "—";
+        if (!m || (m.tok_per_joule == null && m.avg_power_watts == null)) return "—";
+        const eff = m.tok_per_joule != null ? Number(m.tok_per_joule).toFixed(3) : "—";
         const watts = m.avg_power_watts != null ? ` · ${Number(m.avg_power_watts).toFixed(0)}W` : "";
-        return `${Number(m.tok_per_joule).toFixed(3)}${watts}`;
+        const capsObj = m.gpu_power_caps_w as Record<string, number> | null | undefined;
+        const capStr =
+          capsObj && Object.keys(capsObj).length > 0
+            ? ` [${Object.values(capsObj)
+                .map((v) => `${Math.round(Number(v))}W`)
+                .join("/")}]`
+            : "";
+        return `${eff}${watts}${capStr}`;
       },
     },
   ];
@@ -313,6 +343,14 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
             </Field>
             <Field label="Hardware Arch">
               <input className="sg-input" value={recordArch} onChange={(e) => setRecordArch(e.target.value)} />
+            </Field>
+            <Field label="Temporary GPU Power Caps (optional)" hint="e.g. gfx1100=210, gfx906=170 (restored after run)">
+              <input
+                className="sg-input"
+                placeholder="gfx1100=210, gfx906=170"
+                value={runGpuCaps}
+                onChange={(e) => setRunGpuCaps(e.target.value)}
+              />
             </Field>
             <Field label="Measured Decode tok/s (for manual record)">
               <input className="sg-input" type="number" step="0.1" value={recordTokS} onChange={(e) => setRecordTokS(e.target.value)} />

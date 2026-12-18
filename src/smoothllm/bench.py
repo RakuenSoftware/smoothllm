@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from smoothllm import __version__
+from smoothllm.gpu_power import (
+    DEFAULT_GPU_CAP_STATE_PATH,
+    GpuPowerSampler,
+    apply_gpu_power_caps,
+    probe_gpu_power_caps,
+    restore_gpu_power_caps,
+)
 from smoothllm.system import check_host_idle, collect_system_report
 
 
@@ -255,8 +262,12 @@ def run_llama_bench(
     timeout: float = 600.0,
     precomputed_model_info: dict[str, Any] | None = None,
     precomputed_binary_info: dict[str, Any] | None = None,
+    gpu_power_caps: dict[str, float] | None = None,
+    sample_power: bool = True,
+    sample_interval_s: float = 0.5,
+    system_root: Path = Path("/"),
 ) -> dict[str, Any]:
-    """Execute llama-bench with full system manifest and idle verification."""
+    """Execute llama-bench with full system manifest, idle check, and optional GPU power cap & telemetry."""
     bench_bin = shutil.which(llama_bench) or llama_bench
     bench_path = Path(bench_bin)
     if not bench_path.is_file():
@@ -264,7 +275,7 @@ def run_llama_bench(
     if not model_path.is_file():
         raise FileNotFoundError(f"Model file not found: {model_path}")
 
-    system_report = collect_system_report()
+    system_report = collect_system_report(root=system_root)
     is_idle, idle_reasons = check_host_idle(system_report)
     if require_idle and not is_idle:
         raise RuntimeError(f"Host is not idle: {'; '.join(idle_reasons)}")
@@ -285,19 +296,55 @@ def run_llama_bench(
     if extra_args:
         cmd.extend(extra_args)
 
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
+    cap_state_path = (
+        DEFAULT_GPU_CAP_STATE_PATH
+        if system_root == Path("/")
+        else system_root / "run/smoothllm/gpu-power-cap-state.json"
     )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"llama-bench exited with {proc.returncode}: {proc.stderr.strip()}"
+    applied_caps_res: dict[str, Any] | None = None
+    power_telemetry: dict[str, Any] | None = None
+    if gpu_power_caps:
+        applied_caps_res = apply_gpu_power_caps(
+            gpu_power_caps,
+            root=system_root,
+            state_path=cap_state_path,
         )
+        if not applied_caps_res.get("ok"):
+            raise RuntimeError(
+                f"Failed to apply GPU power caps: {applied_caps_res.get('errors') or applied_caps_res}"
+            )
+
+    try:
+        active_caps_snapshot = probe_gpu_power_caps(root=system_root)
+        sampler = GpuPowerSampler(interval_s=sample_interval_s, root=system_root) if sample_power else None
+        if sampler is not None:
+            sampler.start()
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        finally:
+            if sampler is not None:
+                power_telemetry = sampler.stop()
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"llama-bench exited with {proc.returncode}: {proc.stderr.strip()}"
+            )
+    finally:
+        if gpu_power_caps:
+            restore_gpu_power_caps(root=system_root, state_path=cap_state_path)
 
     results = parse_llama_bench_json(proc.stdout)
+    avg_w = ((power_telemetry or {}).get("total_power_w") or {}).get("mean")
+    if avg_w and avg_w > 0:
+        for row in results:
+            row["avg_power_w"] = avg_w
+            row["tok_per_joule"] = round(float(row["avg_ts"]) / float(avg_w), 4)
+
     binary_info = precomputed_binary_info or {
         "path": str(bench_path.resolve()),
         "sha256": sha256_file(bench_path),
@@ -313,6 +360,15 @@ def run_llama_bench(
         "binary": binary_info,
         "model": model_info,
         "system": system_report,
+        "gpu_power_caps": {
+            "requested": dict(gpu_power_caps) if gpu_power_caps else None,
+            "active_caps_w": {
+                str(d["device_id"]): d.get("current_cap_w")
+                for d in active_caps_snapshot
+                if d.get("current_cap_w") is not None
+            },
+        },
+        "power_telemetry": power_telemetry,
         "results": results,
     }
 

@@ -11,6 +11,13 @@ import time
 from pathlib import Path
 
 from smoothllm import __version__
+from smoothllm.gpu_power import (
+    DEFAULT_GPU_CAP_STATE_PATH,
+    apply_gpu_power_caps,
+    parse_gpu_cap_specs,
+    probe_gpu_power_caps,
+    restore_gpu_power_caps,
+)
 from smoothllm.power import (
     AMD_DPM_POLICIES,
     DEFAULT_POWER_CONFIG_PATH,
@@ -23,6 +30,7 @@ from smoothllm.power import (
     probe_power_status,
     read_amd_dpm_state,
     restore_amd_dpm_state,
+    save_power_config,
 )
 from smoothllm.system import collect_sleep_eligibility_report
 
@@ -193,6 +201,95 @@ def _cmd_dpm_policy(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_gpu_cap(args: argparse.Namespace) -> int:
+    state_path = Path(args.state_file) if args.state_file else DEFAULT_GPU_CAP_STATE_PATH
+    if args.action == "status":
+        devices = probe_gpu_power_caps()
+        cfg = PowerConfig.from_file(Path(args.config))
+        payload = {
+            "devices": devices,
+            "persisted_caps_w": dict(cfg.gpu_power_caps_w),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"SmoothLLM GPU Power Caps (v{__version__})")
+            if not devices:
+                print("  No GPUs detected.")
+            for d in devices:
+                cap = f"{d['current_cap_w']:.0f}W" if d.get("current_cap_w") is not None else "n/a"
+                draw = f"{d['current_draw_w']:.1f}W" if d.get("current_draw_w") is not None else "n/a"
+                default = f"{d['default_cap_w']:.0f}W" if d.get("default_cap_w") is not None else "?"
+                lo = f"{d['min_cap_w']:.0f}W" if d.get("min_cap_w") is not None else "?"
+                hi = f"{d['max_cap_w']:.0f}W" if d.get("max_cap_w") is not None else "?"
+                card_str = f" ({d['card']})" if d.get("card") else ""
+                arch_str = d.get("arch") or "unknown"
+                status_str = d.get("control_method") or "unsupported"
+                print(
+                    f"  - {d['device_id']}{card_str} [{d['vendor']}/{arch_str}]: "
+                    f"cap={cap} (default={default}, range={lo}..{hi}), draw={draw}, method={status_str}"
+                )
+            if cfg.gpu_power_caps_w:
+                pairs = ", ".join(f"{k}={v:g}W" for k, v in sorted(cfg.gpu_power_caps_w.items()))
+                print(f"  Persisted in {args.config}: {pairs}")
+        return 0
+
+    if args.action == "restore":
+        try:
+            res = restore_gpu_power_caps(
+                targets=args.specs or None,
+                use_hardware_default=args.default,
+                state_path=state_path,
+                dry_run=args.dry_run,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if args.persist and not args.dry_run and res.get("ok"):
+            cfg = PowerConfig.from_file(Path(args.config))
+            if args.specs:
+                for sel in args.specs:
+                    cfg.gpu_power_caps_w.pop(sel.strip().lower(), None)
+                for item in res.get("restored", []):
+                    cfg.gpu_power_caps_w.pop(str(item["device_id"]).lower(), None)
+            else:
+                cfg.gpu_power_caps_w = {}
+            save_power_config(cfg, path=Path(args.config))
+            res["persisted_config"] = str(args.config)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    # action == "set"
+    if not args.specs:
+        print(
+            "error: 'set' requires at least one TARGET=WATTS spec (e.g. gfx1100=210 gfx906=170)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        caps = parse_gpu_cap_specs(args.specs)
+        res = apply_gpu_power_caps(
+            caps,
+            state_path=state_path,
+            dry_run=args.dry_run,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.persist and not args.dry_run and res.get("ok"):
+        cfg = PowerConfig.from_file(Path(args.config))
+        cfg.gpu_power_caps_w.update(res["resolved_caps_w"])
+        save_power_config(cfg, path=Path(args.config))
+        res["persisted_config"] = str(args.config)
+
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-power",
@@ -240,6 +337,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to persist/read saved per-card DPM state (default: /run/smoothllm/amd-dpm-state.json)",
     )
     p_dpm.set_defaults(func=_cmd_dpm_policy)
+
+    p_cap = sub.add_parser(
+        "gpu-cap",
+        help="Inspect, set, or restore per-GPU wattage limits (e.g. gfx1100=210 gfx906=170)",
+    )
+    p_cap.add_argument(
+        "action",
+        choices=("status", "set", "restore"),
+        help="Action to perform on GPU power caps",
+    )
+    p_cap.add_argument(
+        "specs",
+        nargs="*",
+        help="TARGET=WATTS pairs for 'set' (e.g. gfx1100=210 gfx906=170 or 0000:03:00.0=210), or targets for 'restore'",
+    )
+    p_cap.add_argument(
+        "--persist",
+        action="store_true",
+        help="Persist resolved caps into power.json so they re-apply on S3 resume",
+    )
+    p_cap.add_argument(
+        "--default",
+        action="store_true",
+        help="For 'restore': revert to hardware/VBIOS default cap instead of last saved cap",
+    )
+    p_cap.add_argument("--dry-run", action="store_true", help="Validate bounds and show planned changes without writing")
+    p_cap.add_argument("--json", action="store_true", help="Output machine-readable JSON (status)")
+    p_cap.add_argument("--config", default=str(DEFAULT_POWER_CONFIG_PATH), help="Path to power.json")
+    p_cap.add_argument(
+        "--state-file",
+        default=str(DEFAULT_GPU_CAP_STATE_PATH),
+        help=f"Path to saved pre-change GPU cap state (default: {DEFAULT_GPU_CAP_STATE_PATH})",
+    )
+    p_cap.set_defaults(func=_cmd_gpu_cap)
 
     return parser
 

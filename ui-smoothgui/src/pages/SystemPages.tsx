@@ -181,6 +181,20 @@ interface AmdDpmRow {
   active_profile: string;
 }
 
+interface GpuPowerCapRow {
+  device_id: string;
+  card: string | null;
+  vendor: string;
+  arch: string | null;
+  supported: boolean;
+  control_method: string;
+  current_draw_w: number | null;
+  current_cap_w: number | null;
+  default_cap_w: number | null;
+  min_cap_w: number | null;
+  max_cap_w: number | null;
+}
+
 export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {
   const toast = useToast();
   const state = usePolledResource(
@@ -195,6 +209,8 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   const [idleMinutes, setIdleMinutes] = useState(15);
   const [ignoreVram, setIgnoreVram] = useState(false);
   const [confirmHighDpm, setConfirmHighDpm] = useState(false);
+  const [capInputs, setCapInputs] = useState<Record<string, string>>({});
+  const [persistCaps, setPersistCaps] = useState(true);
 
   useEffect(() => {
     const cfg = state.data?.power.config as Record<string, unknown> | undefined;
@@ -207,6 +223,7 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   const sleepDaemon = state.data?.power.sleep_daemon as { active?: boolean; enabled?: boolean } | undefined;
   const inhibition = state.data?.power.sleep_inhibition as { inhibited?: boolean; reasons?: string[] } | undefined;
   const rawDpm = state.data?.power.amd_dpm_state as Record<string, { dpm_level?: string | null; active_profile?: string | null }> | undefined;
+  const gpuCapRows = (state.data?.power.gpu_power_caps as GpuPowerCapRow[] | undefined) ?? [];
   const dpmRows: AmdDpmRow[] = Object.entries(rawDpm ?? {}).map(([card, info]) => ({
     card,
     dpm_level: info?.dpm_level ?? "unknown",
@@ -217,6 +234,92 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
     { key: "card", label: "DRM Card", render: (r) => <span className="sg-mono">{r.card}</span> },
     { key: "dpm_level", label: "DPM Level", render: (r) => <Badge label={r.dpm_level} variant={r.dpm_level === "high" ? "warning" : "info"} /> },
     { key: "active_profile", label: "Power Profile" },
+  ];
+
+  const capCols: Column<GpuPowerCapRow>[] = [
+    {
+      key: "device_id",
+      label: "GPU (PCI BDF)",
+      render: (r) => (
+        <span className="sg-mono">
+          {r.device_id}
+          {r.card ? ` (${r.card})` : ""}
+        </span>
+      ),
+    },
+    {
+      key: "arch",
+      label: "Vendor / Target",
+      render: (r) => <span className="sg-mono">{`${r.vendor}/${r.arch ?? "unknown"}`}</span>,
+    },
+    {
+      key: "current_draw_w",
+      label: "Draw / Cap (W)",
+      align: "right",
+      render: (r) => {
+        const draw = r.current_draw_w != null ? `${r.current_draw_w.toFixed(1)}W` : "—";
+        const cap = r.current_cap_w != null ? `${r.current_cap_w.toFixed(0)}W` : "—";
+        return `${draw} / ${cap}`;
+      },
+    },
+    {
+      key: "range",
+      label: "Range / Default (W)",
+      align: "right",
+      render: (r) => {
+        const lo = r.min_cap_w != null ? `${r.min_cap_w.toFixed(0)}` : "?";
+        const hi = r.max_cap_w != null ? `${r.max_cap_w.toFixed(0)}` : "?";
+        const def = r.default_cap_w != null ? ` (def ${r.default_cap_w.toFixed(0)}W)` : "";
+        return r.supported ? `${lo}–${hi}W${def}` : "read-only";
+      },
+    },
+    {
+      key: "set_cap",
+      label: "Target Cap (W)",
+      render: (r) =>
+        r.supported ? (
+          <div className="sg-actions">
+            <input
+              className="sg-input"
+              style={{ width: 92 }}
+              type="number"
+              min={r.min_cap_w ?? 1}
+              max={r.max_cap_w ?? undefined}
+              placeholder={r.current_cap_w != null ? String(Math.round(r.current_cap_w)) : "W"}
+              value={capInputs[r.device_id] ?? ""}
+              onChange={(e) =>
+                setCapInputs((prev) => ({
+                  ...prev,
+                  [r.device_id]: e.target.value,
+                }))
+              }
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!mutationsEnabled || !capInputs[r.device_id]}
+              onClick={() => {
+                const watts = Number(capInputs[r.device_id]);
+                if (!Number.isFinite(watts) || watts <= 0) {
+                  toast.error("Enter a positive wattage");
+                  return;
+                }
+                void api
+                  .setGpuPowerCaps({ [r.device_id]: watts }, { persist: persistCaps })
+                  .then(() => {
+                    toast.success(`Set ${r.device_id} power cap to ${watts}W`);
+                    return state.refresh();
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              Apply
+            </Button>
+          </div>
+        ) : (
+          <Badge label={r.control_method || "unsupported"} variant="neutral" />
+        ),
+    },
   ];
 
   const gpuCols: Column<InventoryDevice>[] = [
@@ -293,6 +396,39 @@ export function PowerPage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
           {dpmRows.length > 0 && (
             <DataTable columns={dpmCols} rows={dpmRows} rowKey={(r) => r.card} />
           )}
+        </div>
+      </Panel>
+
+      <Panel title="GPU Wattage Caps (Power Limits)" count={gpuCapRows.length}>
+        <div className="sg-stack">
+          <div className="sg-actions">
+            <Switch
+              checked={persistCaps}
+              disabled={!mutationsEnabled}
+              label="Persist caps in power.json (re-apply after S3 resume)"
+              onChange={(v) => setPersistCaps(v)}
+            />
+            <Button
+              disabled={!mutationsEnabled || gpuCapRows.every((g) => !g.supported)}
+              onClick={() =>
+                void api
+                  .restoreGpuPowerCaps({ use_hardware_default: true, persist: persistCaps })
+                  .then(() => {
+                    toast.success("Restored hardware default GPU power caps");
+                    return state.refresh();
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+              }
+            >
+              Restore Defaults
+            </Button>
+          </div>
+          <DataTable
+            columns={capCols}
+            rows={gpuCapRows}
+            rowKey={(r) => r.device_id}
+            empty={<EmptyState inline message="No GPUs with wattage-cap telemetry detected." />}
+          />
         </div>
       </Panel>
 

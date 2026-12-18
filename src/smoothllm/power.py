@@ -15,6 +15,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from smoothllm.gpu_power import (
+    DEFAULT_GPU_CAP_STATE_PATH,
+    apply_gpu_power_caps,
+    probe_gpu_power_caps,
+    restore_gpu_power_caps,
+)
 from smoothllm.system import collect_system_report
 
 DEFAULT_POWER_CONFIG_PATH = Path("/etc/smoothllm/power.json")
@@ -246,6 +252,7 @@ class PowerConfig:
     drain_timeout_s: float = 15.0
     bridge_ready_timeout_s: float = 60.0
     pre_warm_paths: list[str] = field(default_factory=list)
+    gpu_power_caps_w: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -264,6 +271,7 @@ class PowerConfig:
             "drain_timeout_s": self.drain_timeout_s,
             "bridge_ready_timeout_s": self.bridge_ready_timeout_s,
             "pre_warm_paths": list(self.pre_warm_paths),
+            "gpu_power_caps_w": dict(self.gpu_power_caps_w),
         }
 
     @classmethod
@@ -283,6 +291,18 @@ class PowerConfig:
         raw_pre_warm = data.get("pre_warm_paths", ref.pre_warm_paths)
         if not isinstance(raw_pre_warm, list) or not all(isinstance(p, str) for p in raw_pre_warm):
             raise ValueError("pre_warm_paths must be a list of file or directory paths")
+        raw_gpu_caps = data.get("gpu_power_caps_w", ref.gpu_power_caps_w)
+        if not isinstance(raw_gpu_caps, dict):
+            raise ValueError("gpu_power_caps_w must be a mapping of GPU selector to wattage")
+        parsed_gpu_caps: dict[str, float] = {}
+        for k, v in raw_gpu_caps.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError(f"invalid gpu_power_caps_w target: {k!r}")
+            try:
+                w = round(float(v), 2)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid gpu_power_caps_w wattage for {k!r}: {v!r}") from exc
+            parsed_gpu_caps[k.strip().lower()] = w
 
         cfg = cls(
             idle_timeout_s=int(data.get("idle_timeout_s", ref.idle_timeout_s)),
@@ -300,6 +320,7 @@ class PowerConfig:
             drain_timeout_s=float(data.get("drain_timeout_s", ref.drain_timeout_s)),
             bridge_ready_timeout_s=float(data.get("bridge_ready_timeout_s", ref.bridge_ready_timeout_s)),
             pre_warm_paths=[p.strip() for p in raw_pre_warm if p.strip()],
+            gpu_power_caps_w=parsed_gpu_caps,
         )
         validate_power_config(cfg)
         return cfg
@@ -343,6 +364,11 @@ def validate_power_config(config: PowerConfig) -> None:
     for p in config.pre_warm_paths:
         if not isinstance(p, str) or not p.strip():
             raise ValueError(f"invalid pre_warm_paths entry: {p!r}")
+    for target, watts in config.gpu_power_caps_w.items():
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError(f"invalid gpu_power_caps_w target: {target!r}")
+        if watts <= 0.0:
+            raise ValueError(f"gpu_power_caps_w wattage for {target!r} must be > 0 (got {watts})")
 
 
 def save_power_config(
@@ -730,6 +756,7 @@ def execute_suspend_with_hooks(
     drain_info: dict[str, Any] = {"drained": True, "elapsed_s": 0.0, "remaining_connections": {}}
     tuned_reapplied: str | None = None
     amd_dpm_applied: list[str] = []
+    gpu_power_caps_applied: dict[str, Any] | None = None
     pre_warmed_files: list[str] = []
     sleep_rc: int | None = None
     resume_timings_s: dict[str, float] = {}
@@ -780,6 +807,18 @@ def execute_suspend_with_hooks(
         t_step = time.monotonic()
         amd_dpm_applied = apply_amd_dpm_compute()
         resume_timings_s["amd_dpm_s"] = round(time.monotonic() - t_step, 3)
+
+        if config.gpu_power_caps_w:
+            t_step = time.monotonic()
+            try:
+                gpu_power_caps_applied = apply_gpu_power_caps(
+                    config.gpu_power_caps_w,
+                    root=root,
+                    state_path=root / "run/smoothllm/gpu-power-cap-state.json",
+                )
+            except (ValueError, OSError) as exc:
+                gpu_power_caps_applied = {"ok": False, "error": str(exc)}
+            resume_timings_s["gpu_power_caps_s"] = round(time.monotonic() - t_step, 3)
 
         t_step = time.monotonic()
         if config.pre_warm_paths:
@@ -877,6 +916,7 @@ def execute_suspend_with_hooks(
         "stopped_services": stopped_services,
         "sleep_returncode": sleep_rc,
         "amd_dpm_applied": amd_dpm_applied,
+        "gpu_power_caps_applied": gpu_power_caps_applied,
         "pre_warmed_files": pre_warmed_files,
         "tuned_reapplied": tuned_reapplied,
         "restarted_services": restarted_services,
