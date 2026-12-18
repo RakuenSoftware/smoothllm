@@ -247,28 +247,57 @@ case "${COMPONENT}" in
     ;;
 
   radiance)
-    RADIANCE_CMAKE_ARGS=(-S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DRADIANCE_BUILD_PLUGINS=ON)
-    if [[ -d "${THEROCK_ROOT}" ]]; then
-      RADIANCE_CMAKE_ARGS+=(-DCMAKE_PREFIX_PATH="${THEROCK_ROOT}" -DROCM_PATH="${THEROCK_ROOT}")
+    RADIANCE_CMAKE_ARGS=(
+      -S "${SRC_DIR}"
+      -B "${BUILD_DIR}"
+      -G Ninja
+      -DCMAKE_BUILD_TYPE=Release
+      -DRAD_BUILD_TESTS=OFF
+      -DRAD_HIP_RPATH=ON
+      -DCMAKE_INSTALL_PREFIX=/usr/lib/smoothllm/radiance
+    )
+    if [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && [[ -d "${THEROCK_ROOT}" || -n "$(command -v hipcc || true)" ]]; then
+      RAD_TARGETS="${RAD_GPU_TARGETS:-gfx1100;gfx906;gfx1201;gfx1151;gfx1030;gfx908}"
+      RADIANCE_CMAKE_ARGS+=(-DRAD_WITH_HIP=ON -DRAD_GPU_TARGETS="${RAD_TARGETS}")
+      if [[ -d "${THEROCK_ROOT}" ]]; then
+        RADIANCE_CMAKE_ARGS+=(-DCMAKE_PREFIX_PATH="${THEROCK_ROOT}" -DROCM_PATH="${THEROCK_ROOT}")
+        export ROCM_PATH="${THEROCK_ROOT}"
+      fi
+    else
+      RADIANCE_CMAKE_ARGS+=(-DRAD_WITH_HIP=OFF)
     fi
     cmake "${RADIANCE_CMAKE_ARGS[@]}"
     cmake --build "${BUILD_DIR}" -j "${JOBS}"
     base_pkg="smoothllm-backend-radiance"
-    mkdir -p "${PAYLOAD_DIR}/${base_pkg}/usr/bin" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/arch"
-    install -m 0755 "${BUILD_DIR}/radiance" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/radiance"
-    [[ -x "${BUILD_DIR}/radiance-convert" ]] && install -m 0755 "${BUILD_DIR}/radiance-convert" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/radiance-convert"
-    cp -a "${BUILD_DIR}"/arch/*.so "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/arch/" 2>/dev/null || true
+    mkdir -p \
+      "${PAYLOAD_DIR}/${base_pkg}/usr/bin" \
+      "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/architectures" \
+      "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/kernels"
+    install -m 0755 "${BUILD_DIR}/bin/radiance" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/radiance"
+    for tool in rad-convert rad-info rad-yaml rad-kbench rad-tune; do
+      if [[ -x "${BUILD_DIR}/bin/${tool}" ]]; then
+        install -m 0755 "${BUILD_DIR}/bin/${tool}" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/${tool}"
+      fi
+    done
+    if compgen -G "${BUILD_DIR}/radiance_home/architectures/*.so" >/dev/null; then
+      cp -a "${BUILD_DIR}"/radiance_home/architectures/*.so \
+        "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/architectures/"
+    fi
     for core_so in libavx.so libgeneric.so libquant.so; do
-      [[ -f "${BUILD_DIR}/${core_so}" ]] && cp -a "${BUILD_DIR}/${core_so}" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/"
+      if [[ -f "${BUILD_DIR}/radiance_home/kernels/${core_so}" ]]; then
+        cp -a "${BUILD_DIR}/radiance_home/kernels/${core_so}" \
+          "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/radiance/kernels/"
+      fi
     done
     stage_licenses "${base_pkg}"
     for kspec in r3d:libr3d.so r4d:libr4d.so r2d:libr2d.so halo:libhalo.so v20:libv20.so cdna:libcdna.so; do
       slug="${kspec%%:*}"
       soname="${kspec#*:}"
-      if [[ -f "${BUILD_DIR}/${soname}" ]]; then
+      if [[ -f "${BUILD_DIR}/radiance_home/kernels/${soname}" ]]; then
         kpkg="smoothllm-backend-radiance-${slug}"
-        mkdir -p "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance"
-        cp -a "${BUILD_DIR}/${soname}" "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance/${soname}"
+        mkdir -p "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance/kernels"
+        cp -a "${BUILD_DIR}/radiance_home/kernels/${soname}" \
+          "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance/kernels/${soname}"
         stage_licenses "${kpkg}"
       fi
     done
@@ -322,6 +351,7 @@ esac
 "${SCRIPT_DIR}/build-backends.sh" \
   --component "${COMPONENT}" \
   --payload-dir "${PAYLOAD_DIR}" \
+  --only-staged \
   --version "${VERSION}" \
   --out-dir "${OUT_DIR}"
 

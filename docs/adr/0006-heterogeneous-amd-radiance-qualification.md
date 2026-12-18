@@ -12,7 +12,7 @@ M0 source and repository inspection ([M0-AUDIT.md §3](../M0-AUDIT.md#3-heteroge
 
 1. AMD's live Debian 13 ROCm 10.2 repository (`stable.repo.amd.com/rocm/core/packages/debian13`) ships `gfx1100` and `gfx908/90a/942/950` **but omits `gfx906` entirely**.
 2. Upstream `ROCm/TheRock` (`1a6e9b33a756`, `cmake/therock_amdgpu_targets.cmake`) **still defines `gfx906` as a first-class target** (`therock_add_amdgpu_target(gfx906 ...)` excluding only `hipBLASLt`, `hipSPARSELt`, `composable_kernel`, `rocWMMA`, `hipTensor`, `rocprofiler-compute`), meaning core HIP, ROCr, LLVM/clang, rocBLAS, Tensile, and RCCL remain natively buildable for `gfx906` alongside `gfx1100`.
-3. Upstream `StillDeadcode/radiance` `2.10.1` (`fb0b4a3cfdf4`) **already includes `libv20/`** (20 `.hip` kernels for `gfx906` covering paged/dense attention, GDN decode/prefill, MoE, quantized GEMMs, collectives, and vocab/logits) and `core/place/` (heat-driven expert placement).
+3. Rakuen's maintained fork [`RakuenSoftware/smooth-radiance`](https://github.com/RakuenSoftware/smooth-radiance) (based on Radiance `2.10.1`, pinned at `76680376f483`) includes `libv20/` (20 `.hip` kernels for `gfx906`), `core/place/` (heat-driven expert placement), fused RDNA3 (`libr3d`) paged-attention/MoE kernels, native `/v1/native/banks`, `--load-workers`, and `smoothllm-gfx1100` / `smoothllm-gfx1100-gfx906` CMake presets.
 4. Upstream Strata `v0.2.33` explicitly forbids mixing `STRATA_HIP_GFX906` (wave64) and `STRATA_ENABLE_HIP` (wave32) in one build (`engine/CMakeLists.txt:106`), confirming **Radiance** is the sole viable engine for single-instance `gfx1100` + `gfx906` execution.
 
 ## Decision
@@ -26,7 +26,7 @@ M0 source and repository inspection ([M0-AUDIT.md §3](../M0-AUDIT.md#3-heteroge
 
 ### 2. Targeted Radiance Patchset for Mixed-Family Execution (`M5`)
 
-Build on Radiance `2.10.1`'s existing `libv20` kernels and `core/place/` scaffolding to remove the three verified source blockers, tracking upstream cleanly and submitting generally useful patches back to `StillDeadcode/radiance`:
+Build on [`RakuenSoftware/smooth-radiance`](https://github.com/RakuenSoftware/smooth-radiance)'s `libv20` kernels and `core/place/` scaffolding to remove the three verified source blockers, keeping our fork cleanly rebased on upstream `StillDeadcode/radiance`:
 
 1. **Per-rank device capability and family tracking (`core/gpu_family.h`):** Relax the single-family engine gate so an `Engine` may bind ranks across distinct AMD families (`gfx110x` + `gfx906`) when every required operation on each rank has a verified native kernel plugin.
 2. **Per-rank plugin dispatch (`core/plugin/select.cpp`):** Change plugin selection from one engine-wide `Geometry` / plugin table to per-rank device facts and plugin handles (`libr3d.so` on `gfx1100` ranks 0–1, `libv20.so` on `gfx906` rank 2), with architecture-specific weight packing and cache keys keyed by device arch.

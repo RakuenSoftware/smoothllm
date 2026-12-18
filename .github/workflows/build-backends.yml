@@ -100,10 +100,36 @@ jobs:
           name: backend-debs-aimee-native
           path: packaging/out/backends/*.deb
 
+  build-radiance:
+    name: Build smoothllm-backend-radiance (smooth-radiance, amd64)
+    needs: [validate-plans]
+    if: github.event_name == 'push' || inputs.component == 'all' || inputs.component == 'radiance'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install smooth-radiance build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git ca-certificates python3 dpkg-dev pkg-config
+      - name: Compile and assemble smooth-radiance packages
+        run: |
+          ./packaging/compile-backend.sh \
+            --component radiance \
+            --version "${{ inputs.version || '0.5.0' }}" \
+            --gpu-backends "cpu" \
+            --out-dir packaging/out/backends
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-radiance
+          path: packaging/out/backends/*.deb
+
   attest-backends:
     name: Generate SHA256SUMS & Sigstore provenance attestations
-    needs: [build-llamacpp, build-aimee-native]
-    if: always() && (needs.build-llamacpp.result == 'success' || needs.build-aimee-native.result == 'success')
+    needs: [build-llamacpp, build-aimee-native, build-radiance]
+    if: always() && (needs.build-llamacpp.result == 'success' || needs.build-aimee-native.result == 'success' || needs.build-radiance.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download built backend .deb packages

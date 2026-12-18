@@ -11,11 +11,12 @@ PAYLOAD_DIR=""
 VERIFY_DEBS_DIR=""
 VERSION="${VERSION:-0.5.0}"
 VALIDATE_ONLY=0
+ONLY_STAGED=0
 TARGET_COMPONENT=""
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--verify-only|--validate-only|--verify-debs <dir>|--payload-dir <dir>] [--component <name>] [--version <ver>] [--out-dir <dir>]
+Usage: $(basename "$0") [--verify-only|--validate-only|--verify-debs <dir>|--payload-dir <dir>] [--only-staged] [--component <name>] [--version <ver>] [--out-dir <dir>]
 
 Options:
   --verify-only         Validate all packaging/backends/*.json manifests without building .deb files.
@@ -23,6 +24,7 @@ Options:
   --verify-debs <dir>   Verify built .deb files in <dir> for license, notice, SPDX, payload, and isolation compliance.
   --payload-dir <dir>   Staged native build outputs: one filesystem tree per Debian package name.
                         Required when assembling packages; refuses to assemble doc-only .deb skeletons.
+  --only-staged         Only assemble optional split plugin/target packages present in --payload-dir (base packages still required).
   --component <name>    Filter to a single component manifest.
   --version <ver>       Debian package version string (default: ${VERSION}).
   --out-dir <dir>       Output directory for built .deb packages (default: ${OUT_DIR}).
@@ -42,6 +44,10 @@ while [[ $# -gt 0 ]]; do
     --payload-dir)
       PAYLOAD_DIR="$2"
       shift 2
+      ;;
+    --only-staged)
+      ONLY_STAGED=1
+      shift
       ;;
     --component)
       TARGET_COMPONENT="$2"
@@ -221,7 +227,7 @@ if [[ -z "${PAYLOAD_DIR}" ]]; then
   exit 2
 fi
 
-python3 - "${BACKENDS_DIR}" "${TARGET_COMPONENT}" "${OUT_DIR}" "${VERSION}" "${PAYLOAD_DIR}" <<'PY'
+python3 - "${BACKENDS_DIR}" "${TARGET_COMPONENT}" "${OUT_DIR}" "${VERSION}" "${PAYLOAD_DIR}" "${ONLY_STAGED}" <<'PY'
 import json
 import os
 import shutil
@@ -235,6 +241,8 @@ target = sys.argv[2].strip()
 out_dir = Path(sys.argv[3])
 version = sys.argv[4]
 payload_dir = Path(sys.argv[5]).resolve()
+only_staged = sys.argv[6] == "1"
+OPTIONAL_SPLIT_ROLES = {"gpu-plugin", "kernel-plugin", "geometry-backend", "runtime-target"}
 
 
 def validate_payload(payload: Path, data: dict, pkg: dict) -> None:
@@ -319,9 +327,14 @@ selected = []
 for path in sorted(backends_dir.glob("*.json")):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not target or data["component"] == target:
-        selected.append(path)
+        pkgs_to_build = []
         for pkg in data["packages"]:
-            validate_payload(payload_dir / pkg["name"], data, pkg)
+            pkg_payload = payload_dir / pkg["name"]
+            if only_staged and pkg.get("role") in OPTIONAL_SPLIT_ROLES and not pkg_payload.exists():
+                continue
+            validate_payload(pkg_payload, data, pkg)
+            pkgs_to_build.append(pkg)
+        selected.append((path, data, pkgs_to_build))
 
 if not shutil.which("dpkg-deb"):
     raise SystemExit("dpkg-deb is required to assemble .deb packages")
@@ -329,13 +342,12 @@ if not shutil.which("dpkg-deb"):
 out_dir.mkdir(parents=True, exist_ok=True)
 print(f"Assembling reproducible backend/Aimee .deb packages into {out_dir} for version {version}...")
 
-for path in selected:
-    data = json.loads(path.read_text(encoding="utf-8"))
+for path, data, pkgs_to_build in selected:
     comp = data["component"]
     tag = data.get("upstream_tag") or data.get("pinned_tag")
     commit = data.get("upstream_commit") or data.get("pinned_commit")
     arch = data["architecture"]
-    for pkg in data["packages"]:
+    for pkg in pkgs_to_build:
         name = pkg["name"]
         pkg_lic = pkg.get("license", data["license"])
         desc = pkg.get("description") or f"SmoothLLM {comp} package ({name})"

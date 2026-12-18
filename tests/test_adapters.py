@@ -471,6 +471,60 @@ class TestEngineAdapters(unittest.TestCase):
             srv.server_close()
             th.join(timeout=2)
 
+    def test_smooth_radiance_home_layout_and_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            rad_bin = t / "opt/radiance/bin/radiance"
+            rad_bin.parent.mkdir(parents=True, exist_ok=True)
+            rad_bin.write_text("#!/bin/sh\necho smooth-radiance 2.10.1\n", encoding="utf-8")
+            rad_bin.chmod(0o755)
+            rad_home = t / "opt/radiance/share/radiance"
+            (rad_home / "architectures").mkdir(parents=True, exist_ok=True)
+            (rad_home / "kernels").mkdir(parents=True, exist_ok=True)
+            (rad_home / "architectures/qwen3.so").write_bytes(b"so")
+            (rad_home / "kernels/libr3d.so").write_bytes(b"so")
+            (rad_home / "kernels/libv20.so").write_bytes(b"so")
+            (rad_home / "kernels/libavx.so").write_bytes(b"so")
+
+            host = self._dual_xtx_plus_mi50_host(t, therock=True)
+            adapter = RadianceAdapter(
+                binary_path=rad_bin,
+                lib_dir=t / "missing-lib-dir",
+                deployments_etc_dir=t / "etc",
+            )
+            install = adapter.probe_installation(host)
+            self.assertTrue(install.installed)
+            self.assertEqual(install.details["provider"], "smooth-radiance")
+            self.assertTrue(install.details["native_banks_supported"])
+            self.assertTrue(install.details["load_workers_supported"])
+            self.assertEqual(install.details["radiance_home"], str(rad_home))
+            self.assertIn("qwen3.so", install.plugins["arch"])
+            self.assertIn("libr3d.so", install.plugins["kernels"])
+            self.assertIn("libv20.so", install.plugins["kernels"])
+
+            model = ModelRecord(
+                id="qwen4-35b-q8",
+                name="Qwen4 35B Q8",
+                format="rad",
+                local_path=str(t / "qwen4.rad"),
+                size_bytes=20 * 1024**3,
+                metadata={"quantization": "q8_0"},
+            )
+            intent = DeploymentIntent(
+                deployment_id="dep-smooth-rad",
+                alias="qwen4",
+                engine_id="radiance",
+                model_id=model.id,
+                device_pool=("0000:c3:00.0", "0000:c4:00.0"),
+                extra_options={"load_workers": 16},
+            )
+            plan = adapter.estimate_resources(intent, model, host)
+            spec = adapter.validate_and_render(intent, model, plan, install, host)
+            self.assertTrue(spec.valid, msg=str(spec.issues))
+            self.assertEqual(spec.env.get("RADIANCE_HOME"), str(rad_home))
+            self.assertEqual(spec.env.get("ROCM_PATH"), str(host.therock_root))
+            self.assertIn("load-workers: 16", spec.config_files["radiance.yaml"])
+
 
 if __name__ == "__main__":
     unittest.main()

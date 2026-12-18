@@ -86,6 +86,15 @@ AMD_ARCH_KERNEL_PLUGINS: dict[str, dict[str, Any]] = {
         "native_fp8_matrix": False,
         "native_bf16_matrix": False,
     },
+    "gfx908": {
+        "family": "cdna",
+        "wave_size": 64,
+        "plugin": "libcdna.so",
+        "supported_quantizations": ("q8_0", "q6_k", "q4_0", "iqr", "bf16", "fp16"),
+        "supported_kv_dtypes": ("i8", "q8_0", "bf16", "f16", "f32"),
+        "native_fp8_matrix": False,
+        "native_bf16_matrix": True,
+    },
     "gfx90a": {
         "family": "cdna",
         "wave_size": 64,
