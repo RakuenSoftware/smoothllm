@@ -64,6 +64,12 @@ if apt-get update; then
       smoothllm-aimee-server \
       smoothllm-aimee-native || true
   fi
+
+  # Hardware-gated NVIDIA driver + CUDA runtime setup (clean no-op on AMD/CPU hosts;
+  # selects legacy R580 proprietary for Pascal or nvidia-open for Turing–Blackwell).
+  if [[ "${SMOOTHLLM_AUTO_NVIDIA:-1}" == "1" && -x /usr/share/smoothllm/scripts/setup-nvidia-drivers.sh ]]; then
+    /usr/share/smoothllm/scripts/setup-nvidia-drivers.sh --yes || true
+  fi
 else
   echo "WARNING: apt-get update failed; check ${LOG_FILE}" >&2
 fi

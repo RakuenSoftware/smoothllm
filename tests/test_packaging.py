@@ -66,6 +66,7 @@ class TestPackaging(unittest.TestCase):
             "scripts/smoke-test-compute.sh",
             "scripts/setup-rocm-keyring.sh",
             "scripts/setup-smoothapt-keyring.sh",
+            "scripts/setup-nvidia-drivers.sh",
             "scripts/refresh-kernel-snapshot.sh",
             "scripts/qualify-vllm-rocm.sh",
             "packaging/build-backends.sh",
@@ -192,9 +193,11 @@ class TestPackaging(unittest.TestCase):
     def test_apt_keyrings_bundled_in_debian_packaging(self) -> None:
         self.assertTrue((REPO_ROOT / "packaging/keys/smooth-archive-keyring.gpg").is_file())
         self.assertTrue((REPO_ROOT / "packaging/keys/amd-rocm.gpg").is_file())
+        self.assertTrue((REPO_ROOT / "packaging/keys/nvidia-cuda.gpg").is_file())
         rules = (REPO_ROOT / "debian/rules").read_text(encoding="utf-8")
         self.assertIn("etc/apt/keyrings/smooth-archive-keyring.gpg", rules)
         self.assertIn("usr/share/keyrings/amd-rocm-archive-keyring.gpg", rules)
+        self.assertIn("usr/share/keyrings/cuda-archive-keyring.gpg", rules)
         self.assertIn("debian/smoothllm-ui/usr/share/doc/smoothllm-ui/LICENSE", rules)
         self.assertIn("dh_compress -XLICENSE", rules)
 

@@ -63,6 +63,29 @@ from smoothllm.radiance import (
 DEFAULT_RADIANCE_LIB_DIR = Path("/usr/lib/smoothllm/radiance")
 DEFAULT_RADIANCE_ETC_DIR = Path("/etc/smoothllm/deployments")
 
+SUPPORTED_NVIDIA_CUDA_ARCHES = (
+    "sm_60",
+    "sm_61",
+    "sm_75",
+    "sm_80",
+    "sm_86",
+    "sm_89",
+    "sm_90",
+    "sm_100",
+    "sm_120",
+    "sm_121",
+)
+PASCAL_CUDA_ARCHES = ("sm_60", "sm_61")
+
+
+def _normalize_cuda_arch(dev: HostDevice) -> str:
+    if dev.arch and dev.arch.lower().startswith("sm_"):
+        return dev.arch.lower()
+    if dev.compute_capability is not None:
+        major, minor = dev.compute_capability
+        return f"sm_{major}{minor}"
+    return (dev.arch or "").lower()
+
 SUPPORTED_RADIANCE_OPTIONS = (
     "max_tokens_per_seq",
     "max_num_seqs",
@@ -178,6 +201,8 @@ class RadianceAdapter:
             backends.append("therock-hip" if host.therock_root.is_dir() else "rocm-hip")
         if "libv20.so" in kernel_plugins:
             backends.append("therock-gfx906" if host.therock_root.is_dir() else "v20-plugin-only")
+        if "libcuda.so" in kernel_plugins:
+            backends.append("cuda")
         if "libavx.so" in kernel_plugins or "libgeneric.so" in kernel_plugins or installed:
             backends.append("cpu-generic")
 
@@ -199,6 +224,7 @@ class RadianceAdapter:
                 "lib_dir": str(self.lib_dir),
                 "radiance_home": str(radiance_home or self.lib_dir),
                 "therock_installed": host.therock_root.is_dir(),
+                "cuda_plugin_installed": "libcuda.so" in kernel_plugins,
                 "native_banks_supported": True,
                 "load_workers_supported": True,
                 "arch_plugin_count": len(arch_plugins),
@@ -269,6 +295,42 @@ class RadianceAdapter:
                 )
             )
 
+        has_cuda_plugin = "libcuda.so" in installed_kernels
+        for dev in host.devices:
+            if dev.vendor != "nvidia":
+                continue
+            cuda_arch = _normalize_cuda_arch(dev)
+            supported_sm = cuda_arch in SUPPORTED_NVIDIA_CUDA_ARCHES or (
+                dev.compute_capability is not None and dev.compute_capability >= (6, 0)
+            )
+            if not supported_sm:
+                continue
+            if cuda_arch == "sm_120" and install.installed and has_cuda_plugin:
+                tier = "software_verified"
+            elif install.installed and has_cuda_plugin:
+                tier = "package_built"
+            else:
+                tier = "upstream_supported"
+            driver_note = (
+                "requires legacy R580 proprietary driver + CUDA 12.9 runtime"
+                if cuda_arch in PASCAL_CUDA_ARCHES
+                else "uses nvidia-open driver + smooth-radiance-cuda"
+            )
+            entries.append(
+                CapabilityEntry(
+                    engine_id="radiance",
+                    backend="cuda",
+                    device_arch=cuda_arch or "nvidia",
+                    feature="kernel_plugin:libcuda.so",
+                    qualification_tier=tier,
+                    notes=f"Native NVIDIA CUDA kernel plugin ({driver_note})",
+                )
+            )
+            if tier == "software_verified" and highest != "physically_qualified":
+                highest = "software_verified"
+            elif tier == "package_built" and highest == "upstream_supported":
+                highest = "package_built"
+
         entries.append(
             CapabilityEntry(
                 engine_id="radiance",
@@ -311,10 +373,20 @@ class RadianceAdapter:
             engine_id="radiance",
         )
         req_pkgs: list[str] = []
-        if not install.installed:
-            req_pkgs.append("smooth-radiance")
-
         installed_kernels = set(install.plugins.get("kernels", ()))
+        has_nvidia = any(d.vendor == "nvidia" for d in host.devices)
+        has_amd = any(d.vendor == "amd" for d in host.devices)
+
+        if not install.installed:
+            if has_nvidia and not has_amd:
+                req_pkgs.append("smooth-radiance-cuda")
+            else:
+                req_pkgs.append("smooth-radiance")
+
+        if has_nvidia and "libcuda.so" not in installed_kernels:
+            if "smooth-radiance-cuda" not in req_pkgs:
+                req_pkgs.append("smooth-radiance-cuda")
+
         for dev in host.devices:
             if dev.vendor == "amd":
                 spec = resolve_amd_kernel_plugin(dev.arch)
@@ -522,7 +594,7 @@ class RadianceAdapter:
                 ValidationIssue(
                     code="missing_device_pool",
                     field="device_pool",
-                    message="Radiance requires at least one AMD GPU PCI BDF in device_pool.",
+                    message="Radiance requires at least one AMD or NVIDIA GPU PCI BDF in device_pool.",
                 )
             )
 
@@ -540,21 +612,40 @@ class RadianceAdapter:
                     )
                 )
                 continue
-            if dev.vendor != "amd":
+            if dev.vendor not in ("amd", "nvidia"):
                 issues.append(
                     ValidationIssue(
                         code="unsupported_vendor",
                         field="device_pool",
-                        message=f"Radiance requires AMD GPUs; {dev_id} is {dev.vendor!r}.",
-                        alternatives=("Use llama.cpp or Strata for NVIDIA/Intel devices",),
+                        message=f"Radiance requires AMD or NVIDIA GPUs; {dev_id} is {dev.vendor!r}.",
+                        alternatives=("Use llama.cpp or Strata for Intel devices",),
+                    )
+                )
+                continue
+            if dev.vendor == "nvidia" and dev.compute_capability is not None and dev.compute_capability < (6, 0):
+                issues.append(
+                    ValidationIssue(
+                        code="radiance_cuda_min_sm60",
+                        field="device_pool",
+                        message=f"Radiance CUDA requires NVIDIA Pascal (sm_60) or newer; {dev_id} is sm_{dev.compute_capability[0]}{dev.compute_capability[1]}.",
                     )
                 )
                 continue
             pool_devs.append(dev)
 
+        pool_vendors = {d.vendor for d in pool_devs}
+        if len(pool_vendors) > 1:
+            issues.append(
+                ValidationIssue(
+                    code="mixed_vendor_device_pool",
+                    field="device_pool",
+                    message="Radiance cannot span AMD and NVIDIA GPUs in a single deployment.",
+                )
+            )
+
         installed_kernels = set(install.plugins.get("kernels", ()))
         het = None
-        if pool_devs:
+        if pool_devs and pool_vendors == {"amd"}:
             meta = dict(model.metadata)
             num_experts = int(
                 meta.get("num_local_experts") or meta.get("expert_count") or meta.get("num_experts") or 0

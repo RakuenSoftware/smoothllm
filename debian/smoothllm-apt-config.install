@@ -4,7 +4,10 @@ packaging/apt/smoothllm-smoothkernel.sources etc/apt/sources.list.d
 packaging/apt/90-smoothllm-pins.pref etc/apt/preferences.d
 packaging/apt/smoothllm-nvidia-cuda.sources usr/share/smoothllm/apt/optional
 packaging/apt/91-smoothllm-nvidia-pins.pref usr/share/smoothllm/apt/optional
+packaging/apt/smoothllm-nvidia-cuda-pascal.sources usr/share/smoothllm/apt/optional
+packaging/apt/91-smoothllm-nvidia-pascal-pins.pref usr/share/smoothllm/apt/optional
 packaging/udev/70-smoothllm-compute.rules etc/udev/rules.d
 packaging/udev/71-smoothllm-wol.rules etc/udev/rules.d
 scripts/setup-rocm-keyring.sh usr/share/smoothllm/scripts
 scripts/setup-smoothapt-keyring.sh usr/share/smoothllm/scripts
+scripts/setup-nvidia-drivers.sh usr/share/smoothllm/scripts
