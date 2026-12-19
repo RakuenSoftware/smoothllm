@@ -3,6 +3,7 @@
   "component": "radiance",
   "provider": "smooth-radiance",
   "smoothapt_package": "smooth-radiance",
+  "smoothapt_cuda_package": "smooth-radiance-cuda",
   "smoothapt_suite": "smoothllm",
   "bare_metal_install_prefix": "/opt/radiance",
   "upstream_repo": "https://github.com/RakuenSoftware/smooth-radiance",
@@ -12,7 +13,12 @@
   "license_files": ["LICENSE", "NOTICE"],
   "architecture": "amd64",
   "build_system": "cmake",
-  "cmake_presets": ["smoothllm-gfx1100", "smoothllm-gfx1100-gfx906"],
+  "cmake_presets": [
+    "smoothllm-gfx1100",
+    "smoothllm-gfx1100-gfx906",
+    "smoothllm-cuda",
+    "smoothllm-cuda-blackwell"
+  ],
   "cmake_flags": [
     "-G",
     "Ninja",
@@ -28,12 +34,24 @@
     "gfx1030",
     "gfx908"
   ],
+  "nvidia_cuda_sm_targets": [
+    "60",
+    "61",
+    "75",
+    "80",
+    "86",
+    "89",
+    "90",
+    "100",
+    "120"
+  ],
   "install_prefix": "/usr/lib/smoothllm/radiance",
   "features": [
     "native_banks_v1",
     "load_workers",
     "fused_r3d_paged_attention_moe",
-    "smoothllm_cmake_presets"
+    "smoothllm_cmake_presets",
+    "native_cuda_basalt"
   ],
   "packages": [
     {
@@ -91,6 +109,14 @@
       "depends": ["smoothllm-backend-radiance (= ${binary:Version})", "smoothllm-rocm-therock"],
       "runtime_family": "therock",
       "plugins": ["kernels/libcdna.so"]
+    },
+    {
+      "name": "smoothllm-backend-radiance-cuda",
+      "role": "kernel-plugin",
+      "target_arch": "sm_60..sm_120",
+      "depends": ["smoothllm-backend-radiance (= ${binary:Version})"],
+      "runtime_family": "cuda",
+      "plugins": ["kernels/libcuda.so"]
     }
   ],
   "smoke_checks": [

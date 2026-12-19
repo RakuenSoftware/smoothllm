@@ -1,0 +1,9 @@
+# Optional SmoothLLM NVIDIA CUDA legacy Pascal repository (Debian 12 / R580 LTS)
+# Automatically activated ONLY when a Pascal (sm_60/sm_61) NVIDIA GPU is detected.
+# NVIDIA dropped Pascal support in R590+ / CUDA 13.x (debian13 repo); R580 proprietary
+# drivers and CUDA 12.9 runtime packages are served from NVIDIA's debian12 repository.
+Types: deb
+URIs: https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/
+Suites: /
+Architectures: amd64
+Signed-By: /usr/share/keyrings/cuda-archive-keyring.gpg

@@ -17,6 +17,12 @@ if command -v apt-get >/dev/null 2>&1; then
         mesa-vulkan-drivers firmware-amd-graphics 2>/dev/null || true
 fi
 
+# Hardware-gated NVIDIA driver + CUDA runtime setup (clean no-op on AMD/CPU hosts;
+# selects legacy R580 proprietary for Pascal or nvidia-open for Turing–Blackwell).
+if [ -x /usr/share/smoothllm/scripts/setup-nvidia-drivers.sh ]; then
+    /usr/share/smoothllm/scripts/setup-nvidia-drivers.sh --yes || true
+fi
+
 # Activate measured smoothllm-performance TuneD profile (+1.21% tg128 >2 sigma).
 if command -v tuned-adm >/dev/null 2>&1; then
     tuned-adm profile smoothllm-performance 2>/dev/null || true

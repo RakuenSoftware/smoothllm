@@ -1,0 +1,16 @@
+# SmoothLLM optional NVIDIA CUDA pinning policy for Pascal (sm_60 / sm_61) GPUs
+# Pascal lacks GSP firmware and requires the R580 LTS proprietary closed kernel
+# module + CUDA 12.9 runtime. Blocks unversioned 'cuda' / 'cuda-drivers'
+# metapackages and blocks 'nvidia-open' / 'nvidia-kernel-open-dkms'.
+
+Package: cuda cuda-drivers nvidia-open nvidia-kernel-open-dkms
+Pin: release *
+Pin-Priority: -1
+
+Package: *
+Pin: origin developer.download.nvidia.com
+Pin-Priority: 100
+
+Package: nvidia-driver-pinning-580 cuda-drivers-580 nvidia-kernel-dkms nvidia-driver libcublas-12-9 cuda-toolkit-12-9
+Pin: origin developer.download.nvidia.com
+Pin-Priority: 900

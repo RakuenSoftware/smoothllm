@@ -17,6 +17,9 @@ install -d -m 0755 \
   "${TARGET_ROOT}/usr/share/smoothllm/tuples" \
   "${TARGET_ROOT}/usr/share/smoothllm/suites" \
   "${TARGET_ROOT}/usr/share/smoothllm/backends" \
+  "${TARGET_ROOT}/usr/share/smoothllm/apt/optional" \
+  "${TARGET_ROOT}/usr/share/smoothllm/scripts" \
+  "${TARGET_ROOT}/usr/share/keyrings" \
   "${TARGET_ROOT}/usr/share/smoothllm/ui" \
   "${TARGET_ROOT}/usr/share/smoothllm/ui-fallback" \
   "${TARGET_ROOT}/usr/lib/smoothllm"
@@ -29,6 +32,21 @@ install -m 0644 "${REPO_ROOT}/packaging/apt/smoothllm-smoothkernel.sources" \
   "${TARGET_ROOT}/etc/apt/sources.list.d/smoothllm-smoothkernel.sources"
 install -m 0644 "${REPO_ROOT}/packaging/apt/90-smoothllm-pins.pref" \
   "${TARGET_ROOT}/etc/apt/preferences.d/90-smoothllm-pins.pref"
+
+# Stage optional NVIDIA APT profiles, keyring, and hardware-gated setup script.
+# Never activated into /etc/apt/ unless NVIDIA PCI hardware is detected at runtime.
+install -m 0644 "${REPO_ROOT}/packaging/apt/smoothllm-nvidia-cuda.sources" \
+  "${TARGET_ROOT}/usr/share/smoothllm/apt/optional/smoothllm-nvidia-cuda.sources"
+install -m 0644 "${REPO_ROOT}/packaging/apt/91-smoothllm-nvidia-pins.pref" \
+  "${TARGET_ROOT}/usr/share/smoothllm/apt/optional/91-smoothllm-nvidia-pins.pref"
+install -m 0644 "${REPO_ROOT}/packaging/apt/smoothllm-nvidia-cuda-pascal.sources" \
+  "${TARGET_ROOT}/usr/share/smoothllm/apt/optional/smoothllm-nvidia-cuda-pascal.sources"
+install -m 0644 "${REPO_ROOT}/packaging/apt/91-smoothllm-nvidia-pascal-pins.pref" \
+  "${TARGET_ROOT}/usr/share/smoothllm/apt/optional/91-smoothllm-nvidia-pascal-pins.pref"
+install -m 0644 "${REPO_ROOT}/packaging/keys/nvidia-cuda.gpg" \
+  "${TARGET_ROOT}/usr/share/keyrings/cuda-archive-keyring.gpg"
+install -m 0755 "${REPO_ROOT}/scripts/setup-nvidia-drivers.sh" \
+  "${TARGET_ROOT}/usr/share/smoothllm/scripts/setup-nvidia-drivers.sh"
 
 install -m 0644 "${REPO_ROOT}/packaging/udev/70-smoothllm-compute.rules" \
   "${TARGET_ROOT}/etc/udev/rules.d/70-smoothllm-compute.rules"

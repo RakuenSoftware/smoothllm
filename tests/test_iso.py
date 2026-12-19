@@ -40,6 +40,13 @@ class TestIsoWrapper(unittest.TestCase):
                 check=True,
             )
             self.assertTrue((root / "etc/apt/preferences.d/90-smoothllm-pins.pref").is_file())
+            self.assertFalse((root / "etc/apt/sources.list.d/smoothllm-nvidia-cuda.sources").exists())
+            self.assertFalse((root / "etc/apt/sources.list.d/smoothllm-nvidia-cuda-pascal.sources").exists())
+            self.assertTrue((root / "usr/share/smoothllm/apt/optional/smoothllm-nvidia-cuda.sources").is_file())
+            self.assertTrue((root / "usr/share/smoothllm/apt/optional/smoothllm-nvidia-cuda-pascal.sources").is_file())
+            self.assertTrue((root / "usr/share/smoothllm/apt/optional/91-smoothllm-nvidia-pascal-pins.pref").is_file())
+            self.assertTrue((root / "usr/share/keyrings/cuda-archive-keyring.gpg").is_file())
+            self.assertTrue((root / "usr/share/smoothllm/scripts/setup-nvidia-drivers.sh").is_file())
             self.assertTrue((root / "etc/udev/rules.d/70-smoothllm-compute.rules").is_file())
             self.assertTrue((root / "usr/share/smoothllm/tuples/0.1-gfx1100.json").is_file())
             self.assertTrue((root / "usr/share/smoothllm/backends/aimee-native.json").is_file())
@@ -118,9 +125,13 @@ class TestIsoWrapper(unittest.TestCase):
         self.assertIn("smoothllm-aimee-server.service", hooks_configure)
 
         hooks_firstboot = (REPO_ROOT / "iso/hooks/firstboot.sh").read_text(encoding="utf-8")
+        self.assertIn("setup-nvidia-drivers.sh --yes", hooks_firstboot)
         self.assertIn("systemctl enable smoothllm-hostctl.service", hooks_firstboot)
         self.assertIn("systemctl --no-block restart smoothllm-hostctl.service", hooks_firstboot)
         self.assertIn("smoothllm-aimee-server.service", hooks_firstboot)
+
+        post_install = (REPO_ROOT / "iso/post-install.sh").read_text(encoding="utf-8")
+        self.assertIn("setup-nvidia-drivers.sh --yes", post_install)
 
         release_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("build-iso:", release_wf)
