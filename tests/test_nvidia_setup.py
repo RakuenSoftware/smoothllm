@@ -23,6 +23,8 @@ def _run_check(simulate_pci: str, *, container: bool = False, extra: list[str] |
     cmd = ["bash", str(SETUP_SCRIPT), "--check", "--simulate-pci", simulate_pci]
     if container:
         cmd.append("--simulate-container")
+    else:
+        cmd.append("--simulate-bare-metal")
     if extra:
         cmd.extend(extra)
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -113,7 +115,7 @@ class TestNvidiaDriverAutoSetup(unittest.TestCase):
 
     def test_dry_run_emits_expected_apt_plan(self) -> None:
         proc_pascal = subprocess.run(
-            ["bash", str(SETUP_SCRIPT), "--dry-run", "--yes", "--simulate-pci", "0x1b06"],
+            ["bash", str(SETUP_SCRIPT), "--dry-run", "--yes", "--simulate-bare-metal", "--simulate-pci", "0x1b06"],
             capture_output=True,
             text=True,
             check=True,
@@ -125,7 +127,7 @@ class TestNvidiaDriverAutoSetup(unittest.TestCase):
         self.assertIn("smooth-radiance-cuda", proc_pascal.stdout)
 
         proc_bw = subprocess.run(
-            ["bash", str(SETUP_SCRIPT), "--dry-run", "--yes", "--simulate-pci", "0x2c02"],
+            ["bash", str(SETUP_SCRIPT), "--dry-run", "--yes", "--simulate-bare-metal", "--simulate-pci", "0x2c02"],
             capture_output=True,
             text=True,
             check=True,

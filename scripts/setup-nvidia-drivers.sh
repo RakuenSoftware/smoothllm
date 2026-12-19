@@ -35,6 +35,7 @@ NO_RADIANCE=0
 FORCE_INSTALL=0
 SIMULATE_PCI=""
 SIMULATE_CONTAINER=0
+SIMULATE_BARE_METAL=0
 
 usage() {
   cat <<'EOF'
@@ -52,6 +53,7 @@ Options:
   --force                  Reinstall/switch driver packages even if nvidia-smi is working
   --simulate-pci <ids>     Comma-separated hex PCI device IDs (or 'none') for testing
   --simulate-container     Simulate container environment (for testing)
+  --simulate-bare-metal    Simulate bare-metal host environment (for testing in CI containers)
   -h, --help               Show this help message
 EOF
 }
@@ -69,6 +71,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --simulate-container) SIMULATE_CONTAINER=1; shift ;;
+    --simulate-bare-metal) SIMULATE_BARE_METAL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "ERROR: unknown option: $1" >&2
@@ -91,6 +94,9 @@ err() {
 }
 
 is_container() {
+  if [[ "$SIMULATE_BARE_METAL" == "1" ]]; then
+    return 1
+  fi
   if [[ "$SIMULATE_CONTAINER" == "1" || "${SMOOTHLLM_SIMULATE_CONTAINER:-0}" == "1" ]]; then
     return 0
   fi
