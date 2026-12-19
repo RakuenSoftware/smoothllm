@@ -42,9 +42,7 @@
         "smoothllm-rocm-therock-gfx906"
       ],
       "sdk_packages": [
-        "smoothllm-backend-radiance",
-        "smoothllm-backend-radiance-r3d",
-        "smoothllm-backend-radiance-v20"
+        "smooth-radiance"
       ]
     },
     "vulkan": {

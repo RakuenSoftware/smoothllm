@@ -313,6 +313,10 @@ class TestHostCtl(unittest.TestCase):
             validate_apt_package_spec("smoothllm-backend-radiance=2.10.1-1"),
             "smoothllm-backend-radiance=2.10.1-1",
         )
+        self.assertEqual(
+            validate_apt_package_spec("smooth-radiance=2.10.1-1"),
+            "smooth-radiance=2.10.1-1",
+        )
         with self.assertRaises(PermissionError):
             validate_apt_package_spec("bash=5.2")
         with self.assertRaises(ValueError):

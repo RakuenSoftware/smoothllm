@@ -61,9 +61,9 @@ _ALLOWED_SYSTEMCTL_ACTIONS = frozenset(
     {"start", "stop", "restart", "enable", "disable", "is-active", "is-enabled", "reload-or-restart"}
 )
 _ALLOWED_APT_PACKAGE_RE = re.compile(
-    r"^smoothllm-(ui|aimee-cli|aimee-server|aimee-native|"
+    r"^(?:smooth-radiance|smoothllm-(ui|aimee-cli|aimee-server|aimee-native|"
     r"backend-(llamacpp|radiance|strata)(-[a-z0-9-]+)?|"
-    r"rocm-therock(-[a-z0-9-]+)?)$"
+    r"rocm-therock(-[a-z0-9-]+)?))$"
 )
 _ALLOWED_APT_ACTIONS = frozenset({"install", "upgrade", "remove", "rollback"})
 _DEB_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+:~-]{0,63}$")

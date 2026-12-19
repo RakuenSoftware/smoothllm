@@ -23,6 +23,7 @@ class TestIsoWrapper(unittest.TestCase):
         self.assertIn("smoothllm-rocm-therock", pkgs)
         self.assertIn("smoothllm-rocm-therock-gfx1100", pkgs)
         self.assertIn("smoothllm-rocm-therock-gfx906", pkgs)
+        self.assertIn("smooth-radiance", pkgs)
         self.assertIn("mesa-vulkan-drivers", pkgs)
         self.assertIn("smoothllm-ui", pkgs)
         self.assertIn("smoothllm-aimee-cli", pkgs)
