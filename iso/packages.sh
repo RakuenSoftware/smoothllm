@@ -48,6 +48,9 @@ if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
   for arch in ${ROCM_TARGETS}; do
     PACKAGES+=("smoothllm-rocm-therock-${arch}")
   done
+  if [[ "${SMOOTHLLM_INCLUDE_RADIANCE:-1}" == "1" ]]; then
+    PACKAGES+=("smooth-radiance")
+  fi
 fi
 
 # First-class Aimee & aimee-native appliance defaults (ADR-0003 / ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)

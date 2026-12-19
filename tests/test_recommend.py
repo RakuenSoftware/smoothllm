@@ -50,7 +50,7 @@ class TestRecommend(unittest.TestCase):
             "smoothllm-rocm-therock-gfx906",
             "smoothllm-rocm-therock-gfx1201",
             "smoothllm-rocm-therock-gfx942",
-            "smoothllm-backend-radiance-v20",
+            "smooth-radiance",
         ):
             self.assertIn(pkg, rec["recommended_runtime_packages"])
 

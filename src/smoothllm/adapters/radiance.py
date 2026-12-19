@@ -312,7 +312,7 @@ class RadianceAdapter:
         )
         req_pkgs: list[str] = []
         if not install.installed:
-            req_pkgs.append("smoothllm-backend-radiance")
+            req_pkgs.append("smooth-radiance")
 
         installed_kernels = set(install.plugins.get("kernels", ()))
         for dev in host.devices:

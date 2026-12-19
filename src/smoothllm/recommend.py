@@ -54,7 +54,7 @@ KNOWN_PCI_MATCHES: dict[tuple[str, str], dict[str, Any]] = {
         "runtime_packages": [
             "smoothllm-rocm-therock",
             "smoothllm-rocm-therock-gfx906",
-            "smoothllm-backend-radiance-v20",
+            "smooth-radiance",
             "mesa-vulkan-drivers",
             "firmware-amd-graphics",
         ],

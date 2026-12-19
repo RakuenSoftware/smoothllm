@@ -157,33 +157,6 @@ jobs:
           name: smoothllm-release-debs
           path: release-debs/*.deb
 
-  build-smooth-radiance:
-    name: Build smoothllm-backend-radiance (smooth-radiance, amd64)
-    needs: [build]
-    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    container:
-      image: debian:trixie
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install smooth-radiance build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build git ca-certificates python3 dpkg-dev pkg-config
-      - name: Compile and assemble smoothllm-backend-radiance
-        run: |
-          ./packaging/compile-backend.sh \
-            --component radiance \
-            --version "${{ needs.build.outputs.version }}" \
-            --gpu-backends "cpu" \
-            --out-dir packaging/out/backends
-      - uses: actions/upload-artifact@v4
-        with:
-          name: smooth-radiance-debs
-          path: packaging/out/backends/*.deb
-          if-no-files-found: error
-
   build-iso:
     name: Build hybrid BIOS+UEFI Installer ISO (smoothiso)
     needs: [build, build-debs]
@@ -199,7 +172,7 @@ jobs:
 
   publish:
     name: Attest & publish release (.deb + .iso)
-    needs: [build, build-debs, build-smooth-radiance, build-iso]
+    needs: [build, build-debs, build-iso]
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
@@ -207,12 +180,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: smoothllm-release-debs
-          path: release-assets
-
-      - name: Download smooth-radiance .deb artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: smooth-radiance-debs
           path: release-assets
 
       - name: Download channel .deb artifacts
