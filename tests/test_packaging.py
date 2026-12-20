@@ -215,7 +215,7 @@ class TestPackaging(unittest.TestCase):
     def test_backend_manifests_have_unique_package_names_and_match_debian_install(self) -> None:
         seen: dict[str, str] = {}
         manifests = sorted((REPO_ROOT / "packaging/backends").glob("*.json"))
-        self.assertEqual(len(manifests), 6)
+        self.assertEqual(len(manifests), 5)
         for p in manifests:
             data = json.loads(p.read_text(encoding="utf-8"))
             for pkg in data["packages"]:
@@ -264,7 +264,7 @@ class TestPackaging(unittest.TestCase):
     def test_compile_backend_plan_only_all_six_components(self) -> None:
         script = REPO_ROOT / "packaging/compile-backend.sh"
         self.assertTrue(script.is_file())
-        for comp in ("llamacpp", "radiance", "strata", "aimee", "aimee-native", "therock"):
+        for comp in ("llamacpp", "radiance", "aimee", "aimee-native", "therock"):
             proc = subprocess.run(
                 [str(script), "--component", comp, "--plan-only"],
                 capture_output=True,

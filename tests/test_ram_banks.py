@@ -15,7 +15,6 @@ from smoothllm.adapters.base import (
 )
 from smoothllm.adapters.llamacpp import LlamaCppAdapter
 from smoothllm.adapters.radiance import RadianceAdapter
-from smoothllm.adapters.strata import StrataAdapter
 from smoothllm.ram_banks import (
     DEFAULT_BANK_ALIGNMENT_BYTES,
     DEFAULT_RAM_BANKS,
@@ -145,20 +144,6 @@ class TestRamBanks(unittest.TestCase):
                     backends=("hip", "cpu"),
                 ),
                 {"backend": "hip"},
-            ),
-            (
-                "strata",
-                StrataAdapter(),
-                InstallationReport(
-                    engine_id="strata",
-                    installed=True,
-                    binary_path="/usr/bin/strata-control",
-                    version="0.2.33",
-                    binary_sha256="deadbeef",
-                    backends=("hip-rx7900",),
-                    plugins={"hip-rx7900": ("flash_next",)},
-                ),
-                {"backend": "hip-rx7900"},
             ),
         ]
 

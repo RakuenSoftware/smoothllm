@@ -16,7 +16,6 @@ from smoothllm.adapters import (
     HostInventory,
     LlamaCppAdapter,
     RadianceAdapter,
-    StrataAdapter,
     create_default_registry,
 )
 import os
@@ -111,7 +110,6 @@ class TestManagedInferenceAPI(unittest.TestCase):
             reg = create_default_registry(
                 llamacpp=LlamaCppAdapter(binary_path=llama_bin, plugin_dir=lp, slots_root=t / "slots"),
                 radiance=RadianceAdapter(binary_path=rad_bin, lib_dir=rl, deployments_etc_dir=t / "etc"),
-                strata=StrataAdapter(lib_dir=t / "sl", control_binary=t / "no-strata"),
             )
             cfg = AdminConfig(
                 host="127.0.0.1",
@@ -173,7 +171,7 @@ class TestManagedInferenceAPI(unittest.TestCase):
                 code, _, raw = self._req(f"{base}/api/v1/engines", headers={"Cookie": cookie_pair})
                 self.assertEqual(code, 200)
                 eng_data = json.loads(raw)
-                self.assertEqual(len(eng_data["engines"]), 3)
+                self.assertEqual(len(eng_data["engines"]), 2)
                 self.assertTrue(eng_data["legacy_radiance"]["has_sibling_models"])
 
                 code, _, raw = self._req(f"{base}/api/v1/aimee", headers={"Cookie": cookie_pair})
@@ -323,7 +321,6 @@ class TestManagedInferenceAPI(unittest.TestCase):
             reg = create_default_registry(
                 llamacpp=LlamaCppAdapter(binary_path=tmp / "no-llama", plugin_dir=tmp / "lp", slots_root=tmp / "slots"),
                 radiance=RadianceAdapter(binary_path=rad_bin, lib_dir=rl, deployments_etc_dir=tmp / "etc"),
-                strata=StrataAdapter(lib_dir=tmp / "sl", control_binary=tmp / "no-strata"),
             )
             server = create_server(
                 AdminConfig(
@@ -883,7 +880,7 @@ class TestManagedInferenceAPI(unittest.TestCase):
                     f"{base}/api/v1/models/{model_id}/prepare",
                     method="POST",
                     headers=hdrs,
-                    body={"engine": "strata", "quantization": "q8_0", "async": True},
+                    body={"engine": "radiance", "quantization": "q8_0", "async": True},
                 )
                 self.assertEqual(code, 202)
                 op_id = json.loads(raw)["operation"]["id"]

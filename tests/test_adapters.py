@@ -18,7 +18,6 @@ from smoothllm.adapters import (
     LlamaCppAdapter,
     ModelRecord,
     RadianceAdapter,
-    StrataAdapter,
     create_default_registry,
     detect_legacy_radiance_setup,
     read_gguf_metadata,
@@ -229,79 +228,6 @@ class TestEngineAdapters(unittest.TestCase):
             fp8_spec = adapter.validate_and_render(fp8_intent, qwen4, plan, install, host)
             self.assertFalse(fp8_spec.valid)
             self.assertTrue(any("gfx906" in i.message for i in fp8_spec.issues))
-
-    def test_strata_enforces_sm80_and_forbids_mixed_gfx906_gfx1100(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            ctrl = t / "strata-control"
-            ctrl.write_text("#!/bin/sh\necho 0.2.33\n", encoding="utf-8")
-            lib_dir = t / "strata"
-            (lib_dir / "cuda13").mkdir(parents=True)
-            (lib_dir / "cuda13/strata-engine").write_bytes(b"bin")
-            (lib_dir / "hip-rx7900").mkdir(parents=True)
-            (lib_dir / "hip-rx7900/strata-engine").write_bytes(b"bin")
-
-            adapter = StrataAdapter(lib_dir=lib_dir, control_binary=ctrl)
-            model = ModelRecord(
-                id="mdl-qwen4",
-                name="Qwen4 35B A3B",
-                architecture="qwen4",
-                size_bytes=20 * 1024**3,
-                format="gguf",
-                metadata={"aimee_native_adapter_id": "qwen4-35b-a3b", "num_hidden_layers": 40, "num_key_value_heads": 2, "head_dim": 256},
-            )
-
-            # 1. Mixed gfx1100 + gfx906 must be rejected (wave32 vs wave64 mutually exclusive)
-            mixed_host = self._dual_xtx_plus_mi50_host(t)
-            install = adapter.probe_installation(mixed_host)
-            mixed_intent = DeploymentIntent(
-                deployment_id="dep-strata-mixed",
-                alias="strata-mixed",
-                engine_id="strata",
-                model_id=model.id,
-                device_pool=("0000:c3:00.0", "0000:81:00.0"),
-            )
-            plan = adapter.estimate_resources(mixed_intent, model, mixed_host)
-            spec = adapter.validate_and_render(mixed_intent, model, plan, install, mixed_host)
-            self.assertFalse(spec.valid)
-            self.assertTrue(any(i.code == "strata_mixed_wave32_wave64_forbidden" for i in spec.issues))
-
-            # 2. Pre-Ampere NVIDIA (< sm_80) must be rejected
-            turing_host = HostInventory(
-                devices=(HostDevice("0000:01:00.0", "nvidia", "sm_75", "RTX 2080", 8 * 1024**3, 8 * 1024**3, compute_capability=(7, 5)),),
-                aimee_native_installed=True,
-                aimee_native_binary=t / "aimee-native",
-            )
-            turing_intent = DeploymentIntent(
-                deployment_id="dep-turing",
-                alias="turing",
-                engine_id="strata",
-                model_id=model.id,
-                device_pool=("0000:01:00.0",),
-            )
-            turing_spec = adapter.validate_and_render(turing_intent, model, plan, install, turing_host)
-            self.assertFalse(turing_spec.valid)
-            self.assertTrue(any(i.code == "strata_cuda_min_sm80" for i in turing_spec.issues))
-
-            # 3. RTX 5080 (sm_120) succeeds and injects prefix cache + serve-strata
-            blackwell_host = HostInventory(
-                devices=(HostDevice("0000:01:00.0", "nvidia", "sm_120", "RTX 5080", 16 * 1024**3, 16 * 1024**3, compute_capability=(12, 0)),),
-                aimee_native_installed=True,
-                aimee_native_binary=t / "aimee-native",
-            )
-            bw_intent = DeploymentIntent(
-                deployment_id="dep-5080",
-                alias="qwen4-5080",
-                engine_id="strata",
-                model_id=model.id,
-                device_pool=("0000:01:00.0",),
-            )
-            bw_plan = adapter.estimate_resources(bw_intent, model, blackwell_host)
-            bw_spec = adapter.validate_and_render(bw_intent, model, bw_plan, install, blackwell_host)
-            self.assertTrue(bw_spec.valid, msg=str(bw_spec.issues))
-            self.assertIn("--prefix-cache", bw_spec.argv)
-            self.assertEqual(bw_spec.env["STRATA_PROFILE"], "aimee-native")
-            self.assertIn("serve-strata", bw_spec.aimee_native_bridge["argv"])
 
     def test_multi_model_radiance_adoption_preserves_siblings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

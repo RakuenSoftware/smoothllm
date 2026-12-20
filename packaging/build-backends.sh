@@ -130,13 +130,8 @@ for path in manifests:
     if comp == "aimee-native":
         if set(data.get("supported_models") or []) != expected_aimee_models:
             raise SystemExit(f"{path.name}: supported_models mismatch")
-        if set(data.get("supported_engines") or []) != {"radiance", "llamacpp", "strata"}:
-            raise SystemExit(f"{path.name}: supported_engines must cover radiance, llamacpp, strata")
-
-    if comp == "strata":
-        inv = data.get("invariants") or {}
-        if inv.get("min_cuda_sm") != 80 or not inv.get("forbid_single_instance_mixed_gfx906_gfx1100"):
-            raise SystemExit(f"{path.name}: Strata invariants must enforce min_cuda_sm=80 and forbid mixed gfx906+gfx1100")
+        if set(data.get("supported_engines") or []) != {"radiance", "llamacpp"}:
+            raise SystemExit(f"{path.name}: supported_engines must cover radiance, llamacpp")
 
     if comp in ("therock", "rocm-therock", "therock-gfx906", "rocm-therock-gfx906"):
         inv = data.get("isolation_invariants") or data.get("isolation_policy") or {}

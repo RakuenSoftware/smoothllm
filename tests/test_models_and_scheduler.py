@@ -18,7 +18,6 @@ from smoothllm.adapters import (
     LlamaCppAdapter,
     ModelRecord,
     RadianceAdapter,
-    StrataAdapter,
     create_default_registry,
 )
 from smoothllm.models import ModelLibrary, validate_download_uri
@@ -181,7 +180,6 @@ class TestSchedulerAndPowerIntegration(unittest.TestCase):
             reg = create_default_registry(
                 llamacpp=LlamaCppAdapter(binary_path=t / "llama-server", plugin_dir=t / "lp"),
                 radiance=RadianceAdapter(binary_path=t / "radiance", lib_dir=t / "rl"),
-                strata=StrataAdapter(lib_dir=t / "sl", control_binary=t / "strata-control"),
             )
             sched = DeploymentScheduler(store, reg, sleep_inhibit_path=t / "sleep-inhibit.json")
 

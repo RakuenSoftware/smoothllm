@@ -9,7 +9,6 @@ bench/suites/0.2-vllm-serving.json usr/share/smoothllm/suites
 bench/suites/0.5-managed-engines.json usr/share/smoothllm/suites
 packaging/backends/llamacpp.json usr/share/smoothllm/backends
 packaging/backends/radiance.json usr/share/smoothllm/backends
-packaging/backends/strata.json usr/share/smoothllm/backends
 packaging/backends/aimee.json usr/share/smoothllm/backends
 packaging/backends/aimee-native.json usr/share/smoothllm/backends
 packaging/backends/therock.json usr/share/smoothllm/backends

@@ -10,9 +10,9 @@ import tempfile
 from smoothllm.adapters import (
     HostDevice,
     HostInventory,
+    LlamaCppAdapter,
     ModelRecord,
     RadianceAdapter,
-    StrataAdapter,
     create_default_registry,
 )
 from smoothllm.recommend import recommend_engine_for_model
@@ -34,25 +34,22 @@ class TestEngineRecommendation(unittest.TestCase):
             id="mdl-qwen4",
             name="Qwen4 35B A3B",
             architecture="qwen4exp",
-            format="safetensors",
+            format="gguf",
             size_bytes=20 * 1024**3,
         )
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        sdir = root / "strata"
-        sdir.mkdir()
-        (sdir / "hip-rx7900").mkdir()
-        (sdir / "hip-rx7900" / "strata-engine").write_bytes(b"elf")
-        (sdir / "hip-rx7900" / "strata-q4-lite").write_bytes(b"elf")
+        lbin = root / "llama-server"
+        lbin.write_bytes(b"elf")
         rbin = root / "radiance"
         rbin.write_bytes(b"elf")
         rlib = root / "rlib"
         rlib.mkdir()
         (rlib / "libr3d.so").write_bytes(b"elf")
         reg = create_default_registry(
+            llamacpp=LlamaCppAdapter(binary_path=lbin),
             radiance=RadianceAdapter(binary_path=rbin, lib_dir=rlib),
-            strata=StrataAdapter(lib_dir=sdir),
         )
 
         # Without measurements: explicitly flags capability_only_no_measurements
@@ -70,7 +67,7 @@ class TestEngineRecommendation(unittest.TestCase):
                 "metrics": {"tg_tok_s": 709.7, "ttft_ms": 140.0, "tok_per_joule": 2.4},
             },
             {
-                "engine": "strata",
+                "engine": "llamacpp",
                 "model_id": "mdl-qwen4",
                 "hardware_arch": "gfx1100",
                 "measured": True,
@@ -86,12 +83,12 @@ class TestEngineRecommendation(unittest.TestCase):
         by_lat = recommend_engine_for_model(
             model=model, host=host, registry=reg, benchmarks=bmk, preference="latency"
         )
-        self.assertEqual(by_lat["recommended_engine"], "strata")
+        self.assertEqual(by_lat["recommended_engine"], "llamacpp")
 
         by_eff = recommend_engine_for_model(
             model=model, host=host, registry=reg, benchmarks=bmk, preference="efficiency"
         )
-        self.assertEqual(by_eff["recommended_engine"], "strata")
+        self.assertEqual(by_eff["recommended_engine"], "llamacpp")
 
         overridden = recommend_engine_for_model(
             model=model,

@@ -14,7 +14,7 @@
     "rust": "1.98.1"
   },
   "cargo_manifest_path": "distribution/launcher/Cargo.toml",
-  "supported_engines": ["radiance", "llamacpp", "strata"],
+  "supported_engines": ["radiance", "llamacpp"],
   "supported_models": [
     "gemma4-e2b",
     "gemma4-e4b",
@@ -28,7 +28,7 @@
       "name": "smoothllm-aimee-native",
       "role": "launcher",
       "license": "AGPL-3.0-only",
-      "description": "Pinned Rust aimee-native multi-engine launcher (serve-radiance, serve-llamacpp, serve-strata) with systemd template and SUPPORTED_MODELS manifest",
+      "description": "Pinned Rust aimee-native multi-engine launcher (serve-radiance, serve-llamacpp) with systemd template and SUPPORTED_MODELS manifest",
       "depends": ["libc6", "libssl3t64"],
       "binaries": ["/usr/bin/aimee-native"],
       "systemd_units": ["smoothllm-aimee-native@.service"],

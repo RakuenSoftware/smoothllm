@@ -548,7 +548,7 @@ class TestAimeeCore(unittest.TestCase):
 
     def test_bridge_specs_across_three_engines(self) -> None:
         pol = AimeeNativePolicy.from_dict({}, default_enabled=True)
-        for engine, subcmd in (("radiance", "serve-radiance"), ("llamacpp", "serve-llamacpp"), ("strata", "serve-strata")):
+        for engine, subcmd in (("radiance", "serve-radiance"), ("llamacpp", "serve-llamacpp")):
             spec = build_aimee_native_bridge_spec(
                 deployment_id="dep-1",
                 engine_id=engine,

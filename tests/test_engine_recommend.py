@@ -12,7 +12,6 @@ from smoothllm.adapters import (
     LlamaCppAdapter,
     ModelRecord,
     RadianceAdapter,
-    StrataAdapter,
     create_default_registry,
 )
 from smoothllm.engine_recommend import recommend_engine_for_model
@@ -44,7 +43,6 @@ class TestEngineRecommendAndExperimentalTuple(unittest.TestCase):
             reg = create_default_registry(
                 llamacpp=LlamaCppAdapter(binary_path=llama_bin, plugin_dir=lp),
                 radiance=RadianceAdapter(binary_path=rad_bin, lib_dir=rl),
-                strata=StrataAdapter(lib_dir=t / "sl", control_binary=t / "no-strata"),
             )
             host = HostInventory(
                 devices=(HostDevice("0000:c3:00.0", "amd", "gfx1100", "XTX 0", 24 * 1024**3, 24 * 1024**3),),

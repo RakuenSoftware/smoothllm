@@ -4,7 +4,7 @@ Defines:
 - Four-tier qualification model (upstream_supported, package_built, software_verified, physically_qualified)
 - HostInventory keyed by stable PCI BDF / UUID (never transient GPU indices), preserving unknown telemetry as None
 - Non-mutating estimate_resources() and validate_and_render() contracts
-- EngineRegistry for llama.cpp, Radiance, and Strata
+- EngineRegistry for llama.cpp and smooth-radiance
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from smoothllm.inventory import InventorySnapshot
 
 ADAPTER_API_VERSION = 1
 
-EngineId = Literal["llamacpp", "radiance", "strata"]
+EngineId = Literal["llamacpp", "radiance"]
 QualificationTier = Literal[
     "upstream_supported",
     "package_built",
@@ -179,7 +179,7 @@ class ModelRecord:
     architecture: str = ""
     local_path: str = ""
     size_bytes: int = 0
-    format: str = ""  # "gguf" | "rad" | "safetensors" | "strata"
+    format: str = ""  # "gguf" | "rad" | "safetensors"
     quantization: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -272,8 +272,8 @@ class DeploymentIntent:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DeploymentIntent:
         engine = str(data.get("engine") or data.get("engine_id") or "").lower()
-        if engine not in ("llamacpp", "radiance", "strata"):
-            raise ValueError(f"unsupported engine {engine!r}; expected llamacpp, radiance, or strata")
+        if engine not in ("llamacpp", "radiance"):
+            raise ValueError(f"unsupported engine {engine!r}; expected llamacpp or radiance")
         raw_pool = data.get("device_pool") or []
         if not isinstance(raw_pool, list) or not all(isinstance(x, str) and x for x in raw_pool):
             raise ValueError("device_pool must be a list of stable device IDs (e.g. PCI BDFs)")

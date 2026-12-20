@@ -31,5 +31,4 @@ Component and Third-Party License Boundaries
 4. Managed Inference Engines and Compute Runtimes
    - smooth-radiance: Apache-2.0
    - llama.cpp: MIT
-   - Strata: MIT
    - TheRock (ROCm runtime): MIT AND Apache-2.0 WITH LLVM-exception
