@@ -1,0 +1,29 @@
+[Unit]
+Description=SmoothLLM Embedded Aimee Runtime Web UI (:8443)
+Documentation=https://github.com/RakuenSoftware/aimee
+After=network-online.target smoothllm-aimee-server.service
+Wants=smoothllm-aimee-server.service
+
+[Service]
+Type=simple
+User=aimee
+Group=aimee
+Environment=AIMEE_DEPLOYMENT_PROFILE=embedded
+Environment=AIMEE_WEB_STATIC_DIR=/usr/share/smoothllm/aimee-runtime-web
+EnvironmentFile=-/etc/default/smoothllm-aimee-runtime-web
+ExecStart=/usr/bin/aimee-runtime-web
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/aimee /run/aimee
+StateDirectory=aimee
+StateDirectoryMode=0700
+RuntimeDirectory=aimee
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

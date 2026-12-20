@@ -22,12 +22,17 @@ on:
         required: false
         default: "0.5.0"
         type: string
+      publish_release:
+        description: "Publish built .deb files to a GitHub Release for smoothapt ingestion"
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
   attestations: write
 
@@ -99,6 +104,37 @@ jobs:
           name: backend-debs-aimee-native
           path: packaging/out/backends/*.deb
 
+  build-aimee:
+    name: Build smoothllm-aimee-cli & smoothllm-aimee-server (amd64, AGPL-3.0-only)
+    needs: [validate-plans]
+    if: github.event_name == 'push' || inputs.component == 'all' || inputs.component == 'aimee'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C, Go, and Node build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git curl ca-certificates python3 dpkg-dev \
+            libpq-dev libp11-kit-dev libsqlite3-dev libssl-dev libzstd-dev zlib1g-dev \
+            libcrypt-dev libpam0g-dev xz-utils
+          # Install Go 1.26.12 and Node 22 LTS for server-go, runtime-web, and frontend
+          curl -fsSL https://go.dev/dl/go1.26.12.linux-amd64.tar.gz | tar -C /usr/local -xz
+          curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz | tar -C /usr/local --strip-components=1 -xJ
+      - name: Compile and assemble smoothllm-aimee packages
+        run: |
+          export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"
+          ./packaging/compile-backend.sh \
+            --component aimee \
+            --version "${{ inputs.version || '0.5.0' }}" \
+            --out-dir packaging/out/backends
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-aimee
+          path: packaging/out/backends/*.deb
+
   build-radiance:
     name: Build smoothllm-backend-radiance (smooth-radiance, amd64)
     needs: [validate-plans]
@@ -127,8 +163,8 @@ jobs:
 
   attest-backends:
     name: Generate SHA256SUMS & Sigstore provenance attestations
-    needs: [build-llamacpp, build-aimee-native, build-radiance]
-    if: always() && (needs.build-llamacpp.result == 'success' || needs.build-aimee-native.result == 'success' || needs.build-radiance.result == 'success')
+    needs: [build-llamacpp, build-aimee-native, build-aimee, build-radiance]
+    if: always() && (needs.build-llamacpp.result == 'success' || needs.build-aimee-native.result == 'success' || needs.build-aimee.result == 'success' || needs.build-radiance.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download built backend .deb packages
@@ -149,3 +185,13 @@ jobs:
         with:
           name: smoothllm-backend-debs-attested
           path: backend-release-assets/*
+      - name: Publish backend .deb release for smoothapt ingestion
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="backends-${{ inputs.version || '0.5.0' }}-${GITHUB_SHA::7}"
+          gh release create "$tag" backend-release-assets/* \
+            --title "SmoothLLM Backends ${{ inputs.version || '0.5.0' }}" \
+            --notes "Attested Debian Trixie amd64 backend packages for smoothapt ingestion." \
+            --latest=false || gh release upload "$tag" backend-release-assets/* --clobber
