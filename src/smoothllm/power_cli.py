@@ -13,9 +13,13 @@ from pathlib import Path
 from smoothllm import __version__
 from smoothllm.gpu_power import (
     DEFAULT_GPU_CAP_STATE_PATH,
+    DEFAULT_GPU_OD_STATE_PATH,
+    apply_amd_overdrive_caps,
     apply_gpu_power_caps,
     parse_gpu_cap_specs,
+    probe_amd_overdrive,
     probe_gpu_power_caps,
+    restore_amd_overdrive_caps,
     restore_gpu_power_caps,
 )
 from smoothllm.power import (
@@ -24,6 +28,7 @@ from smoothllm.power import (
     IdleSleepTracker,
     PowerConfig,
     apply_amd_dpm_policy,
+    apply_persisted_gpu_settings,
     enable_wol,
     evaluate_sleep_eligibility,
     execute_suspend_with_hooks,
@@ -125,6 +130,16 @@ def _cmd_sleep_daemon(args: argparse.Namespace) -> int:
         file=sys.stderr,
         flush=True,
     )
+
+    if not args.dry_run and (cfg.gpu_power_caps_w or cfg.gpu_od_caps):
+        applied_boot = apply_persisted_gpu_settings(cfg)
+        print(
+            f"Applied persisted GPU settings on startup: "
+            f"power_caps={bool(applied_boot.get('gpu_power_caps_applied'))}, "
+            f"od_caps={bool(applied_boot.get('gpu_od_caps_applied'))}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     while running:
         report = collect_sleep_eligibility_report()
@@ -290,6 +305,121 @@ def _cmd_gpu_cap(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_gpu_clock(args: argparse.Namespace) -> int:
+    state_path = Path(args.state_file) if args.state_file else DEFAULT_GPU_OD_STATE_PATH
+    if args.action == "status":
+        devices = probe_amd_overdrive()
+        cfg = PowerConfig.from_file(Path(args.config))
+        payload = {
+            "devices": devices,
+            "persisted_od_caps": {k: dict(v) for k, v in cfg.gpu_od_caps.items()},
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"SmoothLLM AMD GPU OverDrive Clocks & Voltage (v{__version__})")
+            if not devices:
+                print("  No AMD GPUs detected.")
+            for d in devices:
+                card_str = f" ({d['card']})" if d.get("card") else ""
+                arch_str = d.get("arch") or "unknown"
+                if not d.get("supported"):
+                    print(
+                        f"  - {d['device_id']}{card_str} [amd/{arch_str}]: "
+                        f"OverDrive unavailable (method={d.get('control_method')}; "
+                        "set amdgpu.ppfeaturemask=0xffffffff in kernel cmdline)"
+                    )
+                    continue
+                sclk_cur = (
+                    f"{d['current_max_sclk_mhz']}MHz" if d.get("current_max_sclk_mhz") is not None else "n/a"
+                )
+                sclk_lo = f"{d['sclk_range_min_mhz']}" if d.get("sclk_range_min_mhz") is not None else "?"
+                sclk_hi = f"{d['sclk_range_max_mhz']}" if d.get("sclk_range_max_mhz") is not None else "?"
+                vo_cur = (
+                    f"{d['current_voltage_offset_mv']}mV"
+                    if d.get("current_voltage_offset_mv") is not None
+                    else "n/a"
+                )
+                vo_lo = f"{d['voltage_offset_min_mv']}" if d.get("voltage_offset_min_mv") is not None else "?"
+                vo_hi = f"{d['voltage_offset_max_mv']}" if d.get("voltage_offset_max_mv") is not None else "?"
+                print(
+                    f"  - {d['device_id']}{card_str} [amd/{arch_str}]: "
+                    f"max_sclk={sclk_cur} (range={sclk_lo}..{sclk_hi}MHz), "
+                    f"voltage_offset={vo_cur} (range={vo_lo}..{vo_hi}mV)"
+                )
+            if cfg.gpu_od_caps:
+                parts = []
+                for k, v in sorted(cfg.gpu_od_caps.items()):
+                    kv = ", ".join(f"{fk}={fv}" for fk, fv in sorted(v.items()))
+                    parts.append(f"{k}=({kv})")
+                print(f"  Persisted in {args.config}: {'; '.join(parts)}")
+        return 0
+
+    if args.action == "restore":
+        try:
+            res = restore_amd_overdrive_caps(
+                targets=args.targets or None,
+                state_path=state_path,
+                dry_run=args.dry_run,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if args.persist and not args.dry_run and res.get("ok"):
+            cfg = PowerConfig.from_file(Path(args.config))
+            if args.targets:
+                for sel in args.targets:
+                    cfg.gpu_od_caps.pop(sel.strip().lower(), None)
+                for item in res.get("restored", []):
+                    cfg.gpu_od_caps.pop(str(item["device_id"]).lower(), None)
+            else:
+                cfg.gpu_od_caps = {}
+            save_power_config(cfg, path=Path(args.config))
+            res["persisted_config"] = str(args.config)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    # action == "set"
+    spec: dict[str, int] = {}
+    if args.sclk_mhz is not None:
+        spec["max_sclk_mhz"] = int(args.sclk_mhz)
+    if args.voltage_offset_mv is not None:
+        spec["voltage_offset_mv"] = int(args.voltage_offset_mv)
+    if not spec:
+        print(
+            "error: 'set' requires --sclk-mhz and/or --voltage-offset-mv",
+            file=sys.stderr,
+        )
+        return 2
+
+    targets = args.targets if args.targets else ["all"]
+    od_caps = {t: dict(spec) for t in targets}
+    try:
+        res = apply_amd_overdrive_caps(
+            od_caps,
+            state_path=state_path,
+            dry_run=args.dry_run,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.persist and not args.dry_run and res.get("ok"):
+        cfg = PowerConfig.from_file(Path(args.config))
+        for bdf, resolved_spec in res["resolved_od_caps"].items():
+            merged = dict(cfg.gpu_od_caps.get(bdf, {}))
+            merged.update(resolved_spec)
+            cfg.gpu_od_caps[bdf] = merged
+        save_power_config(cfg, path=Path(args.config))
+        res["persisted_config"] = str(args.config)
+
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-power",
@@ -371,6 +501,45 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to saved pre-change GPU cap state (default: {DEFAULT_GPU_CAP_STATE_PATH})",
     )
     p_cap.set_defaults(func=_cmd_gpu_cap)
+
+    p_clk = sub.add_parser(
+        "gpu-clock",
+        help="Inspect, cap, or restore AMD GPU OverDrive SCLK ceiling and undervolt (requires amdgpu.ppfeaturemask=0xffffffff)",
+    )
+    p_clk.add_argument(
+        "action",
+        choices=("status", "set", "restore"),
+        help="Action to perform on AMD GPU OverDrive SCLK/voltage offset",
+    )
+    p_clk.add_argument(
+        "targets",
+        nargs="*",
+        help="Optional GPU selectors (e.g. gfx1100, card0, 0000:03:00.0; defaults to all supported AMD GPUs)",
+    )
+    p_clk.add_argument(
+        "--sclk-mhz",
+        type=int,
+        help="Maximum SCLK ceiling in MHz (must be <= stock max; underclock/cap only)",
+    )
+    p_clk.add_argument(
+        "--voltage-offset-mv",
+        type=int,
+        help="VDDGFX voltage offset in mV (must be <= 0, e.g. -30)",
+    )
+    p_clk.add_argument(
+        "--persist",
+        action="store_true",
+        help="Persist resolved OverDrive caps into power.json so they re-apply on boot and S3 resume",
+    )
+    p_clk.add_argument("--dry-run", action="store_true", help="Validate bounds and show planned changes without writing")
+    p_clk.add_argument("--json", action="store_true", help="Output machine-readable JSON (status)")
+    p_clk.add_argument("--config", default=str(DEFAULT_POWER_CONFIG_PATH), help="Path to power.json")
+    p_clk.add_argument(
+        "--state-file",
+        default=str(DEFAULT_GPU_OD_STATE_PATH),
+        help=f"Path to saved pre-change GPU OverDrive state (default: {DEFAULT_GPU_OD_STATE_PATH})",
+    )
+    p_clk.set_defaults(func=_cmd_gpu_clock)
 
     return parser
 

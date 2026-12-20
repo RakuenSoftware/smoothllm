@@ -30,9 +30,14 @@ from typing import Any, Callable
 from smoothllm.inventory import discover_inventory
 
 DEFAULT_GPU_CAP_STATE_PATH = Path("/run/smoothllm/gpu-power-cap-state.json")
+DEFAULT_GPU_OD_STATE_PATH = Path("/run/smoothllm/gpu-od-state.json")
 _PCI_BDF_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7]$")
 _MICROWATTS_PER_WATT = 1_000_000.0
 _READBACK_TOLERANCE_W = 1.5
+_OD_STATE_RE = re.compile(r"^(\d+):\s*(\d+)\s*mhz$", re.IGNORECASE)
+_OD_MV_RE = re.compile(r"^(-?\d+)\s*mv$", re.IGNORECASE)
+_OD_RANGE_SCLK_RE = re.compile(r"^SCLK:\s*(\d+)\s*mhz\s+(\d+)\s*mhz$", re.IGNORECASE)
+_OD_RANGE_VO_RE = re.compile(r"^VDDGFX_OFFSET:\s*(-?\d+)\s*mv\s+(-?\d+)\s*mv$", re.IGNORECASE)
 
 
 def _read_text(path: Path) -> str | None:
@@ -722,4 +727,458 @@ def summarize_gpu_power_samples(samples: list[dict[str, Any]]) -> dict[str, Any]
         "total_power_w": _stats(totals) if totals else None,
         "per_gpu_power_w": {bdf: _stats(vals) for bdf, vals in sorted(per_gpu_series.items())},
         "per_gpu_max_temp_c": {bdf: _stats(vals) for bdf, vals in sorted(per_gpu_temp_series.items())},
+    }
+
+
+def parse_amd_pp_od_clk_voltage(content: str) -> dict[str, Any]:
+    """Parse amdgpu sysfs `pp_od_clk_voltage` table into SCLK, voltage offset, and OD_RANGE bounds."""
+    sclk_states: dict[int, int] = {}
+    voltage_offset_mv: int | None = None
+    sclk_range_min_mhz: int | None = None
+    sclk_range_max_mhz: int | None = None
+    vo_range_min_mv: int | None = None
+    vo_range_max_mv: int | None = None
+
+    section = ""
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        upper = line.upper()
+        if upper.startswith("OD_SCLK:"):
+            section = "OD_SCLK"
+            continue
+        if upper.startswith("OD_MCLK:"):
+            section = "OD_MCLK"
+            continue
+        if upper.startswith("OD_VDDGFX_OFFSET:"):
+            section = "OD_VDDGFX_OFFSET"
+            continue
+        if upper.startswith("OD_RANGE:"):
+            section = "OD_RANGE"
+            continue
+        if upper.startswith("OD_") and upper.endswith(":"):
+            section = upper[:-1]
+            continue
+
+        if section == "OD_SCLK":
+            m = _OD_STATE_RE.match(line)
+            if m:
+                sclk_states[int(m.group(1))] = int(m.group(2))
+        elif section == "OD_VDDGFX_OFFSET":
+            m = _OD_MV_RE.match(line)
+            if m:
+                voltage_offset_mv = int(m.group(1))
+        elif section == "OD_RANGE":
+            m_sclk = _OD_RANGE_SCLK_RE.match(line)
+            if m_sclk:
+                sclk_range_min_mhz = int(m_sclk.group(1))
+                sclk_range_max_mhz = int(m_sclk.group(2))
+                continue
+            m_vo = _OD_RANGE_VO_RE.match(line)
+            if m_vo:
+                vo_range_min_mv = int(m_vo.group(1))
+                vo_range_max_mv = int(m_vo.group(2))
+
+    max_state_idx = max(sclk_states.keys()) if sclk_states else None
+    min_state_idx = min(sclk_states.keys()) if sclk_states else None
+    return {
+        "sclk_states_mhz": sclk_states,
+        "sclk_max_state_index": max_state_idx,
+        "current_min_sclk_mhz": sclk_states[min_state_idx] if min_state_idx is not None else None,
+        "current_max_sclk_mhz": sclk_states[max_state_idx] if max_state_idx is not None else None,
+        "current_voltage_offset_mv": voltage_offset_mv,
+        "sclk_range_min_mhz": sclk_range_min_mhz,
+        "sclk_range_max_mhz": sclk_range_max_mhz,
+        "voltage_offset_min_mv": vo_range_min_mv,
+        "voltage_offset_max_mv": vo_range_max_mv,
+    }
+
+
+def probe_amd_overdrive(root: Path = Path("/")) -> list[dict[str, Any]]:
+    """Discover AMD GPUs and inspect `pp_od_clk_voltage` OverDrive SCLK/undervolt capabilities."""
+    inv = discover_inventory(root=root)
+    card_by_bdf = _drm_card_by_bdf(root)
+    results: list[dict[str, Any]] = []
+
+    for dev in inv.devices:
+        if dev.vendor != "amd":
+            continue
+        bdf = dev.device_id
+        pci_dir = root / "sys/bus/pci/devices" / bdf
+        card_name = card_by_bdf.get(bdf)
+        od_file = pci_dir / "pp_od_clk_voltage"
+        if not od_file.is_file() and card_name:
+            alt = root / "sys/class/drm" / card_name / "device/pp_od_clk_voltage"
+            if alt.is_file():
+                od_file = alt
+
+        entry: dict[str, Any] = {
+            "device_id": bdf,
+            "card": card_name,
+            "vendor": dev.vendor,
+            "arch": dev.arch,
+            "supported": False,
+            "control_method": "unsupported",
+            "control_path": None,
+            "sclk_max_state_index": None,
+            "current_min_sclk_mhz": None,
+            "current_max_sclk_mhz": None,
+            "current_voltage_offset_mv": None,
+            "sclk_range_min_mhz": None,
+            "sclk_range_max_mhz": None,
+            "voltage_offset_min_mv": None,
+            "voltage_offset_max_mv": None,
+        }
+
+        if od_file.is_file():
+            raw = _read_text(od_file)
+            writable = _is_writable(od_file)
+            if raw:
+                parsed = parse_amd_pp_od_clk_voltage(raw)
+                has_sclk = (
+                    parsed["sclk_max_state_index"] is not None
+                    and parsed["sclk_range_min_mhz"] is not None
+                    and parsed["sclk_range_max_mhz"] is not None
+                )
+                entry.update(
+                    {
+                        "supported": writable and has_sclk,
+                        "control_method": "pp_od_clk_voltage" if (writable and has_sclk) else "read_only",
+                        "control_path": str(od_file),
+                        "sclk_max_state_index": parsed["sclk_max_state_index"],
+                        "current_min_sclk_mhz": parsed["current_min_sclk_mhz"],
+                        "current_max_sclk_mhz": parsed["current_max_sclk_mhz"],
+                        "current_voltage_offset_mv": parsed["current_voltage_offset_mv"],
+                        "sclk_range_min_mhz": parsed["sclk_range_min_mhz"],
+                        "sclk_range_max_mhz": parsed["sclk_range_max_mhz"],
+                        "voltage_offset_min_mv": parsed["voltage_offset_min_mv"],
+                        "voltage_offset_max_mv": parsed["voltage_offset_max_mv"],
+                    }
+                )
+            else:
+                entry["control_path"] = str(od_file)
+                entry["control_method"] = "empty"
+
+        results.append(entry)
+
+    return results
+
+
+def _default_od_writer(od_path: Path, commands: list[str]) -> None:
+    for cmd in commands:
+        od_path.write_text(f"{cmd}\n", encoding="utf-8")
+
+
+def resolve_amd_overdrive_targets(
+    od_by_selector: dict[str, dict[str, int]],
+    devices: list[dict[str, Any]],
+) -> dict[str, dict[str, int]]:
+    """Resolve flexible GPU selectors (all, arch, card, PCI BDF) to AMD OverDrive BDF targets."""
+    resolved: dict[str, dict[str, int]] = {}
+
+    def _matching_devices(selector: str) -> list[dict[str, Any]]:
+        sel = selector.strip().lower()
+        if sel == "all":
+            return [d for d in devices if d.get("supported")]
+        if _PCI_BDF_RE.fullmatch(sel):
+            return [d for d in devices if str(d.get("device_id", "")).lower() == sel]
+        by_card = [d for d in devices if str(d.get("card") or "").lower() == sel]
+        if by_card:
+            return by_card
+        by_arch = [d for d in devices if str(d.get("arch") or "").lower() == sel]
+        if by_arch:
+            return by_arch
+        return []
+
+    def _priority(sel: str) -> int:
+        s = sel.strip().lower()
+        if s == "all":
+            return 0
+        if _PCI_BDF_RE.fullmatch(s):
+            return 3
+        if s.startswith("card") and s[4:].isdigit():
+            return 2
+        return 1
+
+    for selector, spec in sorted(od_by_selector.items(), key=lambda kv: (_priority(kv[0]), kv[0])):
+        matches = _matching_devices(selector)
+        if not matches:
+            raise ValueError(
+                f"No AMD GPU with OverDrive enabled matched selector {selector!r} "
+                "(ensure amdgpu.ppfeaturemask=0xffffffff is set in kernel cmdline)"
+            )
+        for dev in matches:
+            if not dev.get("supported"):
+                raise ValueError(
+                    f"GPU {dev['device_id']} ({dev.get('vendor')}/{dev.get('arch') or 'unknown'}) "
+                    f"does not expose writable pp_od_clk_voltage (method={dev.get('control_method')}; "
+                    "ensure amdgpu.ppfeaturemask=0xffffffff is enabled)"
+                )
+            normalized: dict[str, int] = {}
+            if "max_sclk_mhz" in spec and spec["max_sclk_mhz"] is not None:
+                normalized["max_sclk_mhz"] = int(spec["max_sclk_mhz"])
+            if "voltage_offset_mv" in spec and spec["voltage_offset_mv"] is not None:
+                normalized["voltage_offset_mv"] = int(spec["voltage_offset_mv"])
+            if not normalized:
+                raise ValueError(f"Empty OverDrive spec for selector {selector!r}")
+            resolved[str(dev["device_id"])] = normalized
+
+    return resolved
+
+
+def _validate_amd_overdrive_spec(
+    dev: dict[str, Any],
+    spec: dict[str, int],
+    stock_max_sclk_mhz: int | None,
+) -> None:
+    bdf = str(dev["device_id"])
+    if "max_sclk_mhz" in spec:
+        sclk = int(spec["max_sclk_mhz"])
+        lo = dev.get("sclk_range_min_mhz")
+        hi = dev.get("sclk_range_max_mhz")
+        if lo is not None and sclk < int(lo):
+            raise ValueError(f"GPU {bdf}: requested max_sclk_mhz {sclk} MHz is below OD_RANGE min {lo} MHz")
+        if hi is not None and sclk > int(hi):
+            raise ValueError(f"GPU {bdf}: requested max_sclk_mhz {sclk} MHz exceeds OD_RANGE max {hi} MHz")
+        if stock_max_sclk_mhz is not None and sclk > int(stock_max_sclk_mhz):
+            raise ValueError(
+                f"GPU {bdf}: requested max_sclk_mhz {sclk} MHz exceeds stock max {stock_max_sclk_mhz} MHz "
+                "(overclocking is disallowed; only underclocking/capping is permitted)"
+            )
+
+    if "voltage_offset_mv" in spec:
+        vo = int(spec["voltage_offset_mv"])
+        if vo > 0:
+            raise ValueError(
+                f"GPU {bdf}: requested voltage_offset_mv {vo} mV is positive "
+                "(overvolting is disallowed; only negative or 0 mV offsets are permitted)"
+            )
+        vo_min = dev.get("voltage_offset_min_mv")
+        vo_max = dev.get("voltage_offset_max_mv")
+        if vo_min is None or vo_max is None:
+            raise ValueError(f"GPU {bdf}: hardware does not expose VDDGFX_OFFSET in pp_od_clk_voltage")
+        if vo < int(vo_min) or vo > int(vo_max):
+            raise ValueError(
+                f"GPU {bdf}: requested voltage_offset_mv {vo} mV is outside OD_RANGE {vo_min}..{vo_max} mV"
+            )
+
+
+def _write_single_amd_overdrive(
+    dev: dict[str, Any],
+    spec: dict[str, int],
+    od_writer: Callable[[Path, list[str]], None] = _default_od_writer,
+) -> dict[str, Any]:
+    bdf = str(dev["device_id"])
+    od_path = Path(str(dev["control_path"]))
+    max_idx = int(dev.get("sclk_max_state_index") if dev.get("sclk_max_state_index") is not None else 1)
+
+    commands: list[str] = []
+    if "max_sclk_mhz" in spec:
+        commands.append(f"s {max_idx} {int(spec['max_sclk_mhz'])}")
+    if "voltage_offset_mv" in spec:
+        commands.append(f"vo {int(spec['voltage_offset_mv'])}")
+    commands.append("c")
+
+    od_writer(od_path, commands)
+
+    raw_after = _read_text(od_path)
+    if not raw_after:
+        raise OSError(f"GPU {bdf}: failed to read back pp_od_clk_voltage after commit")
+    parsed = parse_amd_pp_od_clk_voltage(raw_after)
+    if "max_sclk_mhz" in spec:
+        got_sclk = parsed.get("current_max_sclk_mhz")
+        if got_sclk is None or abs(int(got_sclk) - int(spec["max_sclk_mhz"])) > 5:
+            raise OSError(
+                f"GPU {bdf} SCLK readback mismatch: requested {spec['max_sclk_mhz']} MHz, read back {got_sclk} MHz"
+            )
+    if "voltage_offset_mv" in spec:
+        got_vo = parsed.get("current_voltage_offset_mv")
+        if got_vo is None or int(got_vo) != int(spec["voltage_offset_mv"]):
+            raise OSError(
+                f"GPU {bdf} VDDGFX_OFFSET readback mismatch: requested {spec['voltage_offset_mv']} mV, read back {got_vo} mV"
+            )
+    return {
+        "verified_max_sclk_mhz": parsed.get("current_max_sclk_mhz"),
+        "verified_voltage_offset_mv": parsed.get("current_voltage_offset_mv"),
+    }
+
+
+def apply_amd_overdrive_caps(
+    od_caps: dict[str, dict[str, int]],
+    *,
+    root: Path = Path("/"),
+    state_path: Path | None = DEFAULT_GPU_OD_STATE_PATH,
+    dry_run: bool = False,
+    od_writer: Callable[[Path, list[str]], None] = _default_od_writer,
+) -> dict[str, Any]:
+    """Validate and apply AMD OverDrive SCLK caps and negative voltage offsets with rollback."""
+    if not od_caps:
+        raise ValueError("At least one AMD OverDrive target must be specified")
+
+    devices = probe_amd_overdrive(root=root)
+    dev_by_bdf = {str(d["device_id"]): d for d in devices}
+    resolved = resolve_amd_overdrive_targets(od_caps, devices)
+    existing_state = _load_saved_cap_state(state_path)
+
+    for bdf, spec in resolved.items():
+        dev = dev_by_bdf[bdf]
+        saved = existing_state.get(bdf, {})
+        stock_sclk = saved.get("original_max_sclk_mhz")
+        if stock_sclk is None:
+            stock_sclk = dev.get("current_max_sclk_mhz")
+        _validate_amd_overdrive_spec(dev, spec, stock_max_sclk_mhz=stock_sclk)
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "requested": dict(od_caps),
+            "resolved_od_caps": resolved,
+            "applied": [
+                {
+                    "device_id": bdf,
+                    "card": dev_by_bdf[bdf].get("card"),
+                    "arch": dev_by_bdf[bdf].get("arch"),
+                    "previous_max_sclk_mhz": dev_by_bdf[bdf].get("current_max_sclk_mhz"),
+                    "previous_voltage_offset_mv": dev_by_bdf[bdf].get("current_voltage_offset_mv"),
+                    **spec,
+                }
+                for bdf, spec in sorted(resolved.items())
+            ],
+            "errors": {},
+            "rolled_back": False,
+        }
+
+    pre_call_state: dict[str, dict[str, int]] = {}
+    for bdf in resolved:
+        dev = dev_by_bdf[bdf]
+        prev: dict[str, int] = {}
+        if dev.get("current_max_sclk_mhz") is not None:
+            prev["max_sclk_mhz"] = int(dev["current_max_sclk_mhz"])
+        if dev.get("current_voltage_offset_mv") is not None:
+            prev["voltage_offset_mv"] = int(dev["current_voltage_offset_mv"])
+        pre_call_state[bdf] = prev
+        if bdf not in existing_state:
+            existing_state[bdf] = {
+                "original_max_sclk_mhz": dev.get("current_max_sclk_mhz"),
+                "original_voltage_offset_mv": dev.get("current_voltage_offset_mv"),
+                "card": dev.get("card"),
+                "arch": dev.get("arch"),
+            }
+    if state_path is not None and existing_state:
+        _save_cap_state(state_path, existing_state)
+
+    applied: list[dict[str, Any]] = []
+    applied_bdfs: list[str] = []
+    errors: dict[str, str] = {}
+
+    for bdf, spec in sorted(resolved.items()):
+        dev = dev_by_bdf[bdf]
+        try:
+            verified = _write_single_amd_overdrive(dev, spec, od_writer=od_writer)
+            applied_bdfs.append(bdf)
+            applied.append(
+                {
+                    "device_id": bdf,
+                    "card": dev.get("card"),
+                    "arch": dev.get("arch"),
+                    "previous_max_sclk_mhz": pre_call_state[bdf].get("max_sclk_mhz"),
+                    "previous_voltage_offset_mv": pre_call_state[bdf].get("voltage_offset_mv"),
+                    **spec,
+                    **verified,
+                }
+            )
+        except (OSError, ValueError) as exc:
+            errors[bdf] = str(exc)
+            rollback_errors: dict[str, str] = {}
+            for rb_bdf in applied_bdfs:
+                rb_dev = dev_by_bdf[rb_bdf]
+                try:
+                    od_writer(Path(str(rb_dev["control_path"])), ["r", "c"])
+                except (OSError, ValueError) as rb_exc:
+                    rollback_errors[rb_bdf] = str(rb_exc)
+            return {
+                "ok": False,
+                "dry_run": False,
+                "requested": dict(od_caps),
+                "resolved_od_caps": resolved,
+                "applied": [],
+                "errors": errors,
+                "rolled_back": True,
+                "rollback_errors": rollback_errors,
+            }
+
+    return {
+        "ok": True,
+        "dry_run": False,
+        "requested": dict(od_caps),
+        "resolved_od_caps": resolved,
+        "applied": applied,
+        "errors": {},
+        "rolled_back": False,
+    }
+
+
+def restore_amd_overdrive_caps(
+    *,
+    targets: list[str] | None = None,
+    root: Path = Path("/"),
+    state_path: Path | None = DEFAULT_GPU_OD_STATE_PATH,
+    dry_run: bool = False,
+    od_writer: Callable[[Path, list[str]], None] = _default_od_writer,
+) -> dict[str, Any]:
+    """Reset AMD OverDrive SCLK and voltage offset to hardware defaults (`r` + `c`)."""
+    devices = probe_amd_overdrive(root=root)
+    dev_by_bdf = {str(d["device_id"]): d for d in devices}
+    saved = _load_saved_cap_state(state_path)
+
+    if targets:
+        resolved_bdfs = sorted(
+            resolve_amd_overdrive_targets({t: {"max_sclk_mhz": 1} for t in targets}, devices).keys()
+        )
+    elif saved:
+        resolved_bdfs = [bdf for bdf in sorted(saved.keys()) if bdf in dev_by_bdf and dev_by_bdf[bdf].get("supported")]
+    else:
+        resolved_bdfs = [str(d["device_id"]) for d in devices if d.get("supported")]
+
+    restored: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    for bdf in resolved_bdfs:
+        dev = dev_by_bdf[bdf]
+        if dry_run:
+            restored.append({"device_id": bdf, "card": dev.get("card"), "arch": dev.get("arch")})
+            continue
+        try:
+            od_path = Path(str(dev["control_path"]))
+            od_writer(od_path, ["r", "c"])
+            raw_after = _read_text(od_path)
+            parsed = parse_amd_pp_od_clk_voltage(raw_after) if raw_after else {}
+            restored.append(
+                {
+                    "device_id": bdf,
+                    "card": dev.get("card"),
+                    "arch": dev.get("arch"),
+                    "verified_max_sclk_mhz": parsed.get("current_max_sclk_mhz"),
+                    "verified_voltage_offset_mv": parsed.get("current_voltage_offset_mv"),
+                }
+            )
+            saved.pop(bdf, None)
+        except (OSError, ValueError) as exc:
+            errors[bdf] = str(exc)
+
+    if not dry_run and not errors and state_path is not None:
+        if saved:
+            _save_cap_state(state_path, saved)
+        else:
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return {
+        "ok": len(errors) == 0,
+        "dry_run": dry_run,
+        "restored": restored,
+        "errors": errors,
     }

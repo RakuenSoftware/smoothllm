@@ -17,6 +17,8 @@ from typing import Any
 
 from smoothllm.gpu_power import (
     DEFAULT_GPU_CAP_STATE_PATH,
+    DEFAULT_GPU_OD_STATE_PATH,
+    apply_amd_overdrive_caps,
     apply_gpu_power_caps,
     probe_gpu_power_caps,
     restore_gpu_power_caps,
@@ -253,6 +255,7 @@ class PowerConfig:
     bridge_ready_timeout_s: float = 60.0
     pre_warm_paths: list[str] = field(default_factory=list)
     gpu_power_caps_w: dict[str, float] = field(default_factory=dict)
+    gpu_od_caps: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -272,6 +275,7 @@ class PowerConfig:
             "bridge_ready_timeout_s": self.bridge_ready_timeout_s,
             "pre_warm_paths": list(self.pre_warm_paths),
             "gpu_power_caps_w": dict(self.gpu_power_caps_w),
+            "gpu_od_caps": {k: dict(v) for k, v in self.gpu_od_caps.items()},
         }
 
     @classmethod
@@ -304,6 +308,27 @@ class PowerConfig:
                 raise ValueError(f"invalid gpu_power_caps_w wattage for {k!r}: {v!r}") from exc
             parsed_gpu_caps[k.strip().lower()] = w
 
+        raw_gpu_od = data.get("gpu_od_caps", ref.gpu_od_caps)
+        if not isinstance(raw_gpu_od, dict):
+            raise ValueError("gpu_od_caps must be a mapping of GPU selector to OverDrive settings")
+        parsed_gpu_od: dict[str, dict[str, int]] = {}
+        for k, v in raw_gpu_od.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError(f"invalid gpu_od_caps target: {k!r}")
+            if not isinstance(v, dict):
+                raise ValueError(f"gpu_od_caps entry for {k!r} must be a mapping")
+            entry: dict[str, int] = {}
+            for field_name, field_val in v.items():
+                if field_name not in {"max_sclk_mhz", "voltage_offset_mv"}:
+                    raise ValueError(f"unknown gpu_od_caps field {field_name!r} for {k!r}")
+                if isinstance(field_val, bool):
+                    raise ValueError(f"invalid gpu_od_caps {field_name} for {k!r}: {field_val!r}")
+                try:
+                    entry[field_name] = int(field_val)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"invalid gpu_od_caps {field_name} for {k!r}: {field_val!r}") from exc
+            parsed_gpu_od[k.strip().lower()] = entry
+
         cfg = cls(
             idle_timeout_s=int(data.get("idle_timeout_s", ref.idle_timeout_s)),
             poll_interval_s=int(data.get("poll_interval_s", ref.poll_interval_s)),
@@ -321,6 +346,7 @@ class PowerConfig:
             bridge_ready_timeout_s=float(data.get("bridge_ready_timeout_s", ref.bridge_ready_timeout_s)),
             pre_warm_paths=[p.strip() for p in raw_pre_warm if p.strip()],
             gpu_power_caps_w=parsed_gpu_caps,
+            gpu_od_caps=parsed_gpu_od,
         )
         validate_power_config(cfg)
         return cfg
@@ -369,6 +395,59 @@ def validate_power_config(config: PowerConfig) -> None:
             raise ValueError(f"invalid gpu_power_caps_w target: {target!r}")
         if watts <= 0.0:
             raise ValueError(f"gpu_power_caps_w wattage for {target!r} must be > 0 (got {watts})")
+    for target, od_spec in config.gpu_od_caps.items():
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError(f"invalid gpu_od_caps target: {target!r}")
+        if not isinstance(od_spec, dict) or not od_spec:
+            raise ValueError(f"gpu_od_caps entry for {target!r} must specify max_sclk_mhz and/or voltage_offset_mv")
+        for field_name, field_val in od_spec.items():
+            if field_name == "max_sclk_mhz":
+                if int(field_val) <= 0:
+                    raise ValueError(f"gpu_od_caps max_sclk_mhz for {target!r} must be > 0 (got {field_val})")
+            elif field_name == "voltage_offset_mv":
+                if int(field_val) > 0:
+                    raise ValueError(
+                        f"gpu_od_caps voltage_offset_mv for {target!r} must be <= 0 (got {field_val})"
+                    )
+            else:
+                raise ValueError(f"unknown gpu_od_caps field {field_name!r} for {target!r}")
+
+
+def apply_persisted_gpu_settings(
+    config: PowerConfig | None = None,
+    *,
+    config_path: Path = DEFAULT_POWER_CONFIG_PATH,
+    root: Path = Path("/"),
+) -> dict[str, Any]:
+    """Re-apply persisted GPU power caps and AMD OverDrive settings from power.json."""
+    cfg = config if config is not None else PowerConfig.from_file(config_path)
+    gpu_power_caps_applied: dict[str, Any] | None = None
+    gpu_od_caps_applied: dict[str, Any] | None = None
+
+    if cfg.gpu_power_caps_w:
+        try:
+            gpu_power_caps_applied = apply_gpu_power_caps(
+                cfg.gpu_power_caps_w,
+                root=root,
+                state_path=root / "run/smoothllm/gpu-power-cap-state.json",
+            )
+        except (ValueError, OSError) as exc:
+            gpu_power_caps_applied = {"ok": False, "error": str(exc)}
+
+    if cfg.gpu_od_caps:
+        try:
+            gpu_od_caps_applied = apply_amd_overdrive_caps(
+                cfg.gpu_od_caps,
+                root=root,
+                state_path=root / "run/smoothllm/gpu-od-state.json",
+            )
+        except (ValueError, OSError) as exc:
+            gpu_od_caps_applied = {"ok": False, "error": str(exc)}
+
+    return {
+        "gpu_power_caps_applied": gpu_power_caps_applied,
+        "gpu_od_caps_applied": gpu_od_caps_applied,
+    }
 
 
 def save_power_config(
@@ -757,6 +836,7 @@ def execute_suspend_with_hooks(
     tuned_reapplied: str | None = None
     amd_dpm_applied: list[str] = []
     gpu_power_caps_applied: dict[str, Any] | None = None
+    gpu_od_caps_applied: dict[str, Any] | None = None
     pre_warmed_files: list[str] = []
     sleep_rc: int | None = None
     resume_timings_s: dict[str, float] = {}
@@ -819,6 +899,18 @@ def execute_suspend_with_hooks(
             except (ValueError, OSError) as exc:
                 gpu_power_caps_applied = {"ok": False, "error": str(exc)}
             resume_timings_s["gpu_power_caps_s"] = round(time.monotonic() - t_step, 3)
+
+        if config.gpu_od_caps:
+            t_step = time.monotonic()
+            try:
+                gpu_od_caps_applied = apply_amd_overdrive_caps(
+                    config.gpu_od_caps,
+                    root=root,
+                    state_path=root / "run/smoothllm/gpu-od-state.json",
+                )
+            except (ValueError, OSError) as exc:
+                gpu_od_caps_applied = {"ok": False, "error": str(exc)}
+            resume_timings_s["gpu_od_caps_s"] = round(time.monotonic() - t_step, 3)
 
         t_step = time.monotonic()
         if config.pre_warm_paths:
@@ -917,6 +1009,7 @@ def execute_suspend_with_hooks(
         "sleep_returncode": sleep_rc,
         "amd_dpm_applied": amd_dpm_applied,
         "gpu_power_caps_applied": gpu_power_caps_applied,
+        "gpu_od_caps_applied": gpu_od_caps_applied,
         "pre_warmed_files": pre_warmed_files,
         "tuned_reapplied": tuned_reapplied,
         "restarted_services": restarted_services,
