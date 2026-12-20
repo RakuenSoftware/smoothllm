@@ -560,6 +560,83 @@ class TestAimeeCore(unittest.TestCase):
             self.assertTrue(spec["stop_before_engine"])
             self.assertEqual(spec["binds_to"], "smoothllm-deploy@dep-1.service")
 
+    def test_hostctl_aimee_enroll_uses_embedded_installer_and_never_puts_secret_in_argv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            installer = root / "aimee-embedded-install"
+            installer.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            installer.chmod(0o755)
+            pdir = root / "aimee-client"
+            cfg = HostCtlConfig(
+                aimee_client_dir=pdir,
+                aimee_embedded_installer=installer,
+                aimee_cli_bin=root / "aimee",
+            )
+            disp = HostCtlDispatcher(cfg)
+            secret = "one-time-secret-token-xyz"
+            res = disp.dispatch(
+                {
+                    "action": "aimee_enroll",
+                    "mode": "remote",
+                    "endpoint_host": "aimee.lan",
+                    "endpoint_port": 8743,
+                    "profile_dir": str(pdir),
+                    "invitation_token": secret,
+                    "dry_run": True,
+                }
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["installer_used"])
+            self.assertEqual(res["argv"][:4], [str(installer), "hookup", "--smoothllm", "--non-interactive"])
+            self.assertIn("--invitation-stdin", res["argv"])
+            self.assertNotIn(secret, " ".join(res["argv"]))
+
+            # Fallback when embedded installer is absent uses real `aimee remote set --token-stdin`
+            cfg_fallback = HostCtlConfig(
+                aimee_client_dir=pdir,
+                aimee_embedded_installer=root / "missing-installer",
+                aimee_cli_bin=root / "aimee",
+            )
+            res_fb = HostCtlDispatcher(cfg_fallback).dispatch(
+                {
+                    "action": "aimee_enroll",
+                    "mode": "remote",
+                    "endpoint_host": "aimee.lan",
+                    "endpoint_port": 8743,
+                    "profile_dir": str(pdir),
+                    "invitation_token": secret,
+                    "dry_run": True,
+                }
+            )
+            self.assertTrue(res_fb["ok"])
+            self.assertFalse(res_fb["installer_used"])
+            self.assertEqual(res_fb["argv"], [str(root / "aimee"), "remote", "set", "https://aimee.lan:8743", "--token-stdin"])
+            self.assertNotIn(secret, " ".join(res_fb["argv"]))
+
+            # aimee_embedded_install allowlisted dry_run & injection rejection
+            inst = disp.dispatch(
+                {
+                    "action": "aimee_embedded_install",
+                    "from_image": "ghcr.io/rakuensoftware/aimee:testing",
+                    "upstream_host": "aimee.lan",
+                    "upstream_port": 8743,
+                    "dry_run": True,
+                }
+            )
+            self.assertTrue(inst["ok"])
+            self.assertIn("--smoothllm", inst["argv"])
+            self.assertIn("--from-image", inst["argv"])
+            self.assertIn("https://aimee.lan:8743", inst["argv"])
+
+            with self.assertRaises(ValueError):
+                disp.dispatch(
+                    {
+                        "action": "aimee_embedded_install",
+                        "from_image": "ghcr.io/rakuensoftware/aimee:testing;id",
+                        "dry_run": True,
+                    }
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

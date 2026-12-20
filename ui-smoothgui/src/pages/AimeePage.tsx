@@ -131,14 +131,14 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   ];
 
   const d = state.data;
-  const webHost = d?.enrollment.endpoint_host || "127.0.0.1";
-  const webPort = d?.local_server.web_port ?? 8443;
+  const webUrlPath = d?.local_server.web_url_path ?? "/aimee-app/dashboard";
+  const webPort = d?.local_server.web_port ?? 8444;
 
   return (
     <div className="sg-page">
       <PageHeader
         title="Aimee & Aimee Native"
-        status={formatPollStatus(state, "First-class Aimee Server + aimee-native (serve-radiance, serve-llamacpp)")}
+        status={formatPollStatus(state, "Embedded Aimee Server (/aimee-app) + aimee-native (serve-radiance, serve-llamacpp)")}
       />
 
       {d?.fail_closed_warning && <div className="sg-banner error">{d.fail_closed_warning}</div>}
@@ -146,12 +146,13 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
       <Panel title="Authority & Package Status">
         <div className="sg-stack">
           <KeyValue
-            label="Local Aimee Server"
+            label="Local Aimee Embedded Server"
             value={
               <span>
-                {d?.local_server.active_state ?? "unknown"} (mTLS :{d?.local_server.mtls_port ?? 8743} /{" "}
-                <a href={`https://${webHost}:${webPort}/`} target="_blank" rel="noreferrer">
-                  Web UI :{webPort}
+                {d?.local_server.active_state ?? "unknown"} (profile:{" "}
+                {d?.local_server.deployment_profile ?? "embedded"} / mTLS :{d?.local_server.mtls_port ?? 8743} /{" "}
+                <a href={webUrlPath} target="_blank" rel="noreferrer">
+                  Embedded Dashboard ({webUrlPath}, loopback :{webPort})
                 </a>
                 )
               </span>
@@ -160,6 +161,15 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
           <KeyValue
             label="aimee CLI"
             value={d?.cli.installed ? `${d.cli.version ?? "installed"} (${d.cli.binary_path})` : "not installed"}
+            mono
+          />
+          <KeyValue
+            label="aimee-embedded-install"
+            value={
+              d?.embedded_installer?.installed
+                ? `installed (${d.embedded_installer.binary_path})`
+                : `not installed (${d?.embedded_installer?.binary_path ?? "/usr/bin/aimee-embedded-install"})`
+            }
             mono
           />
           <KeyValue

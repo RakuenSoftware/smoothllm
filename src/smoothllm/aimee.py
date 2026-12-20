@@ -20,8 +20,11 @@ from typing import Any
 
 DEFAULT_AIMEE_CLI_BIN = Path("/usr/bin/aimee")
 DEFAULT_AIMEE_NATIVE_BIN = Path("/usr/bin/aimee-native")
+DEFAULT_AIMEE_EMBEDDED_INSTALLER = Path("/usr/bin/aimee-embedded-install")
 DEFAULT_AIMEE_PROFILE_DIR = Path("/var/lib/smoothllm/aimee-client")
 DEFAULT_AIMEE_SLOTS_ROOT = Path("/var/lib/smoothllm/aimee-native/slots")
+DEFAULT_AIMEE_WEB_PORT = 8444
+DEFAULT_AIMEE_WEB_BASE_PATH = "/aimee-app"
 AIMEE_SERVER_UNIT = "smoothllm-aimee-server.service"
 
 VALID_MEMORY_STORES = ("all", "user", "kb")
@@ -460,6 +463,7 @@ def inspect_aimee_status(
     enrollment: dict[str, Any],
     aimee_cli_bin: Path = DEFAULT_AIMEE_CLI_BIN,
     aimee_native_bin: Path = DEFAULT_AIMEE_NATIVE_BIN,
+    aimee_embedded_installer: Path = DEFAULT_AIMEE_EMBEDDED_INSTALLER,
     mtls_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return full status for SmoothGUI /aimee page without exposing secrets."""
@@ -478,12 +482,19 @@ def inspect_aimee_status(
             "binary_path": str(aimee_native_bin),
             "version": _probe_binary_version(aimee_native_bin),
         },
+        "embedded_installer": {
+            "installed": aimee_embedded_installer.is_file(),
+            "binary_path": str(aimee_embedded_installer),
+        },
         "local_server": {
             "unit": AIMEE_SERVER_UNIT,
             "active_state": server_state,
             "active": server_state == "active",
+            "deployment_profile": "embedded",
             "mtls_port": 8743,
-            "web_port": 8443,
+            "web_port": DEFAULT_AIMEE_WEB_PORT,
+            "web_base_path": DEFAULT_AIMEE_WEB_BASE_PATH,
+            "web_url_path": f"{DEFAULT_AIMEE_WEB_BASE_PATH}/dashboard",
         },
         "enrollment": enrollment,
         "mtls_profile": mtls,

@@ -26,7 +26,12 @@ from pathlib import Path
 from typing import Any
 
 from smoothllm import __version__
-from smoothllm.aimee import DEFAULT_AIMEE_CLI_BIN, DEFAULT_AIMEE_PROFILE_DIR, verify_mtls_profile_dir
+from smoothllm.aimee import (
+    DEFAULT_AIMEE_CLI_BIN,
+    DEFAULT_AIMEE_EMBEDDED_INSTALLER,
+    DEFAULT_AIMEE_PROFILE_DIR,
+    verify_mtls_profile_dir,
+)
 from smoothllm.gpu_power import apply_gpu_power_caps, restore_gpu_power_caps
 from smoothllm.power import AMD_DPM_POLICIES, apply_amd_dpm_policy, restore_amd_dpm_state
 
@@ -35,6 +40,7 @@ DEFAULT_DEPLOYMENTS_ETC_DIR = Path("/etc/smoothllm/deployments")
 DEFAULT_AIMEE_NATIVE_ETC_DIR = Path("/etc/smoothllm/aimee-native")
 DEFAULT_AIMEE_SLOTS_DIR = Path("/var/lib/smoothllm/aimee-native/slots")
 DEFAULT_NETWORKD_DIR = Path("/etc/systemd/network")
+_SAFE_IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{1,255}$")
 _SAFE_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")
 
 _SHELL_META_RE = re.compile(r"[;&|`$><\\\n\r\x00]")
@@ -180,9 +186,14 @@ def _run_exec(
     *,
     timeout: float = 60.0,
     stdin_text: str | None = None,
+    env_extra: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
     if not shutil.which(argv[0]) and not Path(argv[0]).is_file():
         return 127, "", f"{argv[0]} not found"
+    run_env: dict[str, str] | None = None
+    if env_extra:
+        run_env = dict(os.environ)
+        run_env.update(env_extra)
     try:
         proc = subprocess.run(
             argv,
@@ -191,6 +202,7 @@ def _run_exec(
             text=True,
             timeout=timeout,
             check=False,
+            env=run_env,
         )
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -242,6 +254,7 @@ class HostCtlConfig:
     aimee_slots_dir: Path = DEFAULT_AIMEE_SLOTS_DIR
     aimee_client_dir: Path = DEFAULT_AIMEE_PROFILE_DIR
     aimee_cli_bin: Path = DEFAULT_AIMEE_CLI_BIN
+    aimee_embedded_installer: Path = DEFAULT_AIMEE_EMBEDDED_INSTALLER
     allowed_uids: tuple[int, ...] | None = None
     allowed_gids: tuple[int, ...] | None = None
 
@@ -547,26 +560,46 @@ class HostCtlDispatcher:
                 if "\n" in invitation or "\r" in invitation or "\x00" in invitation:
                     raise ValueError("invitation_token contains forbidden control characters")
 
-            argv = [
-                str(self.config.aimee_cli_bin),
-                "enroll",
-                "--endpoint",
-                f"https://{host}:{port}",
-                "--profile-dir",
-                str(target),
-            ]
-            if mode == "local":
-                argv.append("--local")
+            use_embedded_installer = self.config.aimee_embedded_installer.is_file() or bool(
+                shutil.which(str(self.config.aimee_embedded_installer))
+            )
+            endpoint_url = f"https://{host}:{port}"
+            env_extra: dict[str, str] | None = None
+            if use_embedded_installer:
+                argv = [
+                    str(self.config.aimee_embedded_installer),
+                    "hookup",
+                    "--smoothllm",
+                    "--non-interactive",
+                    "--json",
+                    "--mode",
+                    mode,
+                    "--endpoint",
+                    endpoint_url,
+                    "--profile-dir",
+                    str(target),
+                ]
+                if mode == "remote":
+                    argv.append("--invitation-stdin")
             else:
-                argv.append("--invitation-stdin")
+                argv = [
+                    str(self.config.aimee_cli_bin),
+                    "remote",
+                    "set",
+                    endpoint_url,
+                ]
+                if mode == "remote":
+                    argv.append("--token-stdin")
+                env_extra = {"AIMEE_HOME": str(target)}
 
             if dry_run:
                 return {
                     "ok": True,
                     "dry_run": True,
                     "mode": mode,
-                    "endpoint": f"https://{host}:{port}",
+                    "endpoint": endpoint_url,
                     "profile_dir": str(target),
+                    "installer_used": use_embedded_installer,
                     "argv": argv,
                 }
 
@@ -574,7 +607,13 @@ class HostCtlDispatcher:
             os.chmod(target, 0o700)
             _chown_if_exists(target, "smoothllm-aimee-native", "smoothllm-aimee-native")
             stdin_payload = f"{invitation.strip()}\n" if mode == "remote" and isinstance(invitation, str) else None
-            rc, out, err = _run_exec(argv, timeout=60.0, stdin_text=stdin_payload)
+            rc, out, err = _run_exec(argv, timeout=60.0, stdin_text=stdin_payload, env_extra=env_extra)
+            if rc == 0 and not use_embedded_installer and mode == "remote":
+                _run_exec(
+                    [str(self.config.aimee_cli_bin), "remote", "enroll"],
+                    timeout=30.0,
+                    env_extra=env_extra,
+                )
             if rc == 0:
                 for rel in ("remote.conf", "tls/client.crt", "tls/client.key", "remote-ca.pem"):
                     fpath = target / rel
@@ -588,9 +627,51 @@ class HostCtlDispatcher:
                 "stdout": out,
                 "stderr": err,
                 "mode": mode,
-                "endpoint": f"https://{host}:{port}",
+                "endpoint": endpoint_url,
                 "profile_dir": str(target),
+                "installer_used": use_embedded_installer,
                 "mtls_profile": mtls,
+            }
+
+        if action == "aimee_embedded_install":
+            installer = self.config.aimee_embedded_installer
+            argv = [
+                str(installer),
+                "install",
+                "--smoothllm",
+                "--non-interactive",
+                "--json",
+            ]
+            image_ref = request.get("from_image")
+            if image_ref is not None:
+                ref = _reject_shell_meta(str(image_ref).strip(), "from_image")
+                if not _SAFE_IMAGE_REF_RE.fullmatch(ref):
+                    raise ValueError(f"invalid OCI image reference {ref!r}")
+                argv.extend(["--from-image", ref])
+            upstream_host = request.get("upstream_host")
+            if upstream_host is not None and str(upstream_host).strip():
+                uhost = validate_endpoint_host(str(upstream_host).strip())
+                uport = int(request.get("upstream_port") or 8743)
+                if uport < 1 or uport > 65535:
+                    raise ValueError("upstream_port must be between 1 and 65535")
+                argv.extend(["--upstream-url", f"https://{uhost}:{uport}"])
+            if bool(request.get("setup_local_postgres", False)):
+                argv.append("--setup-local-postgres")
+            if dry_run:
+                argv.append("--dry-run")
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "installer": str(installer),
+                    "argv": argv,
+                }
+            rc, out, err = _run_exec(argv, timeout=600.0)
+            return {
+                "ok": rc == 0,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
+                "installer": str(installer),
             }
 
         raise PermissionError(f"unknown or disallowed hostctl action {action!r}")

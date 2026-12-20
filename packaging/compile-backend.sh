@@ -233,14 +233,46 @@ case "${COMPONENT}" in
     ;;
 
   aimee)
+    # 1. Build thin C CLI + libaimee-client.so via CMake
     cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
-    cmake --build "${BUILD_DIR}" -j "${JOBS}"
+    cmake --build "${BUILD_DIR}" -j "${JOBS}" --target aimee aimee-client
+    # 2. Build core C server daemon
+    make -C "${SRC_DIR}/src" -j "${JOBS}" aimee-server
+    # 3. Export & compile embedded Go server modules (excluding full-fat-only modules)
+    MODULE_BUNDLE="${BUILD_DIR}/module-runtime"
+    python3 "${SRC_DIR}/scripts/export_c_repositories.py" --runtime-bundle "${MODULE_BUNDLE}"
+    mkdir -p "${MODULE_BUNDLE}/bin"
+    while IFS=$'\t' read -r mod_id mod_pkg; do
+      [[ -n "${mod_id}" ]] || continue
+      case "${mod_id}" in
+        roundtable|kb-synthesis|control-web|kb|workflows) continue ;;
+      esac
+      (cd "${SRC_DIR}/server-go" && go build -o "${MODULE_BUNDLE}/bin/aimee-module-${mod_id}" "${mod_pkg}")
+    done < "${MODULE_BUNDLE}/go.modules"
+    # 4. Build embedded single-file SPA + aimee-runtime-web
+    (cd "${SRC_DIR}/frontend" && npm ci && npm run build)
+    (cd "${SRC_DIR}/runtime-web" && go build -o "${BUILD_DIR}/aimee-runtime-web" .)
+    # 5. Stage embedded server tree via upstream install-embedded.sh (--smoothllm --stage-dir)
     for pkg in smoothllm-aimee-cli smoothllm-aimee-server; do
       mkdir -p "${PAYLOAD_DIR}/${pkg}/usr/bin"
       stage_licenses "${pkg}"
     done
-    install -m 0755 "${BUILD_DIR}/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"
-    install -m 0755 "${BUILD_DIR}/aimee-server" "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee-server"
+    bash "${SRC_DIR}/install-embedded.sh" install \
+      --smoothllm \
+      --from-source "${SRC_DIR}" \
+      --build-dir "${BUILD_DIR}" \
+      --module-bundle "${MODULE_BUNDLE}" \
+      --runtime-web-bin "${BUILD_DIR}/aimee-runtime-web" \
+      --spa "${SRC_DIR}/frontend/dist/index.html" \
+      --stage-dir "${PAYLOAD_DIR}/smoothllm-aimee-server" \
+      --no-systemd
+    # Split thin client artifacts cleanly into smoothllm-aimee-cli (avoid dpkg overlap)
+    mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/lib"
+    mv "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"
+    if [[ -f "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/libaimee-client.so" ]]; then
+      mv "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/libaimee-client.so" \
+        "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/lib/libaimee-client.so"
+    fi
     mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system"
     install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-server.service" \
       "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system/smoothllm-aimee-server.service"
