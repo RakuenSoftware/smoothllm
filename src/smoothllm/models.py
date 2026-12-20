@@ -567,10 +567,14 @@ class ModelLibrary:
                 adapter_notes = list(adapter_res.notes)
                 converter_argv = list(adapter_res.converter_argv)
                 if converter_argv and Path(converter_argv[0]).is_file() and os.access(converter_argv[0], os.X_OK):
+                    conv_env = dict(os.environ)
+                    conv_env.setdefault("OMP_PROC_BIND", "spread")
+                    conv_env.setdefault("OMP_PLACES", "cores")
                     proc = subprocess.run(
                         converter_argv,
                         capture_output=True,
                         text=True,
+                        env=conv_env,
                         timeout=3600,
                         check=False,
                     )

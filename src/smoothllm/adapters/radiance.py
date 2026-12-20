@@ -66,7 +66,58 @@ DEFAULT_RADIANCE_LIB_DIR = Path("/usr/lib/smoothllm/radiance")
 DEFAULT_RADIANCE_ETC_DIR = Path("/etc/smoothllm/deployments")
 DEFAULT_RADIANCE_NGRAM_DIR = Path("/run/radiance-ngram")
 DEFAULT_RADIANCE_TUNE_DIR = Path("/var/lib/smoothllm/radiance/tune")
+DEFAULT_RAD_CONVERT_CANDIDATES = (
+    Path("/usr/bin/rad-convert"),
+    Path("/opt/smooth-radiance/bin/rad-convert"),
+    Path("/opt/radiance/bin/rad-convert"),
+)
+DEFAULT_RADIANCE_HOME_CANDIDATES = (
+    Path("/usr/share/smooth-radiance"),
+    Path("/usr/share/radiance"),
+    Path("/opt/smooth-radiance/share/radiance"),
+)
 MAX_AUTO_LOAD_WORKERS = 48
+
+
+def resolve_rad_convert_binary(radiance_binary: Path) -> Path:
+    """Locate smooth-radiance's real rad-convert binary."""
+    sibling = radiance_binary.with_name("rad-convert")
+    if sibling.is_file():
+        return sibling
+    for cand in DEFAULT_RAD_CONVERT_CANDIDATES:
+        if cand.is_file():
+            return cand
+    return DEFAULT_RAD_CONVERT_CANDIDATES[0]
+
+
+def resolve_rad_recipe(
+    *,
+    model: ModelRecord,
+    quantization: str,
+    explicit_recipe: str | None = None,
+    radiance_home: str | Path | None = None,
+) -> Path | None:
+    """Resolve an explicit or shipped smooth-radiance .recipe file for non-native checkpoints."""
+    if explicit_recipe:
+        return Path(explicit_recipe)
+    search_dirs: list[Path] = []
+    if radiance_home:
+        search_dirs.append(Path(radiance_home) / "recipes")
+    for home in DEFAULT_RADIANCE_HOME_CANDIDATES:
+        search_dirs.append(home / "recipes")
+    tokens = [
+        tok
+        for tok in (model.id.lower(), model.architecture.lower(), quantization.lower())
+        if tok
+    ]
+    for rdir in search_dirs:
+        if not rdir.is_dir():
+            continue
+        for c in sorted(rdir.glob("*.recipe")):
+            name = c.name.lower()
+            if all(t in name for t in tokens[:2]):
+                return c
+    return None
 
 
 def choose_radiance_load_workers(cpu_count: int | None = None) -> int:
@@ -398,9 +449,13 @@ class RadianceAdapter:
         is_rad = model.format == "rad" or (
             bool(model.local_path) and model.local_path.lower().endswith(".rad")
         )
+        is_gguf = model.format == "gguf" or (
+            bool(model.local_path) and model.local_path.lower().endswith(".gguf")
+        )
+        is_native = is_rad or is_gguf
         reasons: list[str] = []
-        if not is_rad:
-            reasons.append("Radiance runs native RAD artifacts; async conversion from source weights is required.")
+        if not is_native:
+            reasons.append("Radiance loads native RAD and GGUF checkpoints directly; conversion is required for other formats.")
 
         aimee_match = match_aimee_native_model(
             meta,
@@ -440,8 +495,8 @@ class RadianceAdapter:
             engine_id="radiance",
             compatible=True,
             qualification_tier=tier,
-            requires_conversion=not is_rad,
-            target_format="rad",
+            requires_conversion=not is_native,
+            target_format="gguf" if is_gguf else "rad",
             aimee_native=aimee_match,
             reasons=tuple(reasons),
             required_packages=tuple(req_pkgs),
@@ -909,11 +964,7 @@ class RadianceAdapter:
     ) -> ArtifactResult:
         is_rad = req.model.format == "rad" or req.model.local_path.lower().endswith(".rad")
         is_gguf = req.model.format == "gguf" or req.model.local_path.lower().endswith(".gguf")
-        load_workers = (
-            int(req.options["load_workers"])
-            if "load_workers" in req.options
-            else choose_radiance_load_workers()
-        )
+        is_native = is_rad or is_gguf
         cache_key = hash_manifest(
             {
                 "engine": "radiance",
@@ -923,13 +974,13 @@ class RadianceAdapter:
                 "quantization": req.quantization,
                 "target_arch": req.target_arch,
                 "converter_version": req.converter_version,
-                "repack_layout": "native" if is_gguf else "default",
                 "options": req.options,
             }
         )
-        if progress:
-            progress(1, 1, "Verified native RAD artifact" if is_rad else "Planned RAD conversion")
-        if is_rad:
+        if is_native:
+            fmt_label = "GGUF" if is_gguf else "RAD"
+            if progress:
+                progress(1, 1, f"Verified native {fmt_label} artifact")
             return ArtifactResult(
                 ready=True,
                 engine_id="radiance",
@@ -937,30 +988,43 @@ class RadianceAdapter:
                 cache_key=cache_key,
                 disk_bytes=req.model.size_bytes,
                 converter_argv=(),
-                notes=("Native RAD artifact consumed directly without conversion.",),
+                notes=(f"Native {fmt_label} artifact consumed directly by smooth-radiance without conversion.",),
             )
+        rad_convert_bin = resolve_rad_convert_binary(self.binary_path)
+        radiance_home = req.options.get("radiance_home")
+        if not radiance_home:
+            for cand in DEFAULT_RADIANCE_HOME_CANDIDATES:
+                if cand.is_dir():
+                    radiance_home = str(cand)
+                    break
+        recipe_path = resolve_rad_recipe(
+            model=req.model,
+            quantization=req.quantization,
+            explicit_recipe=str(req.options["recipe"]) if req.options.get("recipe") else None,
+            radiance_home=radiance_home,
+        )
+        kernel_plugin = resolve_amd_kernel_plugin(req.target_arch) if req.target_arch else None
+        if progress:
+            progress(1, 1, "Planned rad-convert checkpoint pack")
         out_path = req.target_dir / f"{req.model.id}-{req.quantization}-{req.target_arch}.rad"
-        conv_argv = [
-            str(self.binary_path),
-            "convert",
-            "--input",
-            req.model.local_path,
-            "--output",
-            str(out_path),
-            "--quant",
-            req.quantization,
-            "--arch",
-            req.target_arch,
-            "--load-workers",
-            str(load_workers),
+        conv_argv = [str(rad_convert_bin)]
+        if radiance_home:
+            conv_argv.extend(["--home", str(radiance_home)])
+        if kernel_plugin:
+            conv_argv.extend(["--kernels", kernel_plugin])
+        if recipe_path:
+            conv_argv.extend(["--recipe", str(recipe_path)])
+        if req.options.get("kv_cache_dtype"):
+            conv_argv.extend(["--kv-cache-dtype", str(req.options["kv_cache_dtype"])])
+        if req.options.get("reuse_rad"):
+            conv_argv.extend(["--reuse", str(req.options["reuse_rad"])])
+        if req.dry_run:
+            conv_argv.append("--plan-only")
+        conv_argv.extend([req.model.local_path, "-o", str(out_path)])
+        notes = [
+            f"Planned rad-convert ({rad_convert_bin.name}) for non-native checkpoint"
+            f"{' using recipe ' + recipe_path.name if recipe_path else ''}."
         ]
-        notes = ["Planned Radiance native RAD conversion."]
-        if is_gguf:
-            conv_argv.extend(["--repack-layout", "native"])
-            notes.append(
-                f"GGUF source repacked to native {req.target_arch} smooth-radiance .rad layout "
-                f"with {load_workers} workers and cached under key {cache_key[:12]}."
-            )
         return ArtifactResult(
             ready=not req.dry_run,
             engine_id="radiance",
