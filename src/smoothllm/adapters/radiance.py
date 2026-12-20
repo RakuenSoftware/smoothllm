@@ -187,6 +187,9 @@ SUPPORTED_RADIANCE_OPTIONS = (
     "host_embeddings",
     "tune_db",
     "ram_banks",
+    "num_speculative_tokens",
+    "draft_depth_load_from",
+    "draft_depth_load_min",
     "aimee_native",
 )
 
@@ -872,6 +875,18 @@ class RadianceAdapter:
             else choose_radiance_load_workers()
         )
         yaml_lines.append(f"    load-workers: {load_workers}")
+
+        # Single-slot MTP policy: run speculation only with 1 active slot; disable at >= 2 slots
+        # while keeping drafter history synced (resumes immediately when concurrency drops to 1).
+        if "num_speculative_tokens" in intent.extra_options:
+            yaml_lines.append(f"    num-speculative-tokens: {int(intent.extra_options['num_speculative_tokens'])}")
+        draft_load_from = int(intent.extra_options.get("draft_depth_load_from", 2))
+        draft_load_min = int(intent.extra_options.get("draft_depth_load_min", 0))
+        yaml_lines.append("    draft-window: fixed")
+        yaml_lines.append("    draft-depth: fixed")
+        yaml_lines.append("    draft-depth-load: on")
+        yaml_lines.append(f"    draft-depth-load-from: {draft_load_from}")
+        yaml_lines.append(f"    draft-depth-load-min: {draft_load_min}")
 
         ngram_placement: str | None = None
         if "ngram_placement" in intent.extra_options:
