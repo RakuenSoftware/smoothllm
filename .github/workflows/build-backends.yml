@@ -192,6 +192,7 @@ jobs:
         run: |
           tag="backends-${{ inputs.version || '0.5.0' }}-${GITHUB_SHA::7}"
           gh release create "$tag" backend-release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "SmoothLLM Backends ${{ inputs.version || '0.5.0' }}" \
             --notes "Attested Debian Trixie amd64 backend packages for smoothapt ingestion." \
-            --latest=false || gh release upload "$tag" backend-release-assets/* --clobber
+            --latest=false || gh release upload "$tag" backend-release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
