@@ -24,8 +24,11 @@ class TestDockerBuild(unittest.TestCase):
         subprocess.run(["bash", "-n", str(entrypoint)], check=True)
 
         nginx_conf = (REPO_ROOT / "docker/nginx-container.conf").read_text(encoding="utf-8")
-        self.assertIn("proxy_pass http://127.0.0.1:8421;", nginx_conf)
-        self.assertIn("proxy_pass http://127.0.0.1:8420;", nginx_conf)
+        self.assertIn("server 127.0.0.1:8421;", nginx_conf)
+        self.assertIn("server 127.0.0.1:8420;", nginx_conf)
+        self.assertIn("proxy_pass http://smoothllm_gateway;", nginx_conf)
+        self.assertIn("proxy_pass http://smoothllm_admin;", nginx_conf)
+        self.assertIn("tcp_nodelay on;", nginx_conf)
         self.assertIn("proxy_buffering off;", nginx_conf)
 
         compose = (REPO_ROOT / "docker/compose.yaml").read_text(encoding="utf-8")

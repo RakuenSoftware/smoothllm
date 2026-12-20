@@ -15,9 +15,11 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import socket
 import threading
 import time
 import urllib.parse
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +37,95 @@ DEFAULT_MAX_QUEUE = 64
 DEFAULT_QUEUE_TIMEOUT_S = 15.0
 DEFAULT_UPSTREAM_TIMEOUT_S = 300.0
 DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+DEFAULT_ROUTE_CACHE_TTL_S = 1.5
+FAST_JSON_SCAN_THRESHOLD_BYTES = 65536
+
+_MODEL_FIELD_RE = re.compile(rb'"model"\s*:\s*"([^"\\]{1,256})"')
+_STREAM_FIELD_RE = re.compile(rb'"stream"\s*:\s*(true|false)')
+
+
+def _extract_route_fields(raw_body: bytes) -> tuple[str | None, bool, bool]:
+    """Extract (model, stream, valid_object) with a fast-path for large prompt payloads.
+
+    Avoids full json.loads() + GIL contention on 64 KiB - 16 MiB long-context requests
+    when top-level routing fields are trivially extractable.
+    """
+    stripped = raw_body.strip()
+    if not stripped or not stripped.startswith(b"{") or not stripped.endswith(b"}"):
+        return None, False, False
+    if len(stripped) > FAST_JSON_SCAN_THRESHOLD_BYTES:
+        # Check head and tail (8 KiB each) where OpenAI clients place "model" and "stream"
+        probe = stripped[:8192] + b"\n" + stripped[-8192:]
+        m_model = _MODEL_FIELD_RE.search(probe)
+        m_stream = _STREAM_FIELD_RE.search(probe)
+        if m_model is not None:
+            model = m_model.group(1).decode("utf-8", errors="replace")
+            stream = bool(m_stream and m_stream.group(1) == b"true")
+            return model, stream, True
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, False, False
+    if not isinstance(parsed, dict):
+        return None, False, False
+    model_val = parsed.get("model")
+    return (str(model_val) if model_val is not None else None), bool(parsed.get("stream")), True
+
+
+class _NoDelayHTTPConnection(http.client.HTTPConnection):
+    """Loopback HTTPConnection with TCP_NODELAY enabled immediately on connect."""
+
+    def connect(self) -> None:
+        super().connect()
+        if self.sock is not None:
+            try:
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
+
+class _UpstreamPool:
+    """Thread-safe loopback HTTP/1.1 keep-alive connection pool keyed by target port."""
+
+    def __init__(self, *, max_idle_per_port: int = 16, timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S) -> None:
+        self._max_idle = max(1, int(max_idle_per_port))
+        self._timeout_s = float(timeout_s)
+        self._lock = threading.Lock()
+        self._idle: dict[int, deque[_NoDelayHTTPConnection]] = defaultdict(deque)
+
+    def acquire(self, port: int) -> tuple[_NoDelayHTTPConnection, bool]:
+        """Return (conn, from_pool)."""
+        with self._lock:
+            bucket = self._idle.get(port)
+            while bucket:
+                conn = bucket.pop()
+                if conn.sock is not None:
+                    return conn, True
+        return _NoDelayHTTPConnection("127.0.0.1", port, timeout=self._timeout_s), False
+
+    def release(self, port: int, conn: _NoDelayHTTPConnection) -> None:
+        if conn.sock is None:
+            return
+        with self._lock:
+            bucket = self._idle[port]
+            if len(bucket) < self._max_idle:
+                bucket.append(conn)
+                return
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def close_all(self) -> None:
+        with self._lock:
+            buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in buckets:
+            for conn in bucket:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
 _AIMEE_FORWARD_HEADERS = (
     "X-Aimee-Persona",
@@ -65,6 +156,7 @@ class GatewayConfig:
     queue_timeout_s: float = DEFAULT_QUEUE_TIMEOUT_S
     upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+    route_cache_ttl_s: float = DEFAULT_ROUTE_CACHE_TTL_S
 
 
 def resolve_deployment_route(dep: dict[str, Any]) -> dict[str, Any]:
@@ -149,10 +241,34 @@ class SmoothLLMGatewayServer(ThreadingHTTPServer):
             max_queue=config.max_queue,
             queue_timeout_s=config.queue_timeout_s,
         )
+        self.upstream_pool = _UpstreamPool(timeout_s=config.upstream_timeout_s)
+        self._route_lock = threading.Lock()
+        self._route_cache: list[dict[str, Any]] | None = None
+        self._route_cache_at: float = 0.0
         super().__init__((config.host, config.port), _GatewayRequestHandler)
 
-    def list_routes(self) -> list[dict[str, Any]]:
-        return [resolve_deployment_route(d) for d in self.store.list_deployments()]
+    def server_close(self) -> None:
+        self.upstream_pool.close_all()
+        super().server_close()
+
+    def invalidate_route_cache(self) -> None:
+        with self._route_lock:
+            self._route_cache = None
+            self._route_cache_at = 0.0
+
+    def list_routes(self, *, bypass_cache: bool = False) -> list[dict[str, Any]]:
+        ttl = max(0.0, float(self.config.route_cache_ttl_s))
+        now = time.monotonic()
+        if not bypass_cache and ttl > 0.0:
+            with self._route_lock:
+                if self._route_cache is not None and (now - self._route_cache_at) < ttl:
+                    return list(self._route_cache)
+        routes = [resolve_deployment_route(d) for d in self.store.list_deployments()]
+        if ttl > 0.0:
+            with self._route_lock:
+                self._route_cache = list(routes)
+                self._route_cache_at = now
+        return routes
 
     def find_route(self, model_name: str | None) -> dict[str, Any] | None:
         routes = self.list_routes()
@@ -171,6 +287,7 @@ class SmoothLLMGatewayServer(ThreadingHTTPServer):
 
 class _GatewayRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     server: SmoothLLMGatewayServer  # type: ignore[assignment]
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -297,17 +414,16 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             return
 
         raw_body = self.rfile.read(length)
-        try:
-            parsed_body = json.loads(raw_body.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            self._send_openai_error(HTTPStatus.BAD_REQUEST, "Request body must be valid UTF-8 JSON")
-            return
-        if not isinstance(parsed_body, dict):
-            self._send_openai_error(HTTPStatus.BAD_REQUEST, "Request body must be a JSON object")
+        model_name, req_stream, valid_obj = _extract_route_fields(raw_body)
+        if not valid_obj:
+            self._send_openai_error(HTTPStatus.BAD_REQUEST, "Request body must be a valid UTF-8 JSON object")
             return
 
-        model_name = parsed_body.get("model")
-        route = self.server.find_route(str(model_name) if model_name is not None else None)
+        route = self.server.find_route(model_name)
+        if route is None:
+            # Refresh route cache once on miss in case a deployment was just added
+            self.server.invalidate_route_cache()
+            route = self.server.find_route(model_name)
         if route is None:
             available = [r["alias"] for r in self.server.list_routes()]
             self._send_openai_error(
@@ -337,32 +453,42 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                 )
             return
 
-        conn: http.client.HTTPConnection | None = None
+        conn: _NoDelayHTTPConnection | None = None
+        target_port = int(route["target_port"])
+        reusable = False
         try:
             fwd_headers: dict[str, str] = {
                 "Content-Type": self.headers.get("Content-Type") or "application/json",
                 "Accept": self.headers.get("Accept") or "*/*",
                 "Content-Length": str(len(raw_body)),
-                "Connection": "close",
+                "Connection": "keep-alive",
             }
             for hdr_name in _AIMEE_FORWARD_HEADERS:
                 val = _sanitize_header_value(self.headers.get(hdr_name))
                 if val is not None:
                     fwd_headers[hdr_name] = val
 
-            conn = http.client.HTTPConnection(
-                "127.0.0.1",
-                int(route["target_port"]),
-                timeout=self.server.config.upstream_timeout_s,
-            )
             target_path = path + (f"?{parsed.query}" if parsed.query else "")
-            conn.request("POST", target_path, body=raw_body, headers=fwd_headers)
-            resp = conn.getresponse()
+            conn, from_pool = self.server.upstream_pool.acquire(target_port)
+            try:
+                conn.request("POST", target_path, body=raw_body, headers=fwd_headers)
+                resp = conn.getresponse()
+            except (http.client.HTTPException, OSError):
+                if not from_pool:
+                    raise
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                conn = _NoDelayHTTPConnection("127.0.0.1", target_port, timeout=self.server.config.upstream_timeout_s)
+                conn.request("POST", target_path, body=raw_body, headers=fwd_headers)
+                resp = conn.getresponse()
 
             content_type = resp.getheader("Content-Type") or "application/json"
             content_length = resp.getheader("Content-Length")
+            resp_conn_hdr = (resp.getheader("Connection") or "").lower()
             is_streaming = (
-                bool(parsed_body.get("stream"))
+                req_stream
                 or "text/event-stream" in content_type.lower()
                 or content_length is None
             )
@@ -388,16 +514,20 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
+                reusable = resp_conn_hdr != "close" and not resp.will_close
             else:
                 body = resp.read()
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
                 self.wfile.flush()
+                reusable = resp_conn_hdr != "close" and not resp.will_close
         except (BrokenPipeError, ConnectionResetError):
             # Client cancelled stream; immediately close upstream socket to stop generation
             self.close_connection = True
+            reusable = False
         except (OSError, http.client.HTTPException) as exc:
+            reusable = False
             self._send_openai_error(
                 HTTPStatus.SERVICE_UNAVAILABLE,
                 f"Upstream deployment '{route['alias']}' unreachable: {exc}",
@@ -406,10 +536,13 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             )
         finally:
             if conn is not None:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
+                if reusable:
+                    self.server.upstream_pool.release(target_port, conn)
+                else:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
             self.server.gate.release()
 
 
