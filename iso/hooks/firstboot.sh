@@ -35,6 +35,9 @@ systemctl --no-block restart smoothllm-admin.service 2>/dev/null || true
 systemctl enable smoothllm-gateway.service 2>/dev/null || true
 systemctl --no-block restart smoothllm-gateway.service 2>/dev/null || true
 if [ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ] && { [ -x /usr/bin/aimee-embedded-entrypoint ] || command -v aimee-server >/dev/null 2>&1; }; then
+    if command -v smoothllm-aimee-configure >/dev/null 2>&1; then
+        smoothllm-aimee-configure --apply >/dev/null 2>&1 || true
+    fi
     systemctl enable smoothllm-aimee-server.service 2>/dev/null || true
     systemctl --no-block restart smoothllm-aimee-server.service 2>/dev/null || true
 fi

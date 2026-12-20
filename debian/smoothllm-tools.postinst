@@ -20,6 +20,14 @@ if [ "$1" = "configure" ]; then
         adduser --system --ingroup smoothllm-aimee-native --home /var/lib/smoothllm/aimee-native \
             --no-create-home --shell /usr/sbin/nologin smoothllm-aimee-native >/dev/null 2>&1 || true
     fi
+    if ! getent group aimee >/dev/null 2>&1; then
+        addgroup --system aimee >/dev/null 2>&1 || true
+    fi
+    if ! getent passwd aimee >/dev/null 2>&1; then
+        adduser --system --ingroup aimee --home /var/lib/aimee \
+            --no-create-home --shell /usr/sbin/nologin aimee >/dev/null 2>&1 || true
+    fi
+    install -d -m 0700 -o aimee -g aimee /var/lib/aimee
 
     # 0751 allows smoothllm-aimee-native to traverse into its 0700 subdirectories
     # without listing /var/lib/smoothllm or reading smoothllm-admin's state.db.
