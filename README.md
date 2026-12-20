@@ -61,6 +61,7 @@ make diag-inspect
 | [Benchmark results](docs/BENCHMARK-RESULTS-0.1.md) | Bare-metal (dual RX 7900 XTX), PVE LXC (RTX 5080, Intel UHD 770, i7-14700K), and Linux `7.4-rc6` measurements |
 | [Support matrix](docs/SUPPORT-MATRIX.md) | Generated hardware and runtime qualification table from `tuples/*.json` |
 | [Operator guide](docs/OPERATOR-GUIDE.md) | Runbook for inspection, qualification gates, rollback, and A/B benchmarks |
+| [Docker container](docs/DOCKER.md) | Multi-stage Debian Trixie container build, Compose overlays (AMD/NVIDIA/CPU), and host-kernel limits |
 | [Power management](docs/POWER-MANAGEMENT.md) | Wake-on-LAN, idle auto-sleep (`smoothllm-sleepd`), and wake-on-demand proxy (`smoothllm-wake`) |
 | [GPU compatibility](docs/GPU-COMPATIBILITY.md) | Native AMD, NVIDIA, and Intel compute stacks and pinning |
 | [Channels](docs/CHANNELS.md) | APT suite layout, pinning, and `smoothapt` publication |

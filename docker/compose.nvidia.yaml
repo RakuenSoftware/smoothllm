@@ -1,0 +1,13 @@
+# NVIDIA GPU passthrough overlay for SmoothLLM Docker Compose (requires nvidia-container-toolkit).
+# Usage: docker compose -f docker/compose.yaml -f docker/compose.nvidia.yaml up -d
+services:
+  smoothllm:
+    ipc: host
+    shm_size: "16gb"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
