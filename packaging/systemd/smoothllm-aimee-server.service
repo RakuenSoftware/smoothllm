@@ -1,25 +1,32 @@
 [Unit]
-Description=SmoothLLM Local Aimee Server (mTLS Authority :8743 & Web UI :8443)
+Description=SmoothLLM Local Aimee Embedded Server (mTLS Authority :8743 & Embedded Dashboard /aimee-app)
 Documentation=https://github.com/RakuenSoftware/aimee
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 
 [Service]
 Type=simple
-User=aimee
-Group=aimee
+# The embedded entrypoint starts as root solely to scrub first-boot Vault
+# credentials, keep aimee-runtime-web's PAM/UDS attestation working, and drop
+# aimee-server + Go modules to the unprivileged 'aimee' system user.
+Environment=AIMEE_DEPLOYMENT_PROFILE=embedded
+Environment=AIMEE_WFE_ENGINE=off
+Environment=AIMEE_MODULE_ROUNDTABLE=off
+Environment=AIMEE_NO_TINI=1
+Environment=AIMEE_HOME=/var/lib/aimee
+Environment=AIMEE_MODULES_DIR=/usr/libexec/aimee-modules
+Environment=AIMEE_WEB_BIND=127.0.0.1:8444
+Environment=AIMEE_WEB_NO_TLS=1
+Environment=AIMEE_WEB_BASE_PATH=/aimee-app
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=-/etc/default/smoothllm-aimee-server
-ExecStart=/usr/bin/aimee-server --config /etc/aimee/server.toml
+ExecStart=/usr/bin/aimee-embedded-entrypoint
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
-NoNewPrivileges=yes
+LimitSTACK=67108864
+LimitCORE=0
 PrivateTmp=yes
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/var/lib/aimee /run/aimee
-StateDirectory=aimee
-StateDirectoryMode=0700
 RuntimeDirectory=aimee
 RuntimeDirectoryMode=0750
 

@@ -254,7 +254,17 @@ export interface EngineSummary {
 export interface AimeeStatusResponse {
   cli: { installed: boolean; binary_path: string; version: string | null };
   native_launcher: { installed: boolean; binary_path: string; version: string | null };
-  local_server: { unit: string; active_state: string; active: boolean; mtls_port: number; web_port: number };
+  embedded_installer?: { installed: boolean; binary_path: string };
+  local_server: {
+    unit: string;
+    active_state: string;
+    active: boolean;
+    deployment_profile?: string;
+    mtls_port: number;
+    web_port: number;
+    web_base_path?: string;
+    web_url_path?: string;
+  };
   enrollment: {
     mode: "local" | "remote";
     endpoint_host: string;

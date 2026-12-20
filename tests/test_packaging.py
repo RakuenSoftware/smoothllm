@@ -284,6 +284,35 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("proxy_pass http://127.0.0.1:8421;", nginx)
         self.assertIn("proxy_buffering off;", nginx)
 
+    def test_aimee_embedded_service_nginx_and_compile_wiring(self) -> None:
+        unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-server.service").read_text(encoding="utf-8")
+        self.assertIn("AIMEE_DEPLOYMENT_PROFILE=embedded", unit)
+        self.assertIn("AIMEE_WFE_ENGINE=off", unit)
+        self.assertIn("AIMEE_WEB_BIND=127.0.0.1:8444", unit)
+        self.assertIn("AIMEE_WEB_NO_TLS=1", unit)
+        self.assertIn("AIMEE_WEB_BASE_PATH=/aimee-app", unit)
+        self.assertIn("ExecStart=/usr/bin/aimee-embedded-entrypoint", unit)
+        self.assertIn("LimitSTACK=67108864", unit)
+        self.assertIn("LimitCORE=0", unit)
+
+        for conf_rel in ("packaging/nginx/smoothllm-admin.conf", "docker/nginx-container.conf"):
+            conf = (REPO_ROOT / conf_rel).read_text(encoding="utf-8")
+            self.assertIn("location = /aimee-app", conf, conf_rel)
+            self.assertIn("location /aimee-app/", conf, conf_rel)
+            self.assertIn("proxy_pass http://127.0.0.1:8444/;", conf, conf_rel)
+
+        manifest = json.loads((REPO_ROOT / "packaging/backends/aimee.json").read_text(encoding="utf-8"))
+        srv_pkg = next(p for p in manifest["packages"] if p["name"] == "smoothllm-aimee-server")
+        self.assertEqual(srv_pkg["deployment_profile"], "embedded")
+        self.assertEqual(srv_pkg["web_base_path"], "/aimee-app")
+        self.assertEqual(srv_pkg["ports"]["web_ui"], 8444)
+        self.assertEqual(srv_pkg["installer"], "/usr/bin/aimee-embedded-install")
+
+        compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
+        self.assertIn("install-embedded.sh", compile_sh)
+        self.assertIn("--smoothllm", compile_sh)
+        subprocess.run(["bash", "-n", str(REPO_ROOT / "packaging/compile-backend.sh")], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
