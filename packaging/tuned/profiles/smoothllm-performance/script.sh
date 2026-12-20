@@ -12,7 +12,7 @@ STATE_FILE="/run/smoothllm-amd-dpm-state.json"
 if command -v python3 >/dev/null 2>&1 && python3 -c "import smoothllm.power" >/dev/null 2>&1; then
     case "${1:-}" in
         start)
-            python3 -c "from pathlib import Path; from smoothllm.power import apply_amd_dpm_policy; apply_amd_dpm_policy('compute_auto', state_path=Path('$STATE_FILE'))"
+            python3 -c "from pathlib import Path; from smoothllm.power import apply_amd_dpm_policy, apply_persisted_gpu_settings; apply_amd_dpm_policy('compute_auto', state_path=Path('$STATE_FILE')); apply_persisted_gpu_settings()"
             ;;
         stop)
             python3 -c "from pathlib import Path; from smoothllm.power import restore_amd_dpm_state; restore_amd_dpm_state(state_path=Path('$STATE_FILE'))"
