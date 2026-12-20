@@ -362,9 +362,7 @@ case "${COMPONENT}" in
       install -m 0644 "${SRC_DIR}/frontend/dist/index.html" \
         "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web/index.html"
     fi
-    mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system"
-    install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-server.service" \
-      "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system/smoothllm-aimee-server.service"
+    # Note: smoothllm-aimee-server.service is owned by smoothllm-tools to avoid dpkg file overlap.
     ;;
 
   radiance)

@@ -1,0 +1,387 @@
+"""Auto-configuration and supervision for Embedded Aimee paired with smooth-radiance.
+
+Discovers the local smooth-radiance endpoint and active model(s) from either the
+live OpenAI-compatible /v1/models endpoint or /etc/smoothllm/radiance.yaml, then
+idempotently configures Embedded Aimee ($AIMEE_HOME/aimee.yaml, provider state,
+and /etc/default/smoothllm-aimee-server) without clobbering operator overrides
+such as AIMEE_UPSTREAM_URL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pwd
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from smoothllm.radiance import DEFAULT_RADIANCE_CONFIG_PATH, parse_radiance_yaml_all_models
+
+DEFAULT_AIMEE_HOME = Path("/var/lib/aimee")
+DEFAULT_AIMEE_ENV_FILE = Path("/etc/default/smoothllm-aimee-server")
+DEFAULT_AIMEE_SPA_PATH = Path("/usr/share/smoothllm/aimee-runtime-web/index.html")
+DEFAULT_AIMEE_MODULES_DIR = Path("/usr/libexec/smoothllm/aimee-modules")
+DEFAULT_RADIANCE_PORT = 8000
+DEFAULT_AIMEE_WEB_PORT = 8444
+DEFAULT_AIMEE_WEB_BASE_PATH = "/aimee-app"
+
+
+@dataclass(frozen=True)
+class RadianceEndpointInfo:
+    host: str
+    port: int
+    base_url: str
+    default_model: str
+    models: tuple[str, ...]
+    source: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "provider": "smooth-radiance",
+            "host": self.host,
+            "port": self.port,
+            "base_url": self.base_url,
+            "default_model": self.default_model,
+            "models": list(self.models),
+            "source": self.source,
+        }
+
+
+def _probe_live_models(base_url: str, *, timeout: float = 2.0) -> list[str]:
+    url = f"{base_url.rstrip('/')}/models"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return []
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (OSError, urllib.error.URLError, ValueError):
+        return []
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return []
+    models: list[str] = []
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+            models.append(item["id"].strip())
+    return models
+
+
+def discover_smooth_radiance(
+    *,
+    radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH,
+    probe_live: bool = True,
+    timeout: float = 2.0,
+) -> RadianceEndpointInfo:
+    """Discover local smooth-radiance port and model list."""
+    port = DEFAULT_RADIANCE_PORT
+    yaml_models: list[str] = []
+    if radiance_config_path.is_file():
+        raw = radiance_config_path.read_text(encoding="utf-8", errors="replace")
+        parsed = parse_radiance_yaml_all_models(raw)
+        srv = parsed.get("server") or {}
+        raw_port = srv.get("port")
+        if raw_port is not None:
+            try:
+                p = int(str(raw_port).strip())
+                if 1 <= p <= 65535:
+                    port = p
+            except ValueError:
+                pass
+        models_map = parsed.get("models") or {}
+        if isinstance(models_map, dict):
+            yaml_models = [str(k).strip() for k in models_map.keys() if str(k).strip()]
+
+    base_url = f"http://127.0.0.1:{port}/v1"
+    live_models = _probe_live_models(base_url, timeout=timeout) if probe_live else []
+    if live_models:
+        models = tuple(live_models)
+        source = "live_v1_models"
+    elif yaml_models:
+        models = tuple(yaml_models)
+        source = "radiance_yaml"
+    else:
+        models = ("default",)
+        source = "default_fallback"
+
+    return RadianceEndpointInfo(
+        host="127.0.0.1",
+        port=port,
+        base_url=base_url,
+        default_model=models[0],
+        models=models,
+        source=source,
+    )
+
+
+def render_embedded_aimee_yaml(endpoint: RadianceEndpointInfo) -> str:
+    """Render minimal embedded Aimee server YAML wired to local smooth-radiance."""
+    return (
+        "# Auto-configured by smoothllm-aimee-configure (embedded deployment profile)\n"
+        "aimee:\n"
+        "  deployment_profile: embedded\n"
+        "  api:\n"
+        "    http_port: 8740\n"
+        "    tls_port: 8743\n"
+        "    mtls: optional\n"
+        "    rate_limit_per_min: 0\n"
+        '    remote_writes: "off"\n'
+        "  providers:\n"
+        "    default: smooth-radiance\n"
+        "    smooth-radiance:\n"
+        "      type: openai\n"
+        f"      base_url: {endpoint.base_url}\n"
+        f"      model: {endpoint.default_model}\n"
+        "      api_key_required: false\n"
+        "ensemble:\n"
+        "  enabled: false\n"
+    )
+
+
+def merge_env_file(existing_text: str, updates: dict[str, str]) -> str:
+    """Merge managed key=value pairs into an EnvironmentFile while preserving operator overrides."""
+    lines = existing_text.splitlines() if existing_text else []
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            out.append(line)
+            continue
+        key, _ = stripped.split("=", 1)
+        key = key.strip()
+        if key in updates:
+            out.append(f"{key}={updates[key]}")
+            seen.add(key)
+        else:
+            out.append(line)
+    for key, val in updates.items():
+        if key not in seen:
+            out.append(f"{key}={val}")
+    return "\n".join(out) + "\n"
+
+
+def configure_embedded_aimee(
+    *,
+    aimee_home: Path = DEFAULT_AIMEE_HOME,
+    env_file: Path = DEFAULT_AIMEE_ENV_FILE,
+    radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH,
+    probe_live: bool = True,
+    apply: bool = False,
+    overwrite_yaml: bool = False,
+) -> dict[str, Any]:
+    """Discover smooth-radiance and generate/apply embedded Aimee configuration."""
+    endpoint = discover_smooth_radiance(
+        radiance_config_path=radiance_config_path,
+        probe_live=probe_live,
+    )
+    yaml_path = aimee_home / "aimee.yaml"
+    provider_json_path = aimee_home / "smoothllm-provider.json"
+    rendered_yaml = render_embedded_aimee_yaml(endpoint)
+
+    managed_env = {
+        "AIMEE_DEPLOYMENT_PROFILE": "embedded",
+        "AIMEE_HOME": str(aimee_home),
+        "AIMEE_WEB_BIND": f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}",
+        "AIMEE_WEB_NO_TLS": "1",
+        "AIMEE_WEB_BASE_PATH": DEFAULT_AIMEE_WEB_BASE_PATH,
+        "AIMEE_DEFAULT_PROVIDER": "smooth-radiance",
+        "AIMEE_LOCAL_LLM_URL": endpoint.base_url,
+        "AIMEE_LOCAL_LLM_MODEL": endpoint.default_model,
+    }
+    existing_env = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else ""
+    merged_env = merge_env_file(existing_env, managed_env)
+
+    provider_doc = {
+        "schema_version": 1,
+        "deployment_profile": "embedded",
+        "web_bind": f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}",
+        "web_base_path": DEFAULT_AIMEE_WEB_BASE_PATH,
+        "radiance": endpoint.to_dict(),
+    }
+
+    yaml_written = False
+    if apply:
+        aimee_home.mkdir(parents=True, exist_ok=True)
+        env_file.parent.mkdir(parents=True, exist_ok=True)
+        should_write_yaml = overwrite_yaml or not yaml_path.is_file() or (
+            "Auto-configured by smoothllm-aimee-configure" in yaml_path.read_text(encoding="utf-8", errors="replace")
+        )
+        if should_write_yaml:
+            yaml_path.write_text(rendered_yaml, encoding="utf-8")
+            yaml_written = True
+        provider_json_path.write_text(json.dumps(provider_doc, indent=2) + "\n", encoding="utf-8")
+        env_file.write_text(merged_env, encoding="utf-8")
+        try:
+            pw = pwd.getpwnam("aimee")
+            os.chown(aimee_home, pw.pw_uid, pw.pw_gid)
+            os.chmod(aimee_home, 0o700)
+            for p in (yaml_path, provider_json_path):
+                if p.is_file():
+                    os.chown(p, pw.pw_uid, pw.pw_gid)
+                    os.chmod(p, 0o600)
+        except (KeyError, PermissionError, OSError):
+            pass
+
+    return {
+        "ok": True,
+        "applied": apply,
+        "yaml_written": yaml_written,
+        "aimee_home": str(aimee_home),
+        "aimee_yaml": str(yaml_path),
+        "provider_json": str(provider_json_path),
+        "env_file": str(env_file),
+        "radiance": endpoint.to_dict(),
+    }
+
+
+def _ensure_local_postgres_db() -> None:
+    """Best-effort creation of local PostgreSQL 'aimee' role and database when postgres is local."""
+    if not Path("/usr/bin/psql").is_file():
+        return
+    try:
+        subprocess.run(
+            [
+                "su",
+                "-",
+                "postgres",
+                "-c",
+                "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='aimee'\" | grep -q 1 || createuser aimee",
+            ],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+        subprocess.run(
+            [
+                "su",
+                "-",
+                "postgres",
+                "-c",
+                "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='aimee'\" | grep -q 1 || createdb -O aimee aimee",
+            ],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def configure_cli_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="smoothllm-aimee-configure",
+        description="Auto-configure Embedded Aimee to use local smooth-radiance.",
+    )
+    parser.add_argument("--aimee-home", type=Path, default=DEFAULT_AIMEE_HOME)
+    parser.add_argument("--env-file", type=Path, default=DEFAULT_AIMEE_ENV_FILE)
+    parser.add_argument("--radiance-config", type=Path, default=DEFAULT_RADIANCE_CONFIG_PATH)
+    parser.add_argument("--no-probe", action="store_true", help="Skip live HTTP probe of /v1/models")
+    parser.add_argument("--apply", action="store_true", help="Write configuration files to disk")
+    parser.add_argument("--overwrite-yaml", action="store_true", help="Overwrite customized aimee.yaml")
+    args = parser.parse_args(argv)
+
+    result = configure_embedded_aimee(
+        aimee_home=args.aimee_home,
+        env_file=args.env_file,
+        radiance_config_path=args.radiance_config,
+        probe_live=not args.no_probe,
+        apply=args.apply,
+        overwrite_yaml=args.overwrite_yaml,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def entrypoint_main(argv: list[str] | None = None) -> int:
+    """Supervise embedded aimee-server + aimee-runtime-web with smooth-radiance auto-config."""
+    del argv
+    aimee_home = Path(os.environ.get("AIMEE_HOME", str(DEFAULT_AIMEE_HOME)))
+    configure_embedded_aimee(aimee_home=aimee_home, apply=True)
+    _ensure_local_postgres_db()
+
+    server_bin = Path(os.environ.get("AIMEE_SERVER_BIN", "/usr/bin/aimee-server"))
+    web_bin = Path(os.environ.get("AIMEE_RUNTIME_WEB_BIN", "/usr/bin/aimee-runtime-web"))
+    spa_path = Path(os.environ.get("AIMEE_SPA_PATH", str(DEFAULT_AIMEE_SPA_PATH)))
+    web_bind = os.environ.get("AIMEE_WEB_BIND", f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}")
+    web_port = web_bind.rsplit(":", 1)[-1] if ":" in web_bind else str(DEFAULT_AIMEE_WEB_PORT)
+    sock_path = aimee_home / "aimee.sock"
+
+    child_env = dict(os.environ)
+    child_env.setdefault("AIMEE_DEPLOYMENT_PROFILE", "embedded")
+    child_env.setdefault("AIMEE_HOME", str(aimee_home))
+    child_env.setdefault("AIMEE_MODULES_DIR", str(DEFAULT_AIMEE_MODULES_DIR))
+    child_env.setdefault("AIMEE_WEB_BIND", web_bind)
+    child_env.setdefault("AIMEE_WEB_NO_TLS", "1")
+    child_env.setdefault("AIMEE_WEB_BASE_PATH", DEFAULT_AIMEE_WEB_BASE_PATH)
+
+    if not server_bin.is_file():
+        print(f"aimee-embedded-entrypoint: {server_bin} not found", file=sys.stderr)
+        return 127
+
+    procs: list[subprocess.Popen[bytes]] = []
+    stopping = False
+
+    def _handle_sig(signum: int, _frame: Any) -> None:
+        nonlocal stopping
+        stopping = True
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+
+    signal.signal(signal.SIGTERM, _handle_sig)
+    signal.signal(signal.SIGINT, _handle_sig)
+
+    srv_proc = subprocess.Popen(
+        [str(server_bin), "--foreground", f"--socket={sock_path}"],
+        env=child_env,
+    )
+    procs.append(srv_proc)
+
+    if web_bin.is_file():
+        web_cmd = [
+            str(web_bin),
+            "-port",
+            str(web_port),
+            "-socket",
+            str(sock_path),
+            "-db",
+            str(aimee_home / "webchat.db"),
+        ]
+        if spa_path.is_file():
+            web_cmd.extend(["-spa", str(spa_path)])
+        web_proc = subprocess.Popen(web_cmd, env=child_env)
+        procs.append(web_proc)
+
+    exit_code = 0
+    try:
+        while not stopping:
+            for p in procs:
+                rc = p.poll()
+                if rc is not None:
+                    exit_code = rc
+                    stopping = True
+                    break
+            time.sleep(0.5)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+        for p in procs:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(configure_cli_main())
