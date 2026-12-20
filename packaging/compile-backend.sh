@@ -241,7 +241,8 @@ case "${COMPONENT}" in
     AIMEE_MEM_DIR="${BUILD_DIR}/memory-bundle"
     AIMEE_THIN_DIR="${BUILD_DIR}/thinclient-build"
     AIMEE_MODRT_DIR="${BUILD_DIR}/module-runtime"
-    mkdir -p "${AIMEE_MOD_DIR}" "${AIMEE_MEM_DIR}" "${AIMEE_THIN_DIR}" "${AIMEE_MODRT_DIR}"
+    mkdir -p "${AIMEE_MOD_DIR}" "${AIMEE_MEM_DIR}" "${AIMEE_THIN_DIR}"
+    rm -rf "${AIMEE_MODRT_DIR}"
 
     # 1. Build Go control-plane, module runtime, and delegate egress binaries
     (
