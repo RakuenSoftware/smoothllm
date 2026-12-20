@@ -313,7 +313,7 @@ class TestPackaging(unittest.TestCase):
             conf = (REPO_ROOT / conf_rel).read_text(encoding="utf-8")
             self.assertIn("location = /aimee-app", conf, conf_rel)
             self.assertIn("location /aimee-app/", conf, conf_rel)
-            self.assertIn("proxy_pass http://127.0.0.1:8444/;", conf, conf_rel)
+            self.assertIn("proxy_pass https://127.0.0.1:8444/;", conf, conf_rel)
 
         manifest = json.loads((REPO_ROOT / "packaging/backends/aimee.json").read_text(encoding="utf-8"))
         srv_pkg = next(p for p in manifest["packages"] if p["name"] == "smoothllm-aimee-server")

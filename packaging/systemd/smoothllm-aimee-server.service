@@ -9,12 +9,15 @@ Type=simple
 # The embedded entrypoint starts as root solely to scrub first-boot Vault
 # credentials, keep aimee-runtime-web's PAM/UDS attestation working, and drop
 # aimee-server + Go modules to the unprivileged 'aimee' system user.
+Environment=HOME=/var/lib/aimee
 Environment=AIMEE_DEPLOYMENT_PROFILE=embedded
+Environment=AIMEE_INSTANCE_ROLE=server
 Environment=AIMEE_WFE_ENGINE=off
 Environment=AIMEE_MODULE_ROUNDTABLE=off
 Environment=AIMEE_NO_TINI=1
 Environment=AIMEE_HOME=/var/lib/aimee
 Environment=AIMEE_MODULES_DIR=/usr/libexec/smoothllm/aimee-modules
+Environment=LD_LIBRARY_PATH=/usr/lib/smoothllm/aimee
 Environment=AIMEE_WEB_BIND=127.0.0.1:8444
 Environment=AIMEE_WEB_NO_TLS=1
 Environment=AIMEE_WEB_BASE_PATH=/aimee-app
