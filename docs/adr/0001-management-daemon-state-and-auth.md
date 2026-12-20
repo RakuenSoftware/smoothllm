@@ -29,7 +29,7 @@ The managed inference platform requires durable state (models, artifacts, deploy
   - `deployments` (desired state: ID, alias, model/artifact ID, engine/version, validated config JSON including `aimee_native` toggle/policy, device pool by stable PCI BDF/UUID, priority, startup/wake policy, desired_state, revision)
   - `deployment_revisions` (immutable config snapshots enabling one-click rollback)
   - `deployment_runtime` (observed state: systemd unit, PID, actual VRAM/RAM bytes, readiness, health timestamp, bound `aimee-native` unit/health, reconciled independently from `deployments`)
-  - `aimee_enrollment` (enrollment mode `local|remote`, endpoint hostname, profile directory path, status, last verified timestamp — **never** stores private keys, client certificates, bearer tokens, or Aimee memory records; those stay strictly in owner-only `0600` files owned by `smoothllm-aimee-native` per [ADR-0007](0007-aimee-and-aimee-native-integration.md))
+  - `aimee_enrollment` (enrollment mode `local|remote`, endpoint hostname, profile directory path, status, last verified timestamp; **never** stores private keys, client certificates, bearer tokens, or Aimee memory records, which stay strictly in owner-only `0600` files owned by `smoothllm-aimee-native` per [ADR-0007](0007-aimee-and-aimee-native-integration.md))
   - `reservations` (deployment ID, stable device ID, reserved VRAM/RAM bytes, lease state)
   - `operations` (persisted job ID, kind, target ID, state `queued|running|cancelling|succeeded|failed|cancelled`, progress counters, error code/summary, redacted log path, started/updated/finished timestamps)
   - `schedules` (ID, deployment ID, kind `startup|on_demand|window`, cron/window spec, explicit IANA timezone, missed-event policy, enabled)

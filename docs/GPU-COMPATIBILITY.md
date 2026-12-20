@@ -42,6 +42,15 @@ When `trixie-backports` lags a required Mesa fix, SmoothLLM will consume SmoothK
 
 Prefer SmoothLLM's isolated runtime prefix (`/opt/smoothllm/therock`) or normal vendor paths (`/opt/rocm/core-10.2`, `/usr/local/cuda-13.5`) with unit-scoped `ROCM_PATH` / `RPATH` rather than global `LD_LIBRARY_PATH` or `LD_PRELOAD`. Python virtual environments do not isolate native shared-library ABI; verify live process mappings with `smoothllm-diag abi --pid <pid>`.
 
+```mermaid
+flowchart TD
+    Unit["systemd Engine Unit (RenderedLaunchSpec.env)"] --> TR["/opt/smoothllm/therock (Default AMD TheRock: gfx906, gfx1100+)"]
+    Unit --> LEG["/opt/rocm/core-10.2 (Legacy Qualified ROCm 10.2)"]
+    Unit --> CU["/usr/local/cuda-13.5 (NVIDIA CUDA 13.5, open DKMS 620)"]
+    Unit --> MESA["Mesa 26.1.6 backports (RADV / Intel ANV Vulkan)"]
+    TR & LEG & CU & MESA --> ABI["smoothllm-diag abi --pid <pid> (0 missing DSOs, 0 generation mixing)"]
+```
+
 ## References
 
 - [AMD ROCm 10 documentation](https://rocm.docs.amd.com/)

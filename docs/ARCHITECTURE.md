@@ -1,6 +1,6 @@
 # Architecture
 
-SmoothLLM is the bare-metal inference flavor of the Smooth* ecosystem, built on Debian Trixie and the shared SmoothKernel. A qualified operating environment remains the foundation; the accepted product direction also adds local web-managed inference for llama.cpp, Radiance and Strata. Engines run natively through standard ROCm, Vulkan, CUDA, and POSIX interfaces, and remain independently usable. The managed platform is detailed in [INFERENCE-PLATFORM.md](INFERENCE-PLATFORM.md); future features below are planned, not current qualification claims. Boundaries and guardrails live in [SCOPE.md](SCOPE.md).
+SmoothLLM is the bare-metal inference flavor of the Smooth* ecosystem, built on Debian Trixie and the shared SmoothKernel. A qualified operating environment is the base; the local management plane adds web and CLI control for `llama.cpp`, `smooth-radiance`, and `Strata`. Engines run natively through standard ROCm/TheRock, Vulkan, CUDA, and POSIX interfaces, and remain usable without the management plane. See [INFERENCE-PLATFORM.md](INFERENCE-PLATFORM.md) for the managed layer and [SCOPE.md](SCOPE.md) for boundaries and guardrails.
 
 ```mermaid
 flowchart TD
@@ -13,14 +13,16 @@ flowchart TD
     end
     subgraph Host["SmoothLLM Bare-Metal Host"]
         NG["nginx HTTPS (:443)"] --> AD["smoothllm-admin (:8420) + SmoothGUI"]
-        APPS["Native Engines (Radiance, llama.cpp, Strata planned; unmanaged apps)"]
+        NG --> GW["smoothllm-gateway (:8421)"]
+        AD --> HC["smoothllm-hostctl (/run/smoothllm/hostctl.sock)"]
+        GW --> APPS["Native Engines (smooth-radiance, llama.cpp, Strata; unmanaged apps)"]
         SD["smoothllm-sleepd (Idle S3 + Pre/Post Hooks)"]
-        RT["Pinned Runtimes (ROCm 10.2, Mesa 26.1.6, CUDA 13.5)"]
-        SK["SmoothKernel + TuneD + iommu=pt + udev"]
+        RT["Pinned Runtimes (ROCm/TheRock, Mesa 26.1.6, CUDA 13.5)"]
+        SK["SmoothKernel + TuneD + iommu=pt + udev + N-bank RAM"]
         HW["Bare-Metal Hardware (CPU, GPUs, NVMe, NICs)"]
         APPS --> RT --> SK --> HW
-        AD -. "inspect, configure, rollback" .-> SK
-        AD -. "planned: model lifecycle, deployment scheduling, placement" .-> APPS
+        HC -. "allowlisted systemctl, tuned, network, apt, dpm" .-> SK
+        AD -. "model lifecycle, deployment scheduling, placement" .-> APPS
         SD -. "arm WoL, stop/start GPU service, re-apply TuneD" .-> SK
     end
     C1 --> WP
@@ -31,31 +33,33 @@ flowchart TD
 
 ## Ecosystem responsibilities
 
-As of 2026-12-10, five repositories divide the work:
+As of 2026-12-20, six repositories divide the work:
 
 - **[SmoothKernel](https://github.com/RakuenSoftware/smoothkernel):** Builds the shared kernel per architecture (`7.2.15` production, `VARIANT=` experimental builds for `7.4-rc6` and compiler/scheduler A/B), OpenZFS, DKMS headers, and signing.
 - **[smoothiso](https://github.com/RakuenSoftware/smoothiso):** Builds the hybrid BIOS/UEFI Debian installer ISO. SmoothLLM supplies `iso/product.env` and hooks (`embed.sh`, `packages.sh`, `configure.sh`, `firstboot.sh`).
-- **[smoothapt](https://github.com/RakuenSoftware/smoothapt):** Publishes attested GitHub releases at `updates.rakuensoftware.com/public`. Kernels live in `common`; SmoothLLM packages live in `smoothllm`.
-- **[SmoothGUI](https://github.com/RakuenSoftware/smoothgui):** Provides the `@rakuensoftware/smoothgui` (`0.13.0` consumed by existing SmoothLLM UI) React/TypeScript component library and installer frontend. It is the shared source of truth for ecosystem-wide look/feel; use SmoothNAS and SmoothRouter as the authoritative design references ([GUI-DESIGN.md](GUI-DESIGN.md)).
-- **SmoothLLM (this repository):** Owns tuple manifests, APT pinning, udev rules, TuneD profiles, diagnostics/benchmark/power CLIs, the local admin service and UI, installer hooks, bare-metal qualification, and the planned managed inference API/engine adapters, scheduler and web workflows.
+- **[smoothapt](https://github.com/RakuenSoftware/smoothapt):** Publishes attested GitHub releases at `updates.rakuensoftware.com/public`. Kernels live in `common`; SmoothLLM and `smooth-radiance` packages live in `smoothllm`.
+- **[SmoothGUI](https://github.com/RakuenSoftware/smoothgui):** Provides the `@rakuensoftware/smoothgui` (`0.13.0`) React/TypeScript component library and installer frontend. SmoothNAS and SmoothRouter are the ecosystem design references ([GUI-DESIGN.md](GUI-DESIGN.md)).
+- **[smooth-radiance](https://github.com/RakuenSoftware/smooth-radiance):** Maintains Rakuen's bare-metal AMD Radiance engine (`2.11.0.31`), with fused RDNA3 kernels, native `/v1/native/banks` for Aimee Native, and `--load-workers`, packaged directly into `smoothapt`.
+- **SmoothLLM (this repository):** Owns tuple manifests, APT pinning, udev rules, TuneD profiles, diagnostics/benchmark/power/control CLIs, the local admin/hostctl/gateway services, engine adapters (`RadianceAdapter`, `LlamaCppAdapter`, `StrataAdapter`), N-bank host RAM striping (`smoothllm.ram_banks`), installer hooks, and bare-metal qualification.
 
 ## Administration surface
 
-`smoothllm-admin` (`src/smoothllm/admin_api.py`) binds to `127.0.0.1:8420` behind nginx HTTPS (`packaging/nginx/smoothllm-admin.conf`) and serves the compiled `@rakuensoftware/smoothgui` React bundle (`ui-smoothgui/dist`, with `ui/` as a zero-Node fallback). All read endpoints require a bearer token when configured; mutations additionally require `--allow-mutations`.
+`smoothllm-admin` (`src/smoothllm/admin_api.py`) runs unprivileged on `127.0.0.1:8420` behind nginx HTTPS (`packaging/nginx/smoothllm-admin.conf`) and serves the compiled `@rakuensoftware/smoothgui` React bundle (`ui-smoothgui/dist`, with `ui/` as a zero-Node fallback). Privileged system actions run through `smoothllm-hostctl` over `/run/smoothllm/hostctl.sock` with `SO_PEERCRED` peer validation and strict allowlists. Streaming inference traffic flows through the separate unbuffered `smoothllm-gateway` (`127.0.0.1:8421`) or directly to the engine.
 
-- **Diagnostics and topology:** Live CPU ISA, NUMA, PCIe link widths, GPU sensors, APT policy health, and runtime manifests (`GET /api/v1/diagnostics`, `/topology`, `/apt`, `/manifest`).
+- **Diagnostics and topology:** Live CPU ISA, L3 CCX domains, N-bank RAM plan, NUMA, PCIe link widths, GPU sensors, APT policy health, and runtime manifests (`GET /api/v1/diagnostics`, `/inventory`, `/topology`, `/apt`, `/manifest`).
 - **Tuples and rollback:** Qualification gate evaluation, hardware recommendation, and last-known-good snapshot planning (`GET /api/v1/tuples`, `/rollback`).
-- **System policy:** TuneD profile switching, static/DHCP `systemd-networkd` interface configuration, Wake-on-LAN and `smoothllm-sleepd` policy management, and optional Radiance config/service control (`POST /api/v1/profiles/select`, `/network/configure`, `/power/*`, `/radiance/*`).
+- **Managed inference and Aimee:** Model discovery/import/download, deployment validation with unit-scoped `ram_banks` and TheRock env rendering, scheduling, Aimee Native bridge management, and benchmark execution (`smoothllm-ctl` mirrors every web workflow).
+- **System policy:** TuneD profile switching, static/DHCP `systemd-networkd` interface configuration, AMD GPU DPM policy, and Wake-on-LAN / `smoothllm-sleepd` management (`POST /api/v1/profiles/select`, `/network/configure`, `/power/*`).
 
-Every existing admin operation maps to a stdlib Python CLI (`smoothllm-diag`, `smoothllm-bench`, `smoothllm-power`, `smoothllm-wake`) so headless operators never need a browser. The managed deployment/scheduling API must likewise be usable independently of the browser; all normal managed operations must also be available directly in the single web pane.
+Every admin operation maps to a stdlib Python CLI (`smoothllm-ctl`, `smoothllm-diag`, `smoothllm-bench`, `smoothllm-power`, `smoothllm-wake`) so headless operators never need a browser.
 
-## Managed inference extension (planned)
+## Managed inference design
 
-Extend the existing admin service and typed API, splitting constrained workers or an optional streaming gateway only where justified. The single SmoothGUI pane will manage model imports/downloads/native conversion, compatibility, deployment profiles and per-device placement, durable jobs, schedules/priority queues, resource admission, multi-model residency, engine package lifecycle, telemetry, benchmarks and recovery. No separate frontend for each engine; unmanaged direct inference remains supported. Use systemd lifecycle supervision, persist desired and observed state separately, and integrate the scheduler with existing sleep/wake readiness. Engine execution and its internal scheduler remain vendor/engine-specific; do not add a per-token management dependency.
+The management plane persists desired state in SQLite WAL (`/var/lib/smoothllm/state.db`) separately from observed systemd and process state. Engine execution and internal token scheduling remain inside each engine with zero per-token dependency on `smoothllm-admin`.
 
-- [INFERENCE-PLATFORM.md](INFERENCE-PLATFORM.md): engine scope, adapter contracts, native packaging, scheduling, resource/model management, security and tests.
-- [GUI-DESIGN.md](GUI-DESIGN.md): modernization of existing SmoothLLM pages with shared SmoothGUI look/feel from SmoothNAS and SmoothRouter.
-- [HETEROGENEOUS-AMD.md](HETEROGENEOUS-AMD.md): native gfx906/gfx1100 runtime and Radiance execution qualification, arbitrary device counts and per-device memory budgets.
+- **[INFERENCE-PLATFORM.md](INFERENCE-PLATFORM.md):** Engine scope, adapter contracts, native packaging, scheduling, resource/model management, security, and tests.
+- **[GUI-DESIGN.md](GUI-DESIGN.md):** SmoothGUI alignment with SmoothNAS and SmoothRouter.
+- **[HETEROGENEOUS-AMD.md](HETEROGENEOUS-AMD.md):** Native `gfx906`/`gfx1100` TheRock runtime, Radiance mixed-device execution, and per-device memory budgets.
 
 ## Relation to SmoothNAS inference plugins
 

@@ -1,6 +1,6 @@
 # Managed inference platform: architecture and product strategy
 
-Status: accepted product direction, implementation plan (2026-12-17). This is not a claim that the features below are already shipped or hardware-qualified. See [Roadmap](ROADMAP.md), [Scope](SCOPE.md), [Architecture](ARCHITECTURE.md), [GUI modernization](GUI-DESIGN.md), [Heterogeneous AMD inference](HETEROGENEOUS-AMD.md), [M0 audit](M0-AUDIT.md), and [ADRs](adr/README.md).
+Status: implemented control plane and engine adapters (`smoothllm 0.2.92+`), with ongoing physical hardware qualification as of 2026-12-20. Software implementation is not a physical qualification claim; see [Support matrix](SUPPORT-MATRIX.md) for per-tuple qualification tiers. See [Roadmap](ROADMAP.md), [Scope](SCOPE.md), [Architecture](ARCHITECTURE.md), [GUI modernization](GUI-DESIGN.md), [Heterogeneous AMD inference](HETEROGENEOUS-AMD.md), [M0 audit](M0-AUDIT.md), and [ADRs](adr/README.md).
 
 ## 1. Product decision
 
@@ -10,9 +10,9 @@ The accepted engines are:
 
 | Engine | Role | Integration priority |
 |---|---|---|
-| llama.cpp | General-purpose foundation: broad model/quantization compatibility, standard GGUF, CPU and multiple GPU backends, fallback for supported new architectures | P0 |
-| Radiance | AMD-specific high-performance engine, particularly multi-GPU and heterogeneous AMD inference | P0 |
-| Strata | Specialized general-purpose acceleration, especially NVIDIA, MoE, expert streaming and memory-constrained inference where qualified | P0 |
+| `llama.cpp` | General-purpose foundation: broad model/quantization compatibility, standard GGUF, CPU and multiple GPU backends, fallback for supported new architectures | P0 |
+| `smooth-radiance` | Rakuen's bare-metal AMD Radiance fork (`2.11.0.31`, published in `smoothapt`): fused RDNA3 kernels, native `/v1/native/banks`, `--load-workers`, multi-GPU and heterogeneous AMD inference | P0 |
+| `Strata` | Specialized general-purpose acceleration: NVIDIA, MoE, expert streaming, and memory-constrained inference where qualified | P0 |
 
 All three receive first-class native installation, model lifecycle, deployment, scheduling, telemetry, benchmarking and GUI support. In addition, [Aimee](https://github.com/RakuenSoftware/aimee) and `aimee-native` are installed as first-class citizens via signed `AGPL-3.0-only` SmoothAPT packages (`smoothllm-aimee-cli`, `smoothllm-aimee-server`, `smoothllm-aimee-native`), and supported models expose a single default-on **`Enable Aimee Native`** checkbox during install and deployment across all three engines ([ADR-0007](adr/0007-aimee-and-aimee-native-integration.md)). The roles are preferences, not exclusive vendor rules or universal performance claims. Choose automatically only among installed, compatible, qualified engine/device/model combinations; allow explicit operator overrides with validation. Strata's model-specific implementation and GGUF coverage must not be conflated with llama.cpp's broad GGUF support; Radiance's native format and conversion are handled transparently. Verify upstream versions, licensing, model support and native Linux builds when implementing each adapter.
 
@@ -24,25 +24,23 @@ The management plane owns model artifact preparation, deployment intent, lifecyc
 
 ```mermaid
 flowchart TD
-    UI["SmoothGUI: one browser management workspace"] --> A["smoothllm-admin: versioned management API"]
-    CLI["Existing CLI / automation"] --> A
-    A --> M["Model store, jobs, deployments, placement, scheduling, telemetry"]
-    M --> S["systemd + constrained host operations"]
-    M --> B["Engine capability adapters"]
+    UI["SmoothGUI: one browser management workspace"] --> A["smoothllm-admin (:8420, unprivileged)"]
+    CLI["smoothllm-ctl / automation"] --> A
+    A --> M["SQLite WAL state: models, jobs, deployments, schedules, telemetry"]
+    M --> HC["smoothllm-hostctl (root UNIX socket, allowlisted host ops)"]
+    M --> B["Engine adapters (ram_banks + TheRock + Aimee Native)"]
     B --> L["llama.cpp"]
-    B --> R["Radiance"]
+    B --> R["smooth-radiance"]
     B --> T["Strata"]
-    S --> L
-    S --> R
-    S --> T
-    CLIENT["Inference clients / IDEs"] --> G["Optional managed inference gateway"]
-    CLIENT --> L
-    CLIENT --> R
-    CLIENT --> T
-    G --> L
-    G --> R
-    G --> T
-    L --> RT["Pinned native runtimes / SmoothKernel"]
+    HC --> L
+    HC --> R
+    HC --> T
+    CLIENT["Inference clients / IDEs"] --> G["smoothllm-gateway (:8421, unbuffered) / Direct"]
+    G --> AN["aimee-native bridge (default-on for supported models)"]
+    AN --> L
+    AN --> R
+    AN --> T
+    L --> RT["Unit-scoped runtimes (ROCm/TheRock, Mesa 26.1.6, CUDA 13.5, N-bank RAM)"]
     R --> RT
     T --> RT
 ```
@@ -57,11 +55,11 @@ The optional managed OpenAI-compatible inference gateway exposes stable model al
 
 Use one versioned management API for GUI, CLI and automation; add contracts to the existing OpenAPI schema and typed frontend client. An engine adapter is a small trusted, version-specific implementation of:
 
-- Detect installed version, binary, runtime ABI/build, GPU architecture capability and health; publish model architecture, supported source/derived formats, quantizations, context limits, cache types, speculative methods, API features, parallel modes and placement constraints.
-- Inspect source tensors and metadata, predict weight and context memory by device, estimate conversion disk space and runtime scratch, prepare artifacts, and report exact effective configuration. Unknown estimates must be labeled or conservatively rejected, not fabricated.
-- Validate a deployment intent and propose a placement plan without changing machine state; explain impossible requirements and available alternatives. Convert settings to validated arguments/configuration (no shell interpolation or arbitrary privileged user commands), preserve supported extension settings and reject unsupported/ignored options explicitly.
-- Manage per-instance launch, readiness, drain, stop, restart, enable-on-boot, configuration rollback and health; expose runtime counters and actual allocations; support benchmark execution and cancellation.
-- Distinguish feature supported by upstream, present in a specific package build, validated in software/VM, and physically qualified on a hardware/runtime tuple. Cache capability results against version/build/model and invalidate on changes.
+- **Capability and health probing:** Detect installed version, binary, runtime ABI/build, GPU architecture capability, and health; publish model architecture, supported formats, quantizations, context limits, cache types, speculative methods, API features, parallel modes, `ram_banks` support, and placement constraints.
+- **Metadata and resource planning:** Inspect source tensors and metadata, predict weight and context memory by device, estimate conversion disk space and runtime scratch, prepare artifacts, and report exact effective configuration. Unknown estimates are labeled or conservatively rejected, never fabricated.
+- **Validation and unit-scoped rendering:** Validate a deployment intent and propose a placement plan without changing machine state; explain impossible requirements and available alternatives. Convert settings to validated arguments and unit-scoped environment variables (`SMOOTHLLM_RAM_BANKS`, `SMOOTHLLM_RAM_WORKERS`, `OMP_PROC_BIND=spread`, `OMP_PLACES=cores`, and `/opt/smoothllm/therock` paths), preserve supported extension settings, and reject unsupported or out-of-range options explicitly.
+- **Lifecycle and telemetry:** Manage per-instance launch, readiness, drain, stop, restart, enable-on-boot, configuration rollback, and health; expose runtime counters and actual allocations; support benchmark execution and cancellation.
+- **Qualification honesty:** Distinguish features supported by upstream, present in a specific package build, validated in software/VM, and physically qualified on a hardware/runtime tuple. Cache capability results against version/build/model and invalidate on changes.
 
 Common fields include deployment ID/model revision and artifact ID, engine and version, weight and KV precision, maximum tokens per sequence and concurrent sequences (not ambiguous total contexts), CPU/RAM policy, device IDs and placement/parallelism preferences, endpoint/alias, priority, queue policy, auto-start, schedule, power behavior and backend-specific options. Advanced configuration and an effective native config preview are first-class GUI features. No silent approximation of requested context length, quantization or device choice.
 
@@ -86,7 +84,7 @@ Suggested package boundaries (names subject to packaging review):
 
 Pin source commit, toolchain, flags, architecture targets, dependency closure and licenses; publish build provenance, checksums, signed artifacts, package SBOM/NOTICE as appropriate and compatibility records. Track upstream and submit generally useful fixes upstream; fork only where a specific technical limitation requires a maintained patchset. Keep legacy GPU support separate from claims about unmodified engine/OS performance. Review redistribution of CUDA/ROCm components, model weights, converters and third-party kernels before redistributing. Isolate engine-specific incompatible dependencies at process/package level instead of global environment overrides.
 
-Use shared, explicitly pinned ROCm/TheRock, CUDA, Mesa/Vulkan and CPU dispatch where supported, with separate runtime variants only when necessary. Do not replace current qualified ROCm 10.2 tuple just to obtain a version number. For gfx906, test the exact pinned TheRock build and restore missing compatible libraries/kernels if necessary; never spoof GPU architecture or ship unsupported instructions. Preserve SmoothKernel qualification, cross-flavor kernel safeguards, APT pinning, secure boot/signing and LKG recovery. Stable/testing/experimental are qualification stages; use existing archive/promotion mechanisms, not unreviewed parallel suites. Upgrades must be reversible across engine, runtime, config and prepared artifacts. No unattended unqualified driver/kernel promotion.
+TheRock (`/opt/smoothllm/therock`, tracked in `tuples/0.5-amd-therock.json`) is the default AMD ROCm runtime across RDNA3 (`gfx1100`) and Vega 20 (`gfx906`/MI50), scoped per engine unit via `LD_LIBRARY_PATH` and `ROCM_PATH`. Legacy ROCm 10.2 (`tuples/0.1-gfx1100.json`) remains available as a qualified baseline. Never spoof GPU architecture (`HSA_OVERRIDE_GFX_VERSION`) or ship unsupported instructions. Preserve SmoothKernel qualification, cross-flavor kernel safeguards, APT pinning, secure boot/signing, and LKG recovery. Stable, testing, and experimental are qualification stages; upgrades must stay reversible across engine, runtime, config, and prepared artifacts.
 
 ## 5. Model and artifact lifecycle
 

@@ -9,7 +9,7 @@
 SmoothLLM manages three first-class native engines with fundamentally different packaging, artifact, and execution models verified in [M0-AUDIT.md](../M0-AUDIT.md):
 
 - **llama.cpp (`v1.2.0`, MIT):** Single `llama-server` binary with `GGML_BACKEND_DL` plugins (`cpu`, `vulkan`, `hip`, `cuda`, `sycl`) consuming GGUF directly.
-- **Radiance (`2.10.1`, Apache-2.0):** Modular C++20/HIP core + C-ABI `arch/*.so` (63) and target kernel `.so` plugins (`libr3d`, `libv20`, etc.), native RAD artifacts, YAML/Fleet config, and existing single-model `src/smoothllm/radiance.py`.
+- **Radiance (`smooth-radiance`, Apache-2.0):** Rakuen's bare-metal Radiance fork (`2.11.0.31`, based on Radiance `2.10.1`) with modular C++20/HIP core, C-ABI `arch/*.so` and target kernel `.so` plugins (`libr3d`, `libv20`), native RAD artifacts, YAML/Fleet config, native `/v1/native/banks`, and `--load-workers`.
 - **Strata (`v0.2.33` / engine `0.1.83`, MIT):** Per-model-geometry binaries (`strata-engine`, `strata-q4-lite`, `strata-hy4`, `strata-inkling`, `strata-ling32`) multiplied by mutually exclusive backend builds (`cuda12`, `cuda13`, `hip-rx7900`, `hip-rx9070`, `hip-rx6000`, `hip-halo`, `sycl`, and separate `STRATA_HIP_GFX906` wave64 compat).
 
 In addition, SmoothLLM integrates **Aimee Native (`aimee-native`)** across all three engines (`serve-radiance`, `serve-llamacpp`, `serve-strata`) for the 6 canonical supported models (`gemma4-e2b`, `gemma4-e4b`, `gemma4-12b`, `gemma4-26b`, `qwen3-8-27b`, `qwen4-35b-a3b`), automatically checked ON by default during model install and deployment ([ADR-0007](0007-aimee-and-aimee-native-integration.md)).
@@ -38,12 +38,12 @@ class EngineAdapter(Protocol):
 
 ### 2. Four-Tier Qualification Distinction
 
-Every `CapabilityMatrix` and `ModelCompatibility` entry MUST tag each `(engine, version, backend, device_arch, model_arch, feature)` tuple—including `aimee_native` bridge support—with its exact verification tier rather than conflating upstream documentation with bare-metal qualification:
+Every `CapabilityMatrix` and `ModelCompatibility` entry MUST tag each `(engine, version, backend, device_arch, model_arch, feature)` tuple (including `aimee_native` bridge support) with its exact verification tier rather than conflating upstream documentation with bare-metal qualification:
 
-1. `upstream_supported` — documented or implemented in pinned upstream source.
-2. `package_built` — compiled and present in the installed SmoothAPT package/plugin set (e.g. `libv20.so` installed, `strata-q4-lite-hip-rx7900` installed, or `smoothllm-aimee-native` installed).
-3. `software_verified` — passed unit/mock/CI or LXC smoke tests.
-4. `physically_qualified` — passed SmoothLLM bare-metal qualification gate on a matching hardware/runtime tuple manifest (`tuples/*.json`).
+1. `upstream_supported`: documented or implemented in pinned upstream source.
+2. `package_built`: compiled and present in the installed SmoothAPT package/plugin set (e.g. `libv20.so` installed, `strata-q4-lite-hip-rx7900` installed, or `smoothllm-aimee-native` installed).
+3. `software_verified`: passed unit/mock/CI or LXC smoke tests.
+4. `physically_qualified`: passed SmoothLLM bare-metal qualification gate on a matching hardware/runtime tuple manifest (`tuples/*.json`).
 
 Capability records are cached in SQLite (`capabilities_cache`) keyed by `(engine_id, binary_sha256, plugin_manifest_hash, runtime_tuple_hash)` and invalidated immediately on package, driver, or kernel changes.
 
@@ -51,10 +51,10 @@ Capability records are cached in SQLite (`capabilities_cache`) keyed by `(engine
 
 - **Non-mutating preview (`dry_run`):** `estimate_resources()` and `validate_and_render()` perform zero host mutations and return:
   - Per-device byte breakdowns (`weights`, `resident_experts`, `kv_cache`, `indexer_cache`, `recurrent_state`, `draft_mtp`, `native_bank_cache`, `scratch_comm`, `overhead_reserve`, `host_ram`, `staging_disk`).
-  - Explicit `estimate_confidence` (`measured_metadata | analytical | unknown`). Unknown components MUST be flagged or conservatively rejected—never silently zeroed.
-  - Exact `effective_config` and native CLI argv / rendered config preview (including any `aimee-native` engine flags and sidecar launch spec) for display in the GUI.
-- **No silent option drop:** Any field in `DeploymentIntent` (context per slot `max_tokens_per_seq`, concurrent slots `max_num_seqs`, KV dtype, quantization, speculative method, device pool, `aimee_native` enablement/policy, backend-specific options) that the target engine or installed binary does not support MUST return a structured validation error explaining why and listing legal alternatives.
-- **No shell interpolation:** `RenderedLaunchSpec` emits an explicit `argv: list[str]`, allowlisted environment map, validated config file bytes, health probe URL, systemd template parameters (`smoothllm-deploy@<id>.service`), and optional bound `aimee-native` bridge spec (`smoothllm-aimee-native@<id>.service`).
+  - Explicit `estimate_confidence` (`measured_metadata | analytical | unknown`). Unknown components MUST be flagged or conservatively rejected, never silently zeroed.
+  - Exact `effective_config` and native CLI argv / rendered config preview (including `ram_banks`, unit-scoped env vars, and any `aimee-native` engine flags and sidecar launch spec) for display in the GUI.
+- **No silent option drop:** Any field in `DeploymentIntent` (context per slot `max_tokens_per_seq`, concurrent slots `max_num_seqs`, KV dtype, quantization, speculative method, device pool, `ram_banks` in `1..64`, `aimee_native` enablement/policy, backend-specific options) that the target engine or installed binary does not support MUST return a structured validation error explaining why and listing legal alternatives.
+- **No shell interpolation:** `RenderedLaunchSpec` emits an explicit `argv: list[str]`, allowlisted environment map (including unit-scoped `SMOOTHLLM_RAM_BANKS`, `SMOOTHLLM_RAM_WORKERS`, `OMP_PROC_BIND=spread`, `OMP_PLACES=cores`, and `/opt/smoothllm/therock` paths), validated config file bytes, health probe URL, systemd template parameters (`smoothllm-deploy@<id>.service`), and optional bound `aimee-native` bridge spec (`smoothllm-aimee-native@<id>.service`).
 
 ### 4. Engine-Specific Contract Rules (Including `aimee-native` Hooks)
 
@@ -64,7 +64,7 @@ Capability records are cached in SQLite (`capabilities_cache`) keyed by `(engine
   - When `aimee_native.enabled` is true, injects `--slot-save-path /var/lib/smoothllm/aimee-native/slots/<id>` and emits the bound `aimee-native serve-llamacpp` sidecar spec with disk budget accounting for up to 8 LRU `.bin` slot snapshots.
 - **Radiance adapter & legacy migration:**
   - Replaces the single-model regex limitation in `src/smoothllm/radiance.py` with full structured multi-model YAML awareness while keeping `/api/v1/radiance` and `/api/v1/radiance/{configure,service}` backward-compatible during M2.
-  - Detects existing unmanaged `/etc/smoothllm/radiance.yaml` and `radiance.service` (including custom drop-ins such as `.252`'s `/run/radiance-ngram` launcher and `aimee-native-radiance.service`) and surfaces an explicit **Adopt / Import** workflow with automatic config snapshot before any write—never silently overwriting sibling models or external drop-ins.
+  - Detects existing unmanaged `/etc/smoothllm/radiance.yaml` and `radiance.service` (including custom drop-ins such as `.252`'s `/run/radiance-ngram` launcher and `aimee-native-radiance.service`) and surfaces an explicit **Adopt / Import** workflow with automatic config snapshot before any write, never silently overwriting sibling models or external drop-ins.
   - Tracks installed `arch/*.so` and kernel plugins (`libr3d`, `libv20`, `libhalo`, etc.) per GPU PCI BDF.
   - When `aimee_native.enabled` is true, automatically injects `prefix-cache-mib` (1024–4096 MiB scaled by model tier) plus `prefix-resume: nearest`, `checkpoint-policy: tip-only`, and `checkpoint-slots: 32` for hybrid Attention + Gated DeltaNet models (`qwen3-8-27b`, `qwen4-35b-a3b`), and emits the `aimee-native serve-radiance` bridge spec.
 - **Strata adapter:**

@@ -33,27 +33,36 @@ Requiring operators to manually compile `aimee-native`, hand-enroll mTLS profile
   2. **Remote Aimee Server / shared KB:** Operators running Aimee on SmoothNAS or another host can enroll SmoothLLM against `https://<aimee-host>:8743` directly from SmoothGUI using a single-use enrollment invitation (secret never logged or persisted in SQLite).
 - **Strict security and authority boundary (non-negotiable):**
   - Preserve Aimee's enrolled mTLS contract verbatim: `aimee-native` reads live owner-only (`0600`, regular non-symlink) profile files (`remote.conf`, `tls/client.crt`, `tls/client.key`, `remote-ca.pem`) owned by the dedicated `smoothllm-aimee-native` service user under `/var/lib/smoothllm/aimee-client/`.
-  - `smoothllm-admin`'s SQLite database stores **only** enrollment metadata (profile path, endpoint hostname, enrollment state, health timestamp)—never private keys, bearer tokens, or memory payloads.
+  - `smoothllm-admin`'s SQLite database stores **only** enrollment metadata (profile path, endpoint hostname, enrollment state, health timestamp), never private keys, bearer tokens, or memory payloads.
   - **Fail-closed guarantee preserved:** If Aimee denies authority or goes unreachable, `aimee-native` returns HTTP **503** and never serves stale native banks. Unmanaged/direct engine ports remain available when explicitly configured by the operator.
 
 ### 2. Single Default-On Checkbox for `aimee-native` on Supported Models
 
 - **Automatic model-support detection (no brittle filename guessing):**
   - Each engine adapter's `inspect_model()` matches checkpoint metadata (Hugging Face `config.json` / GGUF / RAD architecture, layer topology, and canonical model family) against the installed `smoothllm-aimee-native` package's declared `SUPPORTED_MODELS` registry:
-    - `gemma4-e2b` (Gemma4 E2B — Attention + shared KV)
-    - `gemma4-e4b` (Gemma4 E4B — Attention + shared KV)
-    - `gemma4-12b` (Gemma4 12B — Sliding + global Attention)
-    - `gemma4-26b` (Gemma4 26B A4B — MoE Attention)
-    - `qwen3-8-27b` (Qwen 3.8 27B — Hybrid Attention + Gated DeltaNet)
-    - `qwen4-35b-a3b` (Qwen4 35B A3B — Hybrid MoE Attention + Gated DeltaNet + PLE)
+    - `gemma4-e2b` (Gemma4 E2B: Attention + shared KV)
+    - `gemma4-e4b` (Gemma4 E4B: Attention + shared KV)
+    - `gemma4-12b` (Gemma4 12B: Sliding + global Attention)
+    - `gemma4-26b` (Gemma4 26B A4B: MoE Attention)
+    - `qwen3-8-27b` (Qwen 3.8 27B: Hybrid Attention + Gated DeltaNet)
+    - `qwen4-35b-a3b` (Qwen4 35B A3B: Hybrid MoE Attention + Gated DeltaNet + PLE)
 - **Model Install & Deployment UX:**
   - Whenever an operator installs or deploys a supported model in SmoothGUI (`/models` install flow and `/deployments` creation/edit form), display a prominent single checkbox:
-    - **`[x] Enable Aimee Native (native memory & CLI tool banks)` — automatically checked ON by default.**
+    - **`[x] Enable Aimee Native (native memory & CLI tool banks)`** (checked ON by default).
   - For unsupported models, render the checkbox unchecked and disabled with a plain-language reason (*"Aimee Native is currently supported for Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, and Qwen4 35B A3B; standard inference will run without native memory banks."*).
   - Unchecking the box before install/deploy opts cleanly out to direct/gateway inference with zero extra services or cache overhead.
   - Power-user policy knobs (`--store all|user|kb`, `--limit-tokens 64..8192` default `6144`, `--native-tools` default ON, `--native-budget-tokens` default `16384`, `--no-warm-on-cold`) live inside the expandable **Advanced** disclosure so the happy path remains **one already-checked checkbox**.
 
 ### 3. Automatic Engine Configuration, Resource Accounting, and Lifecycle Wiring
+
+```mermaid
+flowchart LR
+    Client["Client / IDE"] --> Bridge["aimee-native (serve-radiance / serve-llamacpp / serve-strata)"]
+    Bridge -->|"mTLS (0600 profile, zero secrets in SQLite)"| Auth["Aimee Server (:8743)"]
+    Auth -->|"Deny / Unreachable"| Fail["Fail Closed: HTTP 503 (never serve stale banks)"]
+    Auth -->|"Authorized"| Banks["Slot 0 Persona + Slot 1 CLI Tools + Slot 2 Memory"]
+    Banks --> Engine["smooth-radiance /v1/native/banks | llama.cpp --slot-save-path | Strata prefix cache"]
+```
 
 When `aimee_native.enabled = true` on a deployment, SmoothLLM automates the entire stack transparently (and displays every injected setting in the read-only effective config preview):
 
@@ -65,7 +74,7 @@ When `aimee_native.enabled = true` on a deployment, SmoothLLM automates the enti
 
 - **Systemd & Sleep/Wake wiring:** `smoothllm-aimee-native@<id>.service` binds to `smoothllm-deploy@<id>.service` (`After=` / `BindsTo=`), waits for upstream engine readiness before opening its listener, and is stopped **before** its upstream engine by `smoothllm-sleepd` prior to S3 suspend ([ADR-0004](0004-scheduling-resource-planning-and-power.md)).
 - **Endpoint routing & API Access (`/api-access`):** When enabled, the deployment's managed OpenAI endpoint routes through the `aimee-native` bridge (exposing `/v1/chat/completions` without memory text in `messages`, forwarding `X-Aimee-Persona`, `X-Aimee-Role`, and project/workspace/cwd context, and injecting `aimee_cli` when `native_tools` is on), while preserving optional direct-engine access on loopback/explicitly configured ports.
-- **4-tier qualification honesty:** SmoothGUI and the capability API display each `(model, engine, aimee-native)` tuple's actual qualification tier—preserving `qwen4-35b-a3b` + Radiance on dual RX 7900 XTX as `physically_qualified` while tagging untested model/engine pairs accurately as `package_built` or `software_verified` until bare-metal qualification passes.
+- **4-tier qualification honesty:** SmoothGUI and the capability API display each `(model, engine, aimee-native)` tuple's actual qualification tier, preserving `qwen4-35b-a3b` + `smooth-radiance` on dual RX 7900 XTX as `physically_qualified` while tagging untested model/engine pairs accurately as `package_built` or `software_verified` until bare-metal qualification passes.
 
 ## Consequences
 

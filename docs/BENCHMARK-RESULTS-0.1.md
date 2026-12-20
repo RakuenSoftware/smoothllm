@@ -81,7 +81,7 @@ Model: `qwen4-35b-a3b-iq6r-long-mtp.rad` (`tp=2`, `p2p=on`, `kv-cache-dtype=i8`,
 |---|---:|---:|---:|---:|
 | **`c=1` `tok/s` (per slot)** | ~`177` (`72.6 ch/s`) | `193.2` (`78.9 ch/s`) | `193.6` (`79.0 ch/s`) | **`194.1 tok/s`** (`79.3 ch/s`) |
 | **`c=1` ITL `p50` / `p99`** | `13.11` / `14.58 ms` | `12.05` / `13.41 ms` | `12.00` / `13.37 ms` | **`11.98` / `13.30 ms`** |
-| **`c=2` `tok/s` (agg / slot)** | — | `309.6` / `163.2` | `307.0` / `165.4` | **`312.6` / `164.8 tok/s`** |
+| **`c=2` `tok/s` (agg / slot)** | n/a | `309.6` / `163.2` | `307.0` / `165.4` | **`312.6` / `164.8 tok/s`** |
 | **`c=4` `tok/s` (agg / slot)** | ~`438` (`200.2 ch/s`) | `483.5` / `131.5` | **`495.6` / `134.3`** | `486.6` / `132.3 tok/s` |
 | **`c=8` `tok/s` (agg / slot)** | ~`625` (`297.1 ch/s`) | `680.4` / `94.9` | `664.6` / `95.6` | **`686.7` / `98.5 tok/s`** |
 | **`c=8` TTFT `p50`** | `76.92 ms` | `67.56 ms` | `70.23 ms` | **`66.09 ms`** (`-14.1%`) |
@@ -90,7 +90,7 @@ On `c=8` with ~2k-token prompts (`8/8` concurrent), `7.2.15 native-thinlto` + `i
 
 - **Upstream engine updates & tuning on `.252` (`7.4-rc6-bore-thinlto`, `ROCm 10.2.0-2`, `Mesa 26.1.6-1~bpo13+1`):**
   - **Radiance `2.9.0` (`acd9098`, updated `libr3d` `gfx1100` kernels + `aql.cpp`):** Lifted `c=8` throughput from `322.18` (`2.8.0`) to **327.73 ch/s** (**+1.7%**), request rate from `5.90` to **6.25 req/s** (**+5.9%**), and `ttft_p50` to **66.69 ms** (`c=1` `79.11 ch/s`, `c=4` `217.68 ch/s` / `49.88 ms` TTFT).
-  - **Radiance `rad-tune` (`30` tuned `gfx1100` kernel rows for `tp=2`, `i8` KV):** Lifted `c=1` from `79.11` to **83.92 ch/s** (**+6.1%**, `ttft_p50` `26.78 ms`, `itl_p50` `11.60 ms`, `itl_p99` `12.86 ms`), `c=4` from `217.68` to **230.84 ch/s** (**+6.0%**, `req/s` `4.01` to **4.29**, `itl_p50` `16.00 ms`), and `c=8` to **328.36 ch/s** (`itl_p50` **22.22 ms**, `itl_p99` `42.83 ms`). Live `rocm-smi` under `c=8` confirmed both GPUs boost to **3049–3093 MHz** SCLK and **1249 MHz** MCLK at **275–293 W** (below the **327 W** stock cap — not power-throttled).
+  - **Radiance `rad-tune` (`30` tuned `gfx1100` kernel rows for `tp=2`, `i8` KV):** Lifted `c=1` from `79.11` to **83.92 ch/s** (**+6.1%**, `ttft_p50` `26.78 ms`, `itl_p50` `11.60 ms`, `itl_p99` `12.86 ms`), `c=4` from `217.68` to **230.84 ch/s** (**+6.0%**, `req/s` `4.01` to **4.29**, `itl_p50` `16.00 ms`), and `c=8` to **328.36 ch/s** (`itl_p50` **22.22 ms**, `itl_p99` `42.83 ms`). Live `rocm-smi` under `c=8` confirmed both GPUs boost to **3049–3093 MHz** SCLK and **1249 MHz** MCLK at **275–293 W** (below the **327 W** stock cap, not power-throttled).
   - **`llama.cpp` `7bc9394` (`build-vulkan`, includes `2fff9e6` `RMS_NORM_MUL_ROPE` in-place write):** Lifted Vulkan `tg128` (`DPM=high`) from `90.78 ± 0.15` to **91.29 ± 0.16 t/s** (**+0.56%**). `build-hip` (`GGML_HIP_GRAPHS=ON`, `GGML_HIP_MMQ_MFMA=ON`, `GGML_CUDA_FA=ON`) with `-fa 1` reached `74.31 ± 0.04 t/s` (`+0.5%` over `-fa 0` `73.96 t/s`), while `-sm row` is unsupported on `qwen4exp` ROCm (`device ROCm0 does not support split buffers`).
 
 ## 8. Experimental Linux `7.4-rc6` (`llama-bench` on `DPM=auto`)

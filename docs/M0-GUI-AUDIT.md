@@ -38,7 +38,7 @@ Inspection of `/home/virant/dev/smoothgui` revealed source-vs-tarball drift that
 |---|---|---|---|
 | **Shell & chrome** | Shared `<AppShell>` (`appName="SmoothNAS"`, `appNameShort="SN"`) | Shared `<AppShell>` (`appName="SmoothRouter"`, `appNameShort="SR"`) | Custom `<aside>` + `<header>` hand-rolled in 773-line `App.tsx`; duplicates 214 lines of `:root` tokens in `smoothgui.css` |
 | **Routing** | `react-router-dom` (`BrowserRouter`, 20+ routes, `<Outlet />`, protected layout) | `react-router-dom` (`BrowserRouter`, 7 routes, `<RequireAuth>`) | Local `useState<NavRoute>` (despite `react-router-dom` in `package.json`); breaks deep links & browser history |
-| **Nav sections & icons** | 6 sections (`Overview`, `Hardware`, `Storage`, `Sharing`, `Containers`, `System`); mostly monochrome geometric glyphs (`■ ⊙ ⊞ ★ ⇅ ▤ ▣ ⇤ ⬡ ◆ ⏱ ⎊ ⬆ ⚙`) with 3 color emojis (`⚠ 🌐 👤`) | 2 sections (`Main`, `Configuration`); all color emojis (`📊 🌐 🛡️ 🏠 🔗 🔒 ⚙️`) | 4 sections (`Overview`, `Inference`, `Hardware`, `System`); mixed geometric + emoji (`■ ◆ 🌐 ⚡ ★ ⚙ ⊙`) |
+| **Nav sections & icons** | 6 sections (`Overview`, `Hardware`, `Storage`, `Sharing`, `Containers`, `System`); mostly monochrome geometric glyphs with 3 color emojis (warning, globe, person) | 2 sections (`Main`, `Configuration`); all color emojis (chart, globe, shield, home, link, lock, gear) | 4 sections (`Overview`, `Inference`, `Hardware`, `System`); mixed geometric glyphs and color emojis |
 | **Top bar** | `<LanguagePicker />`, `<ThemeToggle />`, `<AlertsButton />`, `<UserDropdown />` (account, reboot/shutdown confirm dialogs, logout) | `<ThemeToggle />`, `<AlertsButton />`, `<UserDropdown />` (sign out) | Product title + mutations badge + **raw `<input type="password">` Bearer token box** + `<ThemeToggle />` + Refresh button |
 | **Auth flow** | `AuthProvider` (`sn_*`) + `LoginPage` + server session cookie + 30 min idle timeout | `AuthProvider` (`smoothrouter_*`) + `LoginPage` + forced password change | No login page; raw Bearer token stored in `sessionStorage` |
 | **i18n** | Full `I18nProvider` + `t()` catalogs + server/browser locale sync + `LanguagePicker` | Wraps `I18nProvider` (defaults to English) | None; hardcoded English strings |
@@ -97,9 +97,9 @@ All 17 reference screenshots were captured on 2026-12-17 using Chromium `156.0.8
 Keep SmoothLLM domain logic in `smoothllm`, and contribute only generic, cross-product primitives upstream to `RakuenSoftware/smoothgui` (after reconciling `0.13.0`):
 
 1. **`AppShell` responsive mobile drawer/auto-collapse** (`<= 768 px` defaults to collapsed or slide-over drawer with Escape/backdrop close and focus restoration).
-2. **`OperationCenter` / `JobProgressDrawer`** — Reusable async job tray and progress list built on top of `Drawer`, `Badge`, and `pollJob` (reusable by SmoothNAS updates/tiering/backups, SmoothRouter updates, and SmoothLLM downloads/conversions/benchmarks).
-3. **`ResourceMeter`** — Accessible segmented horizontal capacity/allocation bar with legend, exact units (`GiB`, `%`), reserved vs. observed overlay, and non-color-only text labels (reusable for SmoothNAS tier capacity, SmoothRouter memory/disk, and SmoothLLM per-GPU VRAM/KV/weights).
-4. **`LogViewer`** — Monospace tail/filter/copy panel with pause/follow, severity filtering, and redaction notice (reusable for SmoothNAS container/service logs, SmoothRouter system logs, and SmoothLLM engine/job logs).
+2. **`OperationCenter` / `JobProgressDrawer`:** Reusable async job tray and progress list built on top of `Drawer`, `Badge`, and `pollJob` (reusable by SmoothNAS updates/tiering/backups, SmoothRouter updates, and SmoothLLM downloads/conversions/benchmarks).
+3. **`ResourceMeter`:** Accessible segmented horizontal capacity/allocation bar with legend, exact units (`GiB`, `%`), reserved vs. observed overlay, and non-color-only text labels (reusable for SmoothNAS tier capacity, SmoothRouter memory/disk, and SmoothLLM per-GPU VRAM/KV/weights).
+4. **`LogViewer`:** Monospace tail/filter/copy panel with pause/follow, severity filtering, and redaction notice (reusable for SmoothNAS container/service logs, SmoothRouter system logs, and SmoothLLM engine/job logs).
 
 ---
 
@@ -109,20 +109,20 @@ Keep SmoothLLM domain logic in `smoothllm`, and contribute only generic, cross-p
 
 | Section | Route | Label | Icon | Phase |
 |---|---|---|---|---|
-| **Overview** | `/dashboard` | Dashboard | `■` | M1/M2 |
-| **Inference** | `/models` | Models | `▤` | M3 |
-| **Inference** | `/deployments` | Deployments | `◆` | M2 |
-| **Inference** | `/scheduling` | Scheduling & Resources | `⇅` | M4 |
-| **Inference** | `/engines` | Engines | `⊞` | M2 |
-| **Inference** | `/aimee` | Aimee & Native | `◈` | M2 |
-| **Inference** | `/api-access` | API Access | `⇤` | M2 |
-| **Hardware** | `/hardware` | Hardware & Topology | `⊙` | M2/M5 |
-| **Hardware** | `/benchmarks` | Benchmarks | `⏱` | M6 |
-| **System** | `/system/network` | Network | `⬡` | M2 |
-| **System** | `/system/power` | Power & WoL | `⚡` *(monochrome SVG)* | M2 |
-| **System** | `/system/tuples` | Tuples & Gate | `★` | M2 |
-| **System** | `/system/profiles` | TuneD Profiles | `⚙` | M2 |
-| **System** | `/system/diagnostics` | Diagnostics & Recovery | `⎊` | M2 |
+| **Overview** | `/dashboard` | Dashboard | `square` | M1/M2 |
+| **Inference** | `/models` | Models | `list` | M3 |
+| **Inference** | `/deployments` | Deployments | `diamond` | M2 |
+| **Inference** | `/scheduling` | Scheduling & Resources | `arrows` | M4 |
+| **Inference** | `/engines` | Engines | `grid` | M2 |
+| **Inference** | `/aimee` | Aimee & Native | `node` | M2 |
+| **Inference** | `/api-access` | API Access | `key` | M2 |
+| **Hardware** | `/hardware` | Hardware & Topology | `target` | M2/M5 |
+| **Hardware** | `/benchmarks` | Benchmarks | `timer` (monochrome SVG) | M6 |
+| **System** | `/system/network` | Network | `hex` | M2 |
+| **System** | `/system/power` | Power & WoL | `bolt` (monochrome SVG) | M2 |
+| **System** | `/system/tuples` | Tuples & Gate | `star` | M2 |
+| **System** | `/system/profiles` | TuneD Profiles | `sliders` (monochrome SVG) | M2 |
+| **System** | `/system/diagnostics` | Diagnostics & Recovery | `pulse` | M2 |
 
 Legacy route `/radiance` redirects cleanly to `/deployments` (or `/engines/radiance` with existing Radiance adoption banner) so existing bookmarks remain valid.
 
@@ -144,7 +144,7 @@ Per [ADR-0007](adr/0007-aimee-and-aimee-native-integration.md), Aimee and `aimee
 
 - **Single default-on checkbox on `/models` install and `/deployments` create/edit:**
   - Whenever an operator installs or deploys any of the 6 canonical `SUPPORTED_MODELS` (`gemma4-e2b`, `gemma4-e4b`, `gemma4-12b`, `gemma4-26b`, `qwen3-8-27b`, `qwen4-35b-a3b`), the form displays:
-    - **`[x] Enable Aimee Native (native memory & CLI tool banks)` — automatically checked ON by default.**
+    - **`[x] Enable Aimee Native (native memory & CLI tool banks)`** (checked ON by default).
   - Unchecking opts cleanly out to direct/gateway inference with zero sidecar overhead.
   - On unsupported models, the checkbox renders unchecked and disabled with an inline plain-language explanation naming the currently supported model set.
   - All fine-grained tuning knobs (`--store all|user|kb`, `--limit-tokens 64..8192`, `--native-tools` default ON, `--native-budget-tokens 16384`, `--no-warm-on-cold`) and the effective engine config diff (`prefix-cache-mib`, `checkpoint-policy`, `--slot-save-path`, Strata prefix cache) live inside `<Disclosure>` (**Advanced**) so the default install flow remains a single pre-checked checkbox.

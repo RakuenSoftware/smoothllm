@@ -2,7 +2,7 @@
 
 SmoothLLM optimizes the operating system so unmodified inference applications ([targets](SCOPE.md#application-targets)) run faster without custom adapters. Every default must survive controlled bare-metal measurement ([evidence standard](SCOPE.md#evidence-standard)).
 
-## Settled measurements (2026-12-10)
+## Settled measurements (2026-12-20)
 
 All figures below come from controlled bare-metal runs on `.252` (Threadripper 3970X, 256 GiB DDR4, 2x RX 7900 XTX) and Debian 13 Proxmox LXC runs on `.253` (i7-14700K, UHD 770, RTX 5080). Full tables live in [BENCHMARK-RESULTS-0.1.md](BENCHMARK-RESULTS-0.1.md).
 
@@ -13,6 +13,7 @@ All figures below come from controlled bare-metal runs on `.252` (Threadripper 3
   - **`amdgpu` `COMPUTE` + `DPM=auto` (`smoothllm-performance`):** Preserves dynamic SCLK boost on lockstep `tp=2` Radiance (**+8.4%** over `DPM=high`, reaching **680.4 tok/s** at `c=8`), re-applied on S3 resume.
   - **CPU C-state cap (`force_latency=10` in `smoothllm-performance`):** **-6.3%** `c=8` TTFT `p50` (`76.92` to `72.08 ms`), neutral on `c=1`/`c=4`. Kept out of `smoothllm-general` and `smoothllm-efficiency` to preserve idle C6 power savings.
   - **Portable runtime CPU ISA dispatch (`GGML_BACKEND_DL`):** **+144.5%** AMD `pp64` and **+442.2%** (`5.42x`) Intel i7-14700K `pp512` with zero Debian library forks.
+  - **Configurable N-bank host RAM striping (`smoothllm.ram_banks`, default `16`):** Wired into all three adapters with unit-scoped `SMOOTHLLM_RAM_BANKS`, `SMOOTHLLM_RAM_WORKERS`, `OMP_PROC_BIND=spread`, and `OMP_PLACES=cores`. On `.252` (Threadripper 3970X, 8 L3 CCXs, 256 GiB quad-channel DDR4-3600, 2 GiB working set, 5 repeats), 16 banks + 8 CCX-spread threads + `1024 B` `_MM_HINT_NTA` read reached **86.06 GB/s** median (**+22.7%** over **70.13 GB/s** close-packed) and non-temporal copy reached **87.22 GB/s** ([CPU-TOPOLOGY-RESEARCH.md](CPU-TOPOLOGY-RESEARCH.md)).
   - **Experimental `VARIANT=native-thinlto` and `7.4-rc6` + BORE + ThinLTO:** Up to **686.7 tok/s** (`98.5 tok/s` per slot) at `c=8` and **194.1 tok/s** (`11.98 ms` ITL `p50`) at `c=1`.
 - **Kept default (within noise or unnecessary overhead):**
   - **`preempt=lazy` vs. `preempt=full`:** `-0.21%` `tg128` (noise). Kept `preempt=full`.
@@ -34,6 +35,6 @@ SmoothKernel supplies BORE, dynamic preemption, `HZ=1000`, NUMA, THP, HMM, KFD, 
 
 See the [inference performance experiment plan](PERFORMANCE-PLAN.md) for the next benchmark, GPU power and PCIe tests.
 
-- **Intel hybrid P-core vs. E-core scheduling:** Test whether restricting `ggml` CPU threads to P-cores on Intel i7-14700K eliminates E-core barrier stalls.
+- **Intel hybrid P-core vs. E-core scheduling (settled 2026-12-12):** Unpinned `-t 16` beat static P-core `taskset` pinning by **+44.6%** on `pp128` (`212.96` vs. `147.32 t/s`) on Intel i7-14700K ([PERFORMANCE-PLAN.md](PERFORMANCE-PLAN.md#6-execution-status-and-verified-results-2026-12-12)). Do not force P-core affinity.
 - **Multi-OS controlled baseline (`compare-os`):** Measure SmoothLLM against Ubuntu 24.04 LTS and CachyOS on identical bare metal.
 - **Kernel PGO (AutoFDO / Propeller):** Requires a Zen 4/5 or Intel profiling host with branch sampling ([KERNEL-PROFILE-TRAINING](KERNEL-PROFILE-TRAINING.md)).

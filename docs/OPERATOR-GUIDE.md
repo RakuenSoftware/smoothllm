@@ -11,14 +11,14 @@ smoothllm-diag topology
 smoothllm-diag recommend
 ```
 
-`inspect` reports kernel, GPU, runtime, sensor, and guardrail state. `inventory` emits stable PCI BDF / UUID device identity and measured VRAM/RAM counters (`null` when unavailable). `topology` flags PCIe link width or speed downgrades, NUMA layout, and NVMe queues. `recommend` maps detected PCI devices to candidate tuples.
+`inspect` reports kernel, GPU, runtime, sensor, and guardrail state. `inventory` emits stable PCI BDF / UUID device identity and measured VRAM/RAM counters (`null` when unavailable). `topology` reports PCIe link width or speed downgrades, NUMA layout, L3 cache domains (CCXs), the default 16-bank host RAM plan (`ram_banks`), and NVMe queues. `recommend` maps detected PCI devices to candidate tuples.
 
 ## 2. Run the qualification gate and ABI audit
 
-Run the 18-check release gate against a tuple manifest:
+Run the 18-check release gate against a tuple manifest (default AMD TheRock tuple `0.5-amd-therock.json`, or legacy ROCm 10.2 `0.1-gfx1100.json`):
 
 ```bash
-smoothllm-diag gate /usr/share/smoothllm/tuples/0.1-gfx1100.json \
+smoothllm-diag gate /usr/share/smoothllm/tuples/0.5-amd-therock.json \
   --binary /usr/local/bin/llama-cli \
   --binary /usr/local/bin/llama-bench
 ```
@@ -42,6 +42,17 @@ Run the physical compute smoke test (including 3-repeat greedy determinism):
 ## 3. Managed inference control plane, gateway, and SmoothGUI (M1–M7)
 
 SmoothLLM separates its management control plane, privileged host helper, and token data plane into three cooperating systemd services ([ADR-0001](adr/0001-management-daemon-state-and-auth.md)):
+
+```mermaid
+flowchart LR
+    Op["Browser / smoothllm-ctl"] --> NG["nginx TLS (:443)"]
+    NG --> AD["smoothllm-admin (:8420, unprivileged + SQLite WAL)"]
+    AD -->|"SO_PEERCRED /run/smoothllm/hostctl.sock"| HC["smoothllm-hostctl (root, allowlisted host ops)"]
+    Client["OpenAI / Aimee Client"] --> NG
+    NG -->|"/v1/ unbuffered"| GW["smoothllm-gateway (:8421, unprivileged)"]
+    GW --> AN["aimee-native bridge"]
+    AN --> Eng["smooth-radiance / llama.cpp / Strata"]
+```
 
 | Service | User | Default Address / Socket | Responsibility |
 |---|---|---|---|
@@ -71,8 +82,8 @@ To enable mutating API/GUI actions, ensure `SMOOTHLLM_ADMIN_EXTRA_ARGS=--allow-m
 Every managed workflow is available in SmoothGUI (`https://<host>/`) and via `smoothllm-ctl`:
 
 - **Models (`/models`):** Search Hugging Face Hub (`Discover on Hugging Face`), import local files/directories/sharded GGUFs without copying weights, preview disk space, launch resumable/cancellable async downloads, prepare cached Radiance (`.rad`) or Strata artifacts, and reclaim unreferenced derived artifacts.
-- **Deployments (`/deployments`):** Create/edit/clone/rollback managed deployments across **llama.cpp**, **Radiance**, and **Strata** with one-click presets (`Balanced`, `Quality`, `Speed`, `Long Context`, `High Concurrency`), non-mutating dry-run resource & effective-config diff previews, non-destructive adoption of legacy `/etc/smoothllm/radiance.yaml`, and live redacted journal logs.
-- **First-class Aimee & default-on `aimee-native` (`/aimee`):** All 6 canonical models (`gemma4-e2b`, `gemma4-e4b`, `gemma4-12b`, `gemma4-26b`, `qwen3-8-27b`, `qwen4-35b-a3b`) automatically enable **`Enable Aimee Native`** by default across Radiance (`serve-radiance`), `llama.cpp` (`serve-llamacpp` + `--slot-save-path`), and Strata (`serve-strata`). Manage local Aimee Server (`:8743` mTLS / `:8443` UI) or enroll against a remote Aimee Server using a single-use invitation without storing any private keys or tokens in SQLite ([ADR-0007](adr/0007-aimee-and-aimee-native-integration.md)).
+- **Deployments (`/deployments`):** Create, edit, clone, and roll back managed deployments across **llama.cpp**, **smooth-radiance**, and **Strata** with one-click presets (`Balanced`, `Quality`, `Speed`, `Long Context`, `High Concurrency`), non-mutating dry-run resource and effective-config diff previews, non-destructive adoption of legacy `/etc/smoothllm/radiance.yaml`, and live redacted journal logs. All three adapters expose `ram_banks` in `extra_options` (default **16**, range **1 to 64**) and emit unit-scoped `SMOOTHLLM_RAM_BANKS`, `SMOOTHLLM_RAM_WORKERS`, `OMP_PROC_BIND=spread`, and `OMP_PLACES=cores`.
+- **First-class Aimee & default-on `aimee-native` (`/aimee`):** All 6 canonical models (`gemma4-e2b`, `gemma4-e4b`, `gemma4-12b`, `gemma4-26b`, `qwen3-8-27b`, `qwen4-35b-a3b`) automatically enable **`Enable Aimee Native`** by default across `smooth-radiance` (`serve-radiance`, validated on `.252` with `--limit-tokens 2048`), `llama.cpp` (`serve-llamacpp` + `--slot-save-path`), and Strata (`serve-strata`). Manage local Aimee Server (`:8743` mTLS / `:8443` UI) or enroll against a remote Aimee Server using a single-use invitation without storing any private keys or tokens in SQLite ([ADR-0007](adr/0007-aimee-and-aimee-native-integration.md)).
 - **Scheduling & Power (`/scheduling`, `/system/power`):** Per-device PCI BDF VRAM reservations, priority queues, mutual-exclusion groups, IANA-timezone schedule windows, and unified sleep inhibition (`/run/smoothllm/sleep-inhibit.json`) with bounded pre-sleep drain and upstream-readiness-gated post-wake restoration ([ADR-0004](adr/0004-scheduling-resource-planning-and-power.md)).
 - **Operation Center:** Persisted across browser reloads with live SSE log streaming (`?stream=1`), cancellation, and one-click retry on failed/cancelled jobs.
 
@@ -114,7 +125,7 @@ Compile and assemble reproducible `amd64` `.deb` packages (and verify license/NO
 ./packaging/build-backends.sh --verify-debs packaging/out/backends
 ```
 
-Experimental heterogeneous AMD (`gfx1100` + `gfx906`) builds install strictly under `/opt/smoothllm/therock` via `smoothllm-rocm-therock-gfx906` without modifying `/opt/rocm` or `/etc/ld.so.conf.d/`, and remain tagged `software_verified` until bare-metal MI50 qualification gates pass ([ADR-0006](adr/0006-heterogeneous-amd-radiance-qualification.md)).
+TheRock ROCm builds install under `/opt/smoothllm/therock` via `smoothllm-rocm-therock` without modifying `/opt/rocm` or `/etc/ld.so.conf.d/`, and are the default AMD ROCm runtime (`tuples/0.5-amd-therock.json`). Mixed `gfx1100` + `gfx906` deployments remain tagged `software_verified` until bare-metal MI50 qualification gates pass ([ADR-0006](adr/0006-heterogeneous-amd-radiance-qualification.md)). `smooth-radiance` (`2.11.0.31`) is published directly to `smoothapt` (`public/smoothllm`).
 
 ## 5. Record last-known-good snapshots and roll back
 

@@ -27,18 +27,50 @@ A naive scheduler that compares total model size to aggregate VRAM or kills acti
 
 ### 2. Deployment Lifecycle, Queues, Priorities, and Schedules
 
+```mermaid
+stateDiagram-v2
+    [*] --> draft
+    draft --> validated: dry_run pass
+    validated --> queued: blocked by reservation
+    validated --> preparing: admitted
+    queued --> preparing: slot freed
+    preparing --> starting: artifacts ready
+    starting --> ready: health probe pass
+    starting --> failed: startup error
+    ready --> draining: stop / sleep / preempt
+    draining --> stopped: requests drained
+    failed --> stopped: reset
+    stopped --> [*]
+```
+
 - **Explicit state machine:** Every managed deployment follows persisted transitions in SQLite (`draft -> validated -> queued -> preparing -> starting -> ready -> draining -> stopped | failed`), with desired state (`deployments`) separated from observed runtime state (`deployment_runtime`).
-- **Two-level scheduling boundary:** SmoothLLM owns host-level admission, startup order, priority queues, mutual-exclusion groups, and time windows. Individual engines own token-level batching and KV page scheduling—never putting `smoothllm-admin` in the per-token critical path.
+- **Two-level scheduling boundary:** SmoothLLM owns host-level admission, startup order, priority queues, mutual-exclusion groups, and time windows. Individual engines own token-level batching and KV page scheduling, keeping `smoothllm-admin` out of the per-token critical path.
 - **Deterministic schedules:** Support `manual`, `startup`, `on_demand` (wake/first-request launch), and `window` (recurring/one-time schedule with explicit IANA timezone). Each schedule declares a deterministic missed-event policy (`skip | run_once_if_within_window`) and preemption policy (`never_preempt | drain_lower_priority`, default `never_preempt`). Never kill an active request unless an explicit preemption policy and operator confirmation permit it.
 - **Phased complexity:** M2–M4 implement static deterministic placement, cooperative admission, priority queues, graceful drain, and multi-model residency. Dynamic expert migration and benchmark-driven automatic engine selection remain P1 enhancements after basic admission and calibrated benchmarks exist.
 
 ### 3. Integration with `smoothllm-sleepd`, `smoothllm-wake`, and GPU DPM
 
+```mermaid
+sequenceDiagram
+    participant SD as smoothllm-sleepd
+    participant AN as smoothllm-aimee-native@*
+    participant EN as smoothllm-deploy@*
+    participant HW as amdgpu / S3 Suspend
+    SD->>AN: Drain and stop bridge first
+    SD->>EN: Drain and stop engine (release AMDKFD queues)
+    SD->>HW: Arm WoL + systemctl suspend
+    HW-->>SD: Wake-on-LAN resume
+    SD->>HW: Apply 5 COMPUTE + DPM=auto
+    SD->>EN: Start restore_on_wake engines + wait ready
+    EN-->>SD: Health probe OK
+    SD->>AN: Start bound aimee-native bridge
+```
+
 - **Unified sleep inhibition:** Extend `smoothllm-sleepd` (`src/smoothllm/power.py`) to query `smoothllm-admin`'s local health/activity summary (or shared runtime state under `/run/smoothllm/sleep-inhibit.json`) in addition to `watched_tcp_ports`. Sleep is inhibited whenever:
   1. Any active inference request or `aimee-native` bridge request is in flight on watched ports.
   2. Any durable operation (`download`, `convert`, `benchmark`, `package_upgrade`) is in `running` state.
   3. A scheduled deployment window starts within the configured lead margin (default `5 min`).
-- **Ordered pre-sleep drain and stop:** Before `systemctl suspend`, `smoothllm-sleepd` initiates graceful drain (bounded by `drain_timeout_s`) and stops managed services in reverse dependency order—**stopping `smoothllm-aimee-native@*.service` (and legacy `aimee-native-radiance.service`) before `smoothllm-deploy@*.service` / `radiance.service`** so `amdgpu`/`amdkfd` release all AQL queues cleanly.
+- **Ordered pre-sleep drain and stop:** Before `systemctl suspend`, `smoothllm-sleepd` initiates graceful drain (bounded by `drain_timeout_s`) and stops managed services in reverse dependency order, **stopping `smoothllm-aimee-native@*.service` (and legacy `aimee-native-radiance.service`) before `smoothllm-deploy@*.service` / `radiance.service`** so `amdgpu`/`amdkfd` release all AQL queues cleanly.
 - **Selective post-wake restoration:** On resume (preserving the sub-10 ms AMD `5 COMPUTE` + `DPM=auto` sysfs critical path from [POWER-MANAGEMENT.md](../POWER-MANAGEMENT.md)), `smoothllm-sleepd` restores only deployments whose persisted `wake_policy` is `restore_on_wake` (or that triggered wake via `smoothllm-wake`), starting the inference engine first and its bound `aimee-native` bridge once the upstream engine passes its readiness probe. Deployments explicitly stopped by the operator stay stopped.
 - **Crash/reboot reconciliation:** On daemon boot, `smoothllm-admin` reconciles live `systemd` units against `deployments`, clears stale leases, prevents duplicate launches, and surfaces any failed resume in the Operation Center.
 
