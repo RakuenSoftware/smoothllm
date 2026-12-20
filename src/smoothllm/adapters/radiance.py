@@ -188,6 +188,7 @@ SUPPORTED_RADIANCE_OPTIONS = (
     "tune_db",
     "ram_banks",
     "num_speculative_tokens",
+    "mtp_window",
     "draft_depth_load_from",
     "draft_depth_load_min",
     "aimee_native",
@@ -880,6 +881,14 @@ class RadianceAdapter:
         # while keeping drafter history synced (resumes immediately when concurrency drops to 1).
         if "num_speculative_tokens" in intent.extra_options:
             yaml_lines.append(f"    num-speculative-tokens: {int(intent.extra_options['num_speculative_tokens'])}")
+        mtp_window: int | None = None
+        if "mtp_window" in intent.extra_options:
+            mtp_window = int(intent.extra_options["mtp_window"])
+        elif intent.max_tokens_per_seq >= 65536:
+            # Cap MTP drafter attention to O(1) at 64K-256K context lengths
+            mtp_window = 8192
+        if mtp_window is not None and mtp_window > 0:
+            yaml_lines.append(f"    mtp-window: {mtp_window}")
         draft_load_from = int(intent.extra_options.get("draft_depth_load_from", 2))
         draft_load_min = int(intent.extra_options.get("draft_depth_load_min", 0))
         yaml_lines.append("    draft-window: fixed")
@@ -910,7 +919,12 @@ class RadianceAdapter:
         rendered_yaml = "\n".join(yaml_lines) + "\n"
         cfg_path = self.deployments_etc_dir / intent.deployment_id / "radiance.yaml"
 
-        env: dict[str, str] = {}
+        env: dict[str, str] = {
+            "GPU_MAX_ALLOC_PERCENT": "100",
+            "GPU_MAX_HEAP_SIZE": "100",
+            "RADIANCE_HC_WRITE_READ": "0",
+            "MALLOC_ARENA_MAX": "2",
+        }
         ram_plan, ram_env, ram_err = resolve_ram_bank_env(
             intent.extra_options, total_bytes=plan.host_ram_bytes
         )

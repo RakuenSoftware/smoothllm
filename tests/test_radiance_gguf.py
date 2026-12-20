@@ -178,6 +178,23 @@ class TestRadianceNativeGguf(unittest.TestCase):
             self.assertEqual(spec.env["RADIANCE_TUNE_DB"], str(tune_db))
             self.assertEqual(spec.env["SMOOTHLLM_RAM_BANKS"], "16")
             self.assertEqual(spec.env["OMP_PROC_BIND"], "spread")
+            self.assertEqual(spec.env["GPU_MAX_ALLOC_PERCENT"], "100")
+            self.assertEqual(spec.env["GPU_MAX_HEAP_SIZE"], "100")
+            self.assertEqual(spec.env["RADIANCE_HC_WRITE_READ"], "0")
+            self.assertEqual(spec.env["MALLOC_ARENA_MAX"], "2")
+
+            long_intent = DeploymentIntent(
+                deployment_id="dep-gguf-long",
+                alias="qwen3-long",
+                engine_id="radiance",
+                model_id=model.id,
+                device_pool=("gpu0",),
+                backend="hip",
+                max_tokens_per_seq=131072,
+            )
+            long_plan = adapter.estimate_resources(long_intent, model, host)
+            long_spec = adapter.validate_and_render(long_intent, model, long_plan, install, host)
+            self.assertIn("mtp-window: 8192", long_spec.config_files["radiance.yaml"])
             self.assertTrue(spec.effective_config["source_is_gguf"])
             self.assertEqual(spec.effective_config["tune_db"], str(tune_db))
 

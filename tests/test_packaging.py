@@ -192,7 +192,8 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("listen 443 ssl;", nginx)
         self.assertIn("http2 on;", nginx)
         self.assertIn("listen 80;", nginx)
-        self.assertIn("http://127.0.0.1:8420", nginx)
+        self.assertIn("server 127.0.0.1:8420;", nginx)
+        self.assertIn("proxy_pass http://smoothllm_admin;", nginx)
         self.assertIn("location = /api/v1/events", nginx)
         self.assertIn("proxy_buffering off;", nginx)
         self.assertIn("proxy_read_timeout 3600s;", nginx)
@@ -294,8 +295,12 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("/usr/bin/smoothllm-gateway", gw_unit)
         self.assertIn("User=smoothllm-admin", gw_unit)
         nginx = (REPO_ROOT / "packaging/nginx/smoothllm-admin.conf").read_text(encoding="utf-8")
+        self.assertIn("upstream smoothllm_gateway", nginx)
+        self.assertIn("server 127.0.0.1:8421;", nginx)
+        self.assertIn("keepalive 32;", nginx)
         self.assertIn("location /v1/", nginx)
-        self.assertIn("proxy_pass http://127.0.0.1:8421;", nginx)
+        self.assertIn("proxy_pass http://smoothllm_gateway;", nginx)
+        self.assertIn("tcp_nodelay on;", nginx)
         self.assertIn("proxy_buffering off;", nginx)
 
     def test_aimee_embedded_service_nginx_and_compile_wiring(self) -> None:
