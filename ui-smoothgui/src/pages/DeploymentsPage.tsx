@@ -85,7 +85,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     const anCfg = cfg.aimee_native as AimeeNativePolicyInput | undefined;
     setEditingId(dep.id);
     setAlias(dep.alias);
-    setEngine(dep.engine);
+    setEngine(dep.engine === "llamacpp" ? "llamacpp" : "radiance");
     setModelId(dep.model_id);
     setSelectedDevices([...dep.device_pool]);
     setMaxTokens(Number(cfg.max_tokens_per_seq ?? 8192));

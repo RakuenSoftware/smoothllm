@@ -55,7 +55,8 @@ if apt-get update; then
 
   if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
     ROCM_PKGS=("${SMOOTHLLM_ROCM_RUNTIME:-smoothllm-rocm-therock}")
-    for arch in ${SMOOTHLLM_ROCM_TARGETS:-gfx1100 gfx906}; do
+    read -r -a ROCM_TARGET_LIST <<< "${SMOOTHLLM_ROCM_TARGETS:-gfx1100 gfx906}"
+    for arch in "${ROCM_TARGET_LIST[@]}"; do
       ROCM_PKGS+=("smoothllm-rocm-therock-${arch}")
     done
     apt-get install -y --no-install-recommends "${ROCM_PKGS[@]}" || true

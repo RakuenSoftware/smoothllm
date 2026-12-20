@@ -43,9 +43,9 @@ PACKAGES=(
 if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
   # Default to SmoothLLM's native ROCm/TheRock runtime unless explicitly overridden
   ROCM_RUNTIME="${SMOOTHLLM_ROCM_RUNTIME_OVERRIDE:-${SMOOTHLLM_ROCM_RUNTIME:-smoothllm-rocm-therock}}"
-  ROCM_TARGETS="${SMOOTHLLM_ROCM_TARGETS:-gfx1100 gfx906}"
+  read -r -a ROCM_TARGET_LIST <<< "${SMOOTHLLM_ROCM_TARGETS:-gfx1100 gfx906}"
   PACKAGES+=("${ROCM_RUNTIME}")
-  for arch in ${ROCM_TARGETS}; do
+  for arch in "${ROCM_TARGET_LIST[@]}"; do
     PACKAGES+=("smoothllm-rocm-therock-${arch}")
   done
   if [[ "${SMOOTHLLM_INCLUDE_RADIANCE:-1}" == "1" ]]; then
