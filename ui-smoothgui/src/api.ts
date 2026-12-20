@@ -172,7 +172,7 @@ export interface DeploymentItem {
   alias: string;
   model_id: string;
   artifact_id: string | null;
-  engine: "llamacpp" | "radiance" | "strata";
+  engine: "llamacpp" | "radiance";
   engine_version: string;
   config: Record<string, unknown>;
   device_pool: string[];
@@ -229,7 +229,7 @@ export interface PackageSnapshotItem {
 }
 
 export interface EngineSummary {
-  engine_id: "llamacpp" | "radiance" | "strata";
+  engine_id: "llamacpp" | "radiance";
   installation: {
     installed: boolean;
     binary_path: string;

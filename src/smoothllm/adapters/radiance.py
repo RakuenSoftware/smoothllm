@@ -708,7 +708,7 @@ class RadianceAdapter:
                         code="unsupported_vendor",
                         field="device_pool",
                         message=f"Radiance requires AMD or NVIDIA GPUs; {dev_id} is {dev.vendor!r}.",
-                        alternatives=("Use llama.cpp or Strata for Intel devices",),
+                        alternatives=("Use llama.cpp for Intel devices",),
                     )
                 )
                 continue

@@ -96,9 +96,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mdl.add_argument("--name", default="")
     p_mdl.add_argument("--dry-run", action="store_true")
     p_mdl.add_argument("--async", dest="run_async", action="store_true")
-    p_mp = ms.add_parser("prepare", help="Prepare derived engine artifact (RAD/Strata)")
+    p_mp = ms.add_parser("prepare", help="Prepare derived engine artifact (RAD)")
     p_mp.add_argument("model_id")
-    p_mp.add_argument("--engine", choices=("radiance", "strata", "llamacpp"), default="radiance")
+    p_mp.add_argument("--engine", choices=("radiance", "llamacpp"), default="radiance")
     p_mp.add_argument("--dry-run", action="store_true")
     p_mp.add_argument("--async", dest="run_async", action="store_true")
 

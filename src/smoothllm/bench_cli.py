@@ -538,7 +538,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
     p_mg = sub.add_parser("managed", help="Run a matched 0.5-managed-engines profile against a live managed endpoint")
-    p_mg.add_argument("--engine", choices=("llamacpp", "radiance", "strata"), required=True)
+    p_mg.add_argument("--engine", choices=("llamacpp", "radiance"), required=True)
     p_mg.add_argument("--url", required=True, help="Base OpenAI /v1 endpoint or /v1/chat/completions URL")
     p_mg.add_argument("--model", required=True, help="Deployed model alias")
     p_mg.add_argument("--model-id", default="", help="Optional model library ID for provenance")
@@ -574,7 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ps.add_argument("-n", "--gen-tokens", type=int, default=128, help="Generation tokens for llama-bench")
     p_ps.add_argument("-r", "--repeats", type=int, default=3, help="Repeats per cap profile (default: 3)")
     p_ps.add_argument("--require-idle", action="store_true", help="Require idle host in llama-bench mode")
-    p_ps.add_argument("--engine", choices=("llamacpp", "radiance", "strata"), default="radiance", help="Engine label (--url mode)")
+    p_ps.add_argument("--engine", choices=("llamacpp", "radiance"), default="radiance", help="Engine label (--url mode)")
     p_ps.add_argument("--profile", default="short_ctx_single", help="Managed suite profile ID (--url mode)")
     p_ps.add_argument("--suite", default=None, help="Optional path to 0.5-managed-engines.json")
     p_ps.add_argument("--concurrency", type=int, default=None, help="Override concurrency (--url mode)")

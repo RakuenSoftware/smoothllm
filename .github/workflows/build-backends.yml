@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Component to build (all, llamacpp, aimee-native, aimee, radiance, strata, therock)"
+        description: "Component to build (all, llamacpp, aimee-native, aimee, radiance, therock)"
         required: true
         default: "llamacpp"
         type: choice
@@ -16,7 +16,6 @@ on:
           - aimee-native
           - aimee
           - radiance
-          - strata
           - therock
       version:
         description: "Debian package version string"
@@ -42,7 +41,7 @@ jobs:
       - name: Validate manifests and emit deterministic compile plans
         run: |
           ./packaging/build-backends.sh --validate-only
-          for comp in llamacpp radiance strata aimee aimee-native therock; do
+          for comp in llamacpp radiance aimee aimee-native therock; do
             ./packaging/compile-backend.sh --component "$comp" --plan-only
           done
 

@@ -24,9 +24,13 @@ override_dh_install:
 		cp -a ui/index.html ui/app.js ui/style.css debian/smoothllm-ui/usr/share/smoothllm/ui/; \
 	fi
 	install -D -m 0644 LICENSE debian/smoothllm-ui/usr/share/doc/smoothllm-ui/LICENSE
+	install -D -m 0644 NOTICE debian/smoothllm-ui/usr/share/doc/smoothllm-ui/NOTICE
+	install -D -m 0644 LICENSES/AGPL-3.0-only.txt debian/smoothllm-ui/usr/share/doc/smoothllm-ui/LICENSE.AGPL-3.0
+	install -D -m 0644 LICENSE debian/smoothllm-tools/usr/share/doc/smoothllm-tools/LICENSE
+	install -D -m 0644 NOTICE debian/smoothllm-tools/usr/share/doc/smoothllm-tools/NOTICE
 
 override_dh_compress:
-	dh_compress -XLICENSE
+	dh_compress -XLICENSE -XNOTICE
 
 override_dh_installsystemd:
 	dh_installsystemd --name=smoothllm-hostctl

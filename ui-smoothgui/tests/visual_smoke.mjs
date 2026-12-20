@@ -290,11 +290,6 @@ const SYNTHETIC_FIXTURES = {
         installation: { installed: true, binary_path: "/usr/bin/radiance", version: "2.10.1", backends: ["hip"], plugins: { kernels: ["libr3d.so", "libv20.so"] } },
         capabilities: { highest_tier: "physically_qualified", entries: [], supported_options: ["kv_cache_dtype", "tp"], aimee_native_subcommand: "serve-radiance" },
       },
-      {
-        engine_id: "strata",
-        installation: { installed: true, binary_path: "/usr/bin/strata-control", version: "v0.2.33", backends: ["hip-rx7900"], plugins: {} },
-        capabilities: { highest_tier: "package_built", entries: [], supported_options: ["kv_cache_dtype"], aimee_native_subcommand: "serve-strata" },
-      },
     ],
   },
   "/api/v1/aimee": {

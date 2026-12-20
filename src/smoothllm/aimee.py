@@ -5,7 +5,7 @@ Implements ADR-0007:
 - Checkpoint metadata matching (no brittle filename-only guessing)
 - Default-on Enable Aimee Native intent resolution on supported models
 - Strict owner-only (0600, non-symlink) mTLS profile verification without reading secrets
-- Multi-engine aimee-native bridge launch specs (serve-radiance, serve-llamacpp, serve-strata)
+- Multi-engine aimee-native bridge launch specs (serve-radiance, serve-llamacpp)
 """
 
 from __future__ import annotations
@@ -527,9 +527,6 @@ def build_aimee_native_bridge_spec(
             "--slot-save-dir",
             str(sdir),
         ]
-    elif engine_id == "strata":
-        subcommand = "serve-strata"
-        engine_args = ["--upstream-url", upstream_url]
     else:
         raise ValueError(f"unsupported engine_id {engine_id!r} for aimee-native bridge")
 

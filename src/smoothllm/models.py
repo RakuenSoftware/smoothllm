@@ -4,7 +4,7 @@ Supports:
 - Zero-duplication import of local files, directories, and sharded GGUFs
 - Pure-Python GGUF & Hugging Face config.json inspection with automatic Aimee Native model matching
 - Safe, resumable, cancellable downloads with secret-free logging/state
-- Versioned derived artifact caching (RAD / Strata packs) with disk preflight, refcounting,
+- Versioned derived artifact caching (RAD packs) with disk preflight, refcounting,
   active-deployment deletion protection, and reclaim preview/cleanup
 """
 
@@ -506,7 +506,7 @@ class ModelLibrary:
                 f"only {free_disk} bytes free under {self.artifacts_root}"
             )
 
-        ext = "rad" if engine == "radiance" else ("strata" if engine == "strata" else "gguf")
+        ext = "rad" if engine == "radiance" else "gguf"
         out_dir = self.artifacts_root / engine / cache_key[:16]
         out_path = out_dir / f"{model['id']}.{ext}"
 

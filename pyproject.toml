@@ -9,6 +9,9 @@ description = "Diagnostics, tuple verification, and reproducible benchmark tooli
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+]
 dependencies = []
 
 [project.scripts]

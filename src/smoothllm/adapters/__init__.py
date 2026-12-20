@@ -30,22 +30,18 @@ from smoothllm.adapters.base import (
 )
 from smoothllm.adapters.llamacpp import LlamaCppAdapter, read_gguf_metadata
 from smoothllm.adapters.radiance import RadianceAdapter, detect_legacy_radiance_setup
-from smoothllm.adapters.strata import StrataAdapter
 
 
 def create_default_registry(
     *,
     llamacpp: LlamaCppAdapter | None = None,
     radiance: RadianceAdapter | None = None,
-    strata: StrataAdapter | None = None,
 ) -> EngineRegistry:
-    """Create the default engine registry (llama.cpp and smooth-radiance; Strata opt-in only)."""
+    """Create the default engine registry (llama.cpp and smooth-radiance)."""
     adapters: list[EngineAdapter] = [
         llamacpp or LlamaCppAdapter(),
         radiance or RadianceAdapter(),
     ]
-    if strata is not None:
-        adapters.append(strata)
     return EngineRegistry(tuple(adapters))
 
 
@@ -73,7 +69,6 @@ __all__ = [
     "ResourcePlan",
     "RuntimeInstance",
     "RuntimeTelemetry",
-    "StrataAdapter",
     "ValidationIssue",
     "build_host_inventory_from_report",
     "build_host_inventory_from_snapshot",

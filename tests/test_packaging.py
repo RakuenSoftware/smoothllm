@@ -37,7 +37,18 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("Package: smoothllm-apt-config", control)
         self.assertIn("smoothllm-ui", control)
 
+        root_license = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("Apache License", root_license)
+        self.assertIn("Version 2.0", root_license)
+        self.assertTrue((REPO_ROOT / "NOTICE").is_file())
+        self.assertTrue((REPO_ROOT / "LICENSES/AGPL-3.0-only.txt").is_file())
+
+        root_copyright = (REPO_ROOT / "debian/copyright").read_text(encoding="utf-8")
+        self.assertIn("License: Apache-2.0", root_copyright)
+        self.assertIn("License: AGPL-3.0-only", root_copyright)
+
         ui_copyright = (REPO_ROOT / "debian/smoothllm-ui.copyright").read_text(encoding="utf-8")
+        self.assertIn("Apache-2.0", ui_copyright)
         self.assertIn("AGPL-3.0-only", ui_copyright)
         self.assertIn("@rakuensoftware/smoothgui", ui_copyright)
         self.assertIn("https://github.com/RakuenSoftware/smoothgui", ui_copyright)
@@ -204,7 +215,7 @@ class TestPackaging(unittest.TestCase):
     def test_backend_manifests_have_unique_package_names_and_match_debian_install(self) -> None:
         seen: dict[str, str] = {}
         manifests = sorted((REPO_ROOT / "packaging/backends").glob("*.json"))
-        self.assertEqual(len(manifests), 6)
+        self.assertEqual(len(manifests), 5)
         for p in manifests:
             data = json.loads(p.read_text(encoding="utf-8"))
             for pkg in data["packages"]:
@@ -253,7 +264,7 @@ class TestPackaging(unittest.TestCase):
     def test_compile_backend_plan_only_all_six_components(self) -> None:
         script = REPO_ROOT / "packaging/compile-backend.sh"
         self.assertTrue(script.is_file())
-        for comp in ("llamacpp", "radiance", "strata", "aimee", "aimee-native", "therock"):
+        for comp in ("llamacpp", "radiance", "aimee", "aimee-native", "therock"):
             proc = subprocess.run(
                 [str(script), "--component", comp, "--plan-only"],
                 capture_output=True,

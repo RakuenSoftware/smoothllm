@@ -25,7 +25,7 @@ usage() {
 Usage: $(basename "$0") --component <name> [--plan-only] [--version <ver>] [--work-dir <dir>] [--out-dir <dir>] [--jobs <n>] [--gpu-backends <csv>] [--therock-targets <csv>]
 
 Components:
-  llamacpp | radiance | strata | aimee | aimee-native | therock
+  llamacpp | radiance | aimee | aimee-native | therock
 
 Options:
   --component <name>       Required component matching packaging/backends/<name>.json.
@@ -301,14 +301,6 @@ case "${COMPONENT}" in
         stage_licenses "${kpkg}"
       fi
     done
-    ;;
-
-  strata)
-    cmake -S "${SRC_DIR}/engine" -B "${BUILD_DIR}/control" -DCMAKE_BUILD_TYPE=Release
-    cmake --build "${BUILD_DIR}/control" -j "${JOBS}" --target strata-control
-    mkdir -p "${PAYLOAD_DIR}/smoothllm-backend-strata/usr/bin"
-    install -m 0755 "${BUILD_DIR}/control/strata-control" "${PAYLOAD_DIR}/smoothllm-backend-strata/usr/bin/strata-control"
-    stage_licenses "smoothllm-backend-strata"
     ;;
 
   therock)
