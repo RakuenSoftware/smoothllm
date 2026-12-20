@@ -1,0 +1,6 @@
+#!/bin/sh
+# Re-apply persisted SmoothLLM GPU power caps and AMD OverDrive settings after S3 resume.
+if [ "$1" = "post" ] && [ -x /usr/bin/smoothllm-power ] && [ -f /etc/smoothllm/power.json ]; then
+    /usr/bin/smoothllm-power apply-persisted --config /etc/smoothllm/power.json >/dev/null 2>&1 || true
+fi
+exit 0

@@ -97,15 +97,22 @@ if [[ -n "$FIRST_USER" ]] && getent group sudo >/dev/null 2>&1; then
   usermod -aG sudo "$FIRST_USER"
 fi
 
-# 5. Enable SmoothLLM services for first boot
+# 5. Enable SmoothLLM services for first boot and refresh GRUB boot parameters
 if command -v systemctl >/dev/null 2>&1; then
   systemctl enable smoothllm-hostctl.service || true
   systemctl enable smoothllm-admin.service || true
   systemctl enable smoothllm-gateway.service || true
+  systemctl enable smoothllm-power-apply.service || true
   systemctl enable tuned.service || true
   if [[ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ]] && command -v aimee-server >/dev/null 2>&1; then
     systemctl enable smoothllm-aimee-server.service || true
   fi
+fi
+
+# Refresh GRUB so /etc/default/grub.d/90-smoothllm.cfg (iommu=pt amdgpu.ppfeaturemask=0xffffffff)
+# is active on first boot.
+if command -v update-grub >/dev/null 2>&1 && [[ -d /boot/grub ]]; then
+  update-grub || true
 fi
 
 # 6. Write SmoothLLM console/SSH branding

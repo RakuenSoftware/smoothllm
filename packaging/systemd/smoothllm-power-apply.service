@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply persisted SmoothLLM GPU power and clock caps
+Documentation=https://github.com/RakuenSoftware/smoothllm
+After=multi-user.target
+ConditionPathExists=/etc/smoothllm/power.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/smoothllm-power apply-persisted --config /etc/smoothllm/power.json
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

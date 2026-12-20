@@ -28,17 +28,30 @@ if [ -f "$TARGET/usr/share/doc/smoothllm-tools/examples/smoothllm-admin.conf" ] 
     chroot "$TARGET" rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 fi
 
-# Enable IOMMU passthrough (iommu=pt) on dedicated bare-metal inference hosts.
-# Measured +6.8% to +9.4% multi-GPU TP=2 serving throughput and +7.3% P2P/H2D bandwidth.
-if [ -f "$TARGET/etc/default/grub" ] && ! grep -q 'iommu=pt' "$TARGET/etc/default/grub"; then
-    sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="\([^"]*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 iommu=pt"/' "$TARGET/etc/default/grub"
-    sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=" /GRUB_CMDLINE_LINUX_DEFAULT="/' "$TARGET/etc/default/grub"
+# Enable IOMMU passthrough (iommu=pt) and AMD OverDrive sysfs (amdgpu.ppfeaturemask=0xffffffff)
+# on dedicated bare-metal inference hosts.
+# Measured +6.8% to +9.4% multi-GPU TP=2 serving throughput and +7.3% P2P/H2D bandwidth;
+# ppfeaturemask unlocks pp_od_clk_voltage for safe SCLK capping and undervolting.
+if [ -f "$TARGET/etc/default/grub" ]; then
+    GRUB_UPDATED=0
+    if ! grep -q 'iommu=pt' "$TARGET/etc/default/grub"; then
+        sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="\([^"]*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 iommu=pt"/' "$TARGET/etc/default/grub"
+        GRUB_UPDATED=1
+    fi
+    if ! grep -q 'amdgpu.ppfeaturemask=' "$TARGET/etc/default/grub"; then
+        sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="\([^"]*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 amdgpu.ppfeaturemask=0xffffffff"/' "$TARGET/etc/default/grub"
+        GRUB_UPDATED=1
+    fi
+    if [ "$GRUB_UPDATED" -eq 1 ]; then
+        sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=" /GRUB_CMDLINE_LINUX_DEFAULT="/' "$TARGET/etc/default/grub"
+    fi
     chroot "$TARGET" update-grub 2>/dev/null || true
 fi
 
 chroot "$TARGET" systemctl enable smoothllm-hostctl.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable smoothllm-admin.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable smoothllm-gateway.service 2>/dev/null || true
+chroot "$TARGET" systemctl enable smoothllm-power-apply.service 2>/dev/null || true
 chroot "$TARGET" systemctl enable tuned.service 2>/dev/null || true
 if [ -f "$TARGET/usr/lib/systemd/system/smoothllm-aimee-server.service" ] && [ -x "$TARGET/usr/bin/aimee-server" ]; then
     chroot "$TARGET" systemctl enable smoothllm-aimee-server.service 2>/dev/null || true
