@@ -42,7 +42,7 @@ PACKAGES=(
 
 if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
   # Default to SmoothLLM's native ROCm/TheRock runtime unless explicitly overridden
-  ROCM_RUNTIME="${SMOOTHLLM_ROCM_RUNTIME_OVERRIDE:-smoothllm-rocm-therock}"
+  ROCM_RUNTIME="${SMOOTHLLM_ROCM_RUNTIME_OVERRIDE:-${SMOOTHLLM_ROCM_RUNTIME:-smoothllm-rocm-therock}}"
   ROCM_TARGETS="${SMOOTHLLM_ROCM_TARGETS:-gfx1100 gfx906}"
   PACKAGES+=("${ROCM_RUNTIME}")
   for arch in ${ROCM_TARGETS}; do
@@ -51,6 +51,11 @@ if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
   if [[ "${SMOOTHLLM_INCLUDE_RADIANCE:-1}" == "1" ]]; then
     PACKAGES+=("smooth-radiance")
   fi
+fi
+
+# Default general-purpose engine: llama.cpp (opt-out with SMOOTHLLM_INCLUDE_LLAMACPP=0)
+if [[ "${SMOOTHLLM_INCLUDE_LLAMACPP:-1}" == "1" ]]; then
+  PACKAGES+=("smoothllm-backend-llamacpp")
 fi
 
 # First-class Aimee & aimee-native appliance defaults (ADR-0003 / ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)

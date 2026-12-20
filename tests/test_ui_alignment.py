@@ -287,7 +287,8 @@ class TestSmoothGUIAlignment(unittest.TestCase):
     def test_pr56_end_to_end_gui_workflows_wired(self) -> None:
         self.assertIn("EventSource", (UI_SRC / "App.tsx").read_text(encoding="utf-8"))
         models_tsx = (UI_SRC / "pages/ModelsPage.tsx").read_text(encoding="utf-8")
-        self.assertIn("Prepare Strata", models_tsx)
+        self.assertIn("Prepare RAD", models_tsx)
+        self.assertNotIn("Prepare Strata", models_tsx)
         self.assertIn("modelCompatibility", models_tsx)
         self.assertIn("async: true", models_tsx)
 

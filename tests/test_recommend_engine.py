@@ -107,7 +107,7 @@ class TestEngineRecommendation(unittest.TestCase):
 
     def test_managed_engines_benchmark_suite_json_valid(self) -> None:
         suite = json.loads((REPO_ROOT / "bench/suites/0.5-managed-engines.json").read_text(encoding="utf-8"))
-        self.assertEqual(suite["engines"], ["llamacpp", "radiance", "strata"])
+        self.assertEqual(suite["engines"], ["llamacpp", "radiance"])
         self.assertGreaterEqual(len(suite["profiles"]), 4)
 
 

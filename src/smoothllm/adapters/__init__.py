@@ -1,4 +1,4 @@
-"""Versioned P0 EngineAdapter registry for SmoothLLM (llama.cpp, Radiance, Strata)."""
+"""Versioned EngineAdapter registry for SmoothLLM (default: llama.cpp and smooth-radiance)."""
 
 from __future__ import annotations
 
@@ -39,13 +39,14 @@ def create_default_registry(
     radiance: RadianceAdapter | None = None,
     strata: StrataAdapter | None = None,
 ) -> EngineRegistry:
-    return EngineRegistry(
-        (
-            llamacpp or LlamaCppAdapter(),
-            radiance or RadianceAdapter(),
-            strata or StrataAdapter(),
-        )
-    )
+    """Create the default engine registry (llama.cpp and smooth-radiance; Strata opt-in only)."""
+    adapters: list[EngineAdapter] = [
+        llamacpp or LlamaCppAdapter(),
+        radiance or RadianceAdapter(),
+    ]
+    if strata is not None:
+        adapters.append(strata)
+    return EngineRegistry(tuple(adapters))
 
 
 __all__ = [

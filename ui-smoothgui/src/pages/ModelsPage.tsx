@@ -134,7 +134,7 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
     }
   };
 
-  const handlePreviewPrepare = async (model: ModelItem, engine: "radiance" | "strata"): Promise<void> => {
+  const handlePreviewPrepare = async (model: ModelItem, engine: "radiance"): Promise<void> => {
     try {
       const res = await api.prepareArtifact(model.id, { engine, dry_run: true });
       setSpacePreview({ kind: `prepare:${engine}`, model_name: model.name, ...res });
@@ -143,7 +143,7 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
     }
   };
 
-  const handlePrepare = async (model: ModelItem, engine: "radiance" | "strata"): Promise<void> => {
+  const handlePrepare = async (model: ModelItem, engine: "radiance"): Promise<void> => {
     try {
       const res = await api.prepareArtifact(model.id, { engine, async: true });
       const op = res.operation as { id?: string } | undefined;
@@ -208,12 +208,6 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
           </Button>
           <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handlePrepare(m, "radiance")}>
             Prepare RAD
-          </Button>
-          <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handlePreviewPrepare(m, "strata")}>
-            Preview Strata
-          </Button>
-          <Button size="sm" disabled={!mutationsEnabled} onClick={() => void handlePrepare(m, "strata")}>
-            Prepare Strata
           </Button>
           <Button size="sm" variant="danger" disabled={!mutationsEnabled} onClick={() => setDeleteTarget(m)}>
             Delete

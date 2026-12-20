@@ -25,7 +25,7 @@ DEFAULT_AIMEE_SLOTS_ROOT = Path("/var/lib/smoothllm/aimee-native/slots")
 AIMEE_SERVER_UNIT = "smoothllm-aimee-server.service"
 
 VALID_MEMORY_STORES = ("all", "user", "kb")
-DEFAULT_LIMIT_TOKENS = 6144
+DEFAULT_LIMIT_TOKENS = 2048
 MIN_LIMIT_TOKENS = 64
 MAX_LIMIT_TOKENS = 8192
 DEFAULT_NATIVE_BUDGET_TOKENS = 16384
