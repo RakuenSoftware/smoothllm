@@ -43,12 +43,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pciutils \
       python3 \
       python3-pip \
+      python3-setuptools \
       tini \
       vulkan-tools \
     && rm -rf /var/lib/apt/lists/*
 
 # Configure smoothapt (public/smoothllm) and optionally install smooth-radiance
-COPY packaging/apt/smoothapt.sources /etc/apt/sources.list.d/smoothapt.sources
+COPY packaging/apt/smoothllm-smoothkernel.sources /etc/apt/sources.list.d/smoothllm-smoothkernel.sources
 COPY scripts/setup-smoothapt-keyring.sh /usr/share/smoothllm/scripts/setup-smoothapt-keyring.sh
 RUN chmod 0755 /usr/share/smoothllm/scripts/setup-smoothapt-keyring.sh \
     && if [ "${INSTALL_SMOOTH_RADIANCE}" = "1" ]; then \
