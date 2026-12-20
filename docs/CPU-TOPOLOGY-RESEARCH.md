@@ -2,7 +2,30 @@
 
 CPU inference decode speed is bounded by memory bandwidth, while prompt processing is bounded by SIMD throughput (AVX2, FMA, AVX-VNNI, AVX-512, AMX). SmoothKernel and SmoothLLM discover topology at runtime and never hard-code core IDs or chiplet layouts.
 
-## Verified capabilities and measurements (2026-12-10)
+```mermaid
+flowchart LR
+    subgraph Planning["smoothllm.ram_banks (default 16 banks, 2 MiB aligned)"]
+        P["probe_l3_domains() -> 8 CCXs"] --> W["choose_optimal_workers(16, 8) = 8T (1/CCX)"]
+    end
+    subgraph Spread["OMP_PROC_BIND=spread OMP_PLACES=cores"]
+        C0["CCD 0 (CCX 0-1): 2 workers -> Banks 0..3"]
+        C1["CCD 1 (CCX 2-3): 2 workers -> Banks 4..7"]
+        C2["CCD 2 (CCX 4-5): 2 workers -> Banks 8..11"]
+        C3["CCD 3 (CCX 6-7): 2 workers -> Banks 12..15"]
+    end
+    W --> C0 & C1 & C2 & C3
+    C0 & C1 & C2 & C3 --> IO["I/O Die: 4x GMI2 links -> Quad-Channel DDR4-3600 (86.06 GB/s NTA / 87.22 GB/s NT copy)"]
+```
+
+```mermaid
+xychart-beta
+    title "Threadripper 3970X 2 GiB Host RAM Bandwidth (GB/s, 16 Banks)"
+    x-axis ["Close-Packed 16T", "Spread 16T", "Spread 8T + 1024B NTA", "Spread 16T NT Copy"]
+    y-axis "GB/s" 60 --> 95
+    bar [70.13, 83.46, 86.06, 87.22]
+```
+
+## Verified capabilities and measurements (updated 2026-12-20)
 
 - **SmoothKernel canonical AMD64 config:** Enables `X86_CPU_RESCTRL`, `RESCTRL_FS`, `PERF_EVENTS_AMD_UNCORE`, `amd_pstate`, `intel_pstate`, `SCHED_SMT`, and `SCHED_MC`. AMD BRS is disabled; Zen 2 lacks branch sampling for AutoFDO/Propeller ([KERNEL-PROFILE-TRAINING.md](KERNEL-PROFILE-TRAINING.md)).
 - **Reference host (`.252`, Threadripper 3970X):** Runs `amd-pstate-epp` (`performance`) in NPS1 single-NUMA hardware-interleaved mode across 256 GiB quad-channel DDR4-3600 (115.2 GB/s theoretical, 4 CCDs / 8 L3 CCXs × 16 MiB = 128 MiB L3). Software `numactl --interleave=all` is a no-op under NPS1; hybrid 55.86 GiB `Q8_0` offload (`-ngl 32 -t 32`) sustained **38.63 t/s** `tg128` under default `THP=madvise`.
@@ -15,7 +38,7 @@ CPU inference decode speed is bounded by memory bandwidth, while prompt processi
 
 ## Remaining research levers
 
-- **Intel hybrid P-core vs. E-core scheduling:** On Intel i7-14700K (8 P-cores + 12 E-cores), all-core `ggml` threads can stall at barriers waiting for slower E-cores. Controlled P-core-only vs. all-core A/B remains to be run on `.253`.
+- **Intel hybrid P-core vs. E-core scheduling (settled 2026-12-12):** Controlled A/B on `.253` (i7-14700K, `gemma-4-E4B-it-Q6_K.gguf`) showed unpinned `-t 16` (`212.96 t/s` `pp128`, `8.95 t/s` `tg64`) beat static P-core `taskset` pinning (`147.32 t/s` `pp128`, `8.59 t/s` `tg64`) by **+44.6%** ([PERFORMANCE-PLAN.md](PERFORMANCE-PLAN.md#6-execution-status-and-verified-results-2026-12-12)). Do not force P-core affinity; cap `-t` at 8 to 16.
 - **Linux `resctrl` monitoring:** Start with read-only cache occupancy and memory bandwidth monitoring (using `CAP_PERFMON` rather than relaxing `perf_event_paranoid` globally) before testing contention allocation limits.
 - **Intel AMX:** Requires application `ARCH_REQ_XCOMP_PERM` and adequate alternate signal stacks; CPUID presence alone is insufficient.
 

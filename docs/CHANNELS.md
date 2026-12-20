@@ -7,15 +7,15 @@ flowchart LR
     subgraph Sources["Upstream Signed Repositories"]
         S1["Debian Trixie (main)"]
         S2["trixie-backports"]
-        S3["AMD ROCm 10.2 (debian13)"]
-        S4["NVIDIA CUDA (debian13, opt-in)"]
-        S5["smoothapt (common + smoothllm)"]
+        S3["smoothapt (common + smoothllm)"]
+        S4["AMD ROCm 10.2 (legacy debian13)"]
+        S5["NVIDIA CUDA (debian13, opt-in)"]
     end
     subgraph Pins["SmoothLLM APT Pin Policy"]
         P1["Allow: src:mesa, src:firmware-nonfree"]
-        P2["Allow: amdrocm10.2-* | Block (-1): unversioned amdrocm, amdgpu-dkms"]
-        P3["Allow: cuda-toolkit-13-5, nvidia-kernel-open-dkms (620) | Block (-1): cuda, cuda-drivers, nvidia-kernel-dkms, NVIDIA dkms"]
-        P4["Allow: pinned linux-image-7.2.15-93 | Block (-1): linux-image-smoothkernel"]
+        P2["Pinned SmoothKernel, smooth-radiance, smoothllm-rocm-therock* | Block (-1): linux-image-smoothkernel"]
+        P3["Allow: amdrocm10.2-* | Block (-1): unversioned amdrocm, amdgpu-dkms"]
+        P4["Allow: cuda-toolkit-13-5, nvidia-kernel-open-dkms (620) | Block (-1): cuda, cuda-drivers, nvidia-kernel-dkms, NVIDIA dkms"]
     end
     S1 --> Host["SmoothLLM Host"]
     S2 --> P1 --> Host
@@ -24,7 +24,7 @@ flowchart LR
     S5 --> P4 --> Host
 ```
 
-Channel packages are built by [`packaging/build.sh`](../packaging/build.sh), verified by [`packaging/check-channels.sh`](../packaging/check-channels.sh), and published through [`.github/workflows/release.yml`](../.github/workflows/release.yml) into `smoothapt`'s `smoothllm` suite (`RakuenSoftware/smoothapt` PR #12).
+Channel packages are built by [`packaging/build.sh`](../packaging/build.sh), verified by [`packaging/check-channels.sh`](../packaging/check-channels.sh), and published through [`.github/workflows/release.yml`](../.github/workflows/release.yml) into `smoothapt`'s `smoothllm` suite (`RakuenSoftware/smoothapt` PR #12 and PR #13). That suite also publishes `smooth-radiance` (`RakuenSoftware/smooth-radiance`) and SmoothLLM's default TheRock ROCm packages (`smoothllm-rocm-therock*`); `smoothllm-rocm-repo` remains for the legacy qualified ROCm 10.2 lane.
 
 ## Channel packages
 

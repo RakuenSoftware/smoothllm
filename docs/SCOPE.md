@@ -20,16 +20,16 @@ SmoothLLM is an operating environment **and local inference management platform*
 
 ```mermaid
 flowchart TD
-    subgraph Manager["SmoothLLM Management (GUI/API/CLI)"]
-        M["Models, deployment, scheduling / reservations, lifecycle"]
+    subgraph Manager["SmoothLLM Management (SmoothGUI / API / smoothllm-ctl)"]
+        M["Models, deployments, scheduling, reservations, lifecycle"]
     end
     subgraph App["Inference Engines (Managed or User-Owned)"]
-        E1["llama.cpp / Radiance / Strata / unmanaged engines"]
+        E1["llama.cpp / smooth-radiance / Strata / unmanaged engines"]
         E2["Model execution, quantization, KV cache, batching"]
     end
     subgraph OS["SmoothLLM Qualified OS"]
-        O1["Pinned Kernel + Firmware + Compute Runtimes"]
-        O2["TuneD Profiles, udev Rules, iommu=pt"]
+        O1["Pinned SmoothKernel + Firmware + ROCm/TheRock / Mesa / CUDA"]
+        O2["TuneD Profiles, udev Rules, iommu=pt, Unit-Scoped N-Bank RAM"]
         O3["Diagnostics, Rollback, Idle Sleep / WoL"]
     end
     M -. "capability-aware config, lifecycle, no per-token dependency" .-> App
@@ -47,10 +47,10 @@ flowchart TD
 
 | Application | Role | Notes |
 |---|---|---|
-| llama.cpp | Primary general-purpose managed engine | Qualified on HIP, Vulkan/RADV, and CPU (0.1-gfx1100); LXC-verified on CUDA 13.5 (sm_120) and Intel ANV Vulkan; managed lifecycle and native packaging planned |
-| Radiance | Primary AMD-specific managed engine | Verified on dual RX 7900 XTX (qwen4-iq6r, tp=2, i8 KV, 8x128k); existing optional admin/power hooks; heterogeneous gfx906/gfx1100 and first-class native management planned |
-| Strata | Primary specialized managed engine | NVIDIA/MoE/memory-constrained performance candidate with first-class integration priority; capability and model/version qualification required |
-| vLLM | Existing independent application/qualification target | Qualified on ROCm (0.35.0, tp=2). Retain historical qualification and independent use; not a fourth first-class managed engine. Upstream wheels bundle libraries ([USERSPACE-ABI-RESEARCH](USERSPACE-ABI-RESEARCH.md)). |
+| `llama.cpp` | Primary general-purpose managed engine | Qualified on HIP, Vulkan/RADV, and CPU (`0.1-gfx1100`); LXC-verified on CUDA 13.5 (`sm_120`) and Intel ANV Vulkan; `LlamaCppAdapter` shipped with unit-scoped `ram_banks` and Aimee Native `--slot-save-path` support |
+| `smooth-radiance` | Primary AMD-specific managed engine | Rakuen's bare-metal Radiance fork (`2.11.0.31`, published in `smoothapt`); verified on dual RX 7900 XTX (`qwen4-iq6r`, `tp=2`, `i8` KV, `8x128k`) and live with `aimee-native-radiance`; heterogeneous `gfx906`/`gfx1100` awaits physical MI50 soak |
+| `Strata` | Primary specialized managed engine | NVIDIA/MoE/memory-constrained acceleration candidate; `StrataAdapter` shipped with CMake guard enforcement (`sm_80+`, wave32/wave64 isolation) and `ram_banks`; physical hardware qualification remains |
+| `vLLM` | Existing independent application/qualification target | Qualified on ROCm (`0.35.0`, `tp=2`). Retained for independent use; not a fourth first-class managed engine. Upstream wheels bundle libraries ([USERSPACE-ABI-RESEARCH](USERSPACE-ABI-RESEARCH.md)). |
 
 Radiance, llama.cpp and Strata alone are the accepted first-class managed engines. Infernix is dropped, and other specialized engines are deferred. The roadmap adds single-host management; it does not mandate independent existing applications use the management stack.
 
@@ -67,7 +67,7 @@ Radiance, llama.cpp and Strata alone are the accepted first-class managed engine
 Every shipped default obeys these constraints unless bare-metal measurements justify a documented exception:
 
 - **Keep mitigations and watchdogs enabled.** CPU mitigations, PCIe ACS, and hardware watchdogs stay on. Dedicated bare-metal SmoothLLM installs enable `iommu=pt` (passthrough for host devices, keeping IOMMU hardware active while avoiding translated DMA page-table overhead; measured **+6.8% to +9.4%** multi-GPU `tp=2` throughput).
-- **Forbid global library or thread overrides.** Never set global `LD_PRELOAD`, `LD_LIBRARY_PATH`, allocator swaps, CPU pinning, huge-page reservations, swap removal, or thread-count environment variables.
+- **Forbid global library or thread overrides.** Never set global `LD_PRELOAD`, `LD_LIBRARY_PATH`, `HSA_OVERRIDE_GFX_VERSION`, allocator swaps, CPU pinning, huge-page reservations, swap removal, or thread-count environment variables. Unit-scoped runtime paths (`/opt/smoothllm/therock`) and N-bank RAM tuning (`SMOOTHLLM_RAM_BANKS`, `OMP_PROC_BIND=spread`, `OMP_PLACES=cores`) belong strictly inside each managed engine's `RenderedLaunchSpec.env`.
 - **Discover topology at runtime.** Never hard-code CPU IDs or chiplet layouts.
 - **Forbid overclocking and force-probing.** Stay inside factory power and clock specifications.
 - **Keep every default reversible.** Preserve administrator overrides and leave OS memory headroom.

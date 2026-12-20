@@ -260,7 +260,7 @@ If both machines finish every request on time, the extra hardware has bought no 
    - Unified resume and TuneD start/stop on `apply_amd_dpm_policy` (`compute_auto` and opt-in `layer_split_high`) and `restore_amd_dpm_state`.
    - Each card's pre-change DPM level and active power profile (`*`-marked index) are saved before modification, verified via sysfs readback after writes, restored on TuneD stop, and automatically rolled back across already-modified cards on partial failure.
 
-- **Unit test suite:** `PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py"` — **100/100 passing**.
+- **Unit test suite:** `PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py"` passed **100/100** at this checkpoint (**197/197** as of 2026-12-20).
 
 ### Bare-metal `.252` verification results (2026-12-12)
 
@@ -268,17 +268,17 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 
 1. **S3 wake & Radiance startup breakdown (Section 4):**
    - WoL to SSH ready (`net2`, `a8:a1:59:3f:08:3f`): **14.36 s**.
-   - Radiance total cold/resume load: **65.8 s** — dominated by **18.1 s** copying the 38.15 GiB n-gram table into pinned host RAM (2.11 GiB/s) plus ~**40 s** reading 28.45 GiB of model weights at 0.7–0.8 GB/s.
+   - Radiance total cold/resume load: **65.8 s**, dominated by **18.1 s** copying the 38.15 GiB n-gram table into pinned host RAM (2.11 GiB/s) plus ~**40 s** reading 28.45 GiB of model weights at 0.7–0.8 GB/s.
 
 2. **Direct vs fixed wake-proxy Radiance baseline (`usage_coverage = 1.0`, 0 failed, 0 interrupted):**
 
 | Condition | Verified tok/s | Chunks/s | First reasoning p50 | First content p50 | TTFT p99 | Max gap/req p99 |
 |---|---:|---:|---:|---:|---:|---:|
 | Direct `c=1` | **195.76** | 82.52 | 31.57 ms | 885.31 ms | 35.67 ms | 15.21 ms |
-| Proxy `c=1` | **195.24** (-0.27%) | — | 32.17 ms | — | 35.45 ms | 15.08 ms |
+| Proxy `c=1` | **195.24** (-0.27%) | n/a | 32.17 ms | n/a | 35.45 ms | 15.08 ms |
 | Direct `c=4` | **522.67** | 221.17 | 54.08 ms | 1,262.14 ms | 84.52 ms | 50.29 ms |
 | Direct `c=8` | **709.70** | 301.44 | 69.75 ms | 1,841.97 ms | 95.78 ms | 61.68 ms |
-| Proxy `c=8` | **703.69** (-0.85%) | — | 70.32 ms | — | 98.38 ms | 62.24 ms |
+| Proxy `c=8` | **703.69** (-0.85%) | n/a | 70.32 ms | n/a | 98.38 ms | 62.24 ms |
 
    - Verified token rates match ~2.35–2.37 tokens/chunk, confirming the earlier `194.1` (`c=1`) and `686.7` (`c=8`) baselines and exceeding `c=8` at **709.70 tok/s**.
    - Separating reasoning from visible content exposed a 26–28x gap (`first_reasoning` p50 31.6–69.8 ms vs `first_content` p50 885–1,842 ms).
@@ -294,7 +294,7 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
    - Above Radiance's ~2.8 req/s capacity, raw token throughput rises slightly (+5.7%) while on-time answers/s drops **-53%** due to pre-admission queueing; active decode cadence (`max_gap` p99 ~46 ms) remains unaffected.
 
 4. **Per-GPU telemetry & PCIe path audit (Sections 2 & 3):**
-   - During the `3.0 req/s` run, `amdgpu[hwmon3]` (GPU 0) averaged **185.9 W** (peak **320.0 W**) and reached **83.0 °C** junction (`61.0 °C` edge), while `amdgpu[hwmon4]` (GPU 1) averaged **182.3 W** (peak **308.0 W**) and reached **66.0 °C** junction (`48.0 °C` edge) — a **17 °C** junction spread hidden by single-average aggregation.
+   - During the `3.0 req/s` run, `amdgpu[hwmon3]` (GPU 0) averaged **185.9 W** (peak **320.0 W**) and reached **83.0 °C** junction (`61.0 °C` edge), while `amdgpu[hwmon4]` (GPU 1) averaged **182.3 W** (peak **308.0 W**) and reached **66.0 °C** junction (`48.0 °C` edge): a **17 °C** junction spread hidden by single-average aggregation.
    - PCIe audit confirmed both GPU endpoints (`03:00.0`, `23:00.0`) report `16GT/s x16`, while GPU 0's upstream root port (`00:01.1`) is downgraded to **`16GT/s x8`** (GPU 1's `20:03.1` is `16GT/s x16`). Endpoint-only checks miss this bottleneck.
 
 5. **System probe overhead & active-serving interference (Section 4):**
@@ -302,7 +302,7 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
    - Running **91 consecutive `collect_system_report()` calls in 15 s** during Radiance `c=4` serving caused **no measurable interference**: **522.67 vs 521.77 tok/s** (`-0.17%`), TTFT p99 **84.52 vs 83.83 ms** (`-0.82%`), `max_gap` p99 **50.29 vs 48.12 ms**.
    - Switched `smoothllm-power check-idle` and `sleep-daemon` (`src/smoothllm/power_cli.py`) to `collect_sleep_eligibility_report()` (`src/smoothllm/system.py`) so idle polling avoids spawning `vulkaninfo`/`tuned-adm`/`dpkg-query` every 30 s (cutting poll cost 54x while preserving all live CPU/GPU/load/TCP/inhibitor checks).
 
-6. **Section 2 — Controlled A/B/B/A layer-split DPM qualification on `.252` (`Qwen4-35B-A3B-Unbound-Q6_K`, `-ngl 99 -sm layer -fa 1 -p 512 -n 128 -r 3`, `7.4.0-rc6-94`):**
+6. **Section 2: Controlled A/B/B/A layer-split DPM qualification on `.252` (`Qwen4-35B-A3B-Unbound-Q6_K`, `-ngl 99 -sm layer -fa 1 -p 512 -n 128 -r 3`, `7.4.0-rc6-94`):**
 
 | Backend | `compute_auto` (blocks 1 & 4) | `layer_split_high` (blocks 2 & 3) | Delta (`tg128`) | Decision |
 |---|---|---|---|---|
@@ -311,17 +311,17 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 
    - **Key finding:** On `7.4.0-rc6-94` with the `COMPUTE` profile, `compute_auto` is now optimal for **both** Radiance (`tp=2`) and `llama.cpp` HIP layer-split (`74.85` vs `73.99 t/s`). Opt-in `layer_split_high` is specifically a **Vulkan/RADV layer-split** win (**+59.1%**, reaching **92.03 t/s** vs the earlier `91.29` record). DPM readback and automatic restore to `auto` verified cleanly on both cards.
 
-7. **Section 4 — `rocprofv3` HIP decode trace on `.252` (`Qwen4-35B-A3B-Unbound-Q6_K`, `-ngl 99 -sm layer -fa 1 -p 0 -n 64 -r 1`):**
+7. **Section 4: `rocprofv3` HIP decode trace on `.252` (`Qwen4-35B-A3B-Unbound-Q6_K`, `-ngl 99 -sm layer -fa 1 -p 0 -n 64 -r 1`):**
    - Captured `decode_results.db` (39.1 MB) with `--kernel-trace --memory-copy-trace`.
    - Total GPU kernel time across the 64-token decode + warmup was **718.28 ms** across >75,000 tiny kernel dispatches (~800 launches/token):
      - `mul_mat_vec_q<(ggml_type)8>` (Q8_0): **50.6%** (`363.29 ms`, 21,125x)
      - `quantize_q8_1<float>`: **6.4%** (`45.99 ms`, 28,080x)
      - `mul_mat_vec_q<(ggml_type)14>` (Q6_K, two variants): **9.7%** (`69.20 ms`, 4,355x)
      - `mul_mat_vec_f<float>`: **3.3%** (`23.39 ms`), `topk_moe_cuda`: **2.8%** (`19.93 ms`)
-   - Memory copies: **30,540 MB H2D** in **1,657.18 ms** (18.43 GB/s aggregate during model load) and only **64.56 MB D2H** in **3.46 ms** (65x) during decode — confirming 1-stream layer-split decode is **not** PCIe-copy bound, and pointing to tiny-kernel dispatch overhead (~800 launches/token) + `mul_mat_vec_q` memory bandwidth as the dominant HIP bottlenecks.
+   - Memory copies: **30,540 MB H2D** in **1,657.18 ms** (18.43 GB/s aggregate during model load) and only **64.56 MB D2H** in **3.46 ms** (65x) during decode. That confirms 1-stream layer-split decode is **not** PCIe-copy bound, pointing to tiny-kernel dispatch overhead (~800 launches/token) and `mul_mat_vec_q` memory bandwidth as the dominant HIP bottlenecks.
 
-8. **Section 3 — Single-card vs TP=2 vs 2x replicas placement (`vLLM 0.35.0`, `Qwen/Qwen2.5-1.5B-Instruct`, `--gpu-memory-utilization 0.80`, `max_tokens=256`, budget `TTFT <= 200 ms`, `total <= 2500 ms`):**
-   - **Hardware note:** GPU 0's upstream root port (`00:01.1`) `16GT/s x8` downgrade has been investigated and is a fixed hardware/board constraint on `.252`. Comparing isolated single-card `c=1` on GPU 0 (`x8`) vs GPU 1 (`x16`) showed **228.1 vs 227.4 tok/s** (TTFT p50 **13.6 vs 13.6 ms**) — **zero penalty** for VRAM-resident single-card serving.
+8. **Section 3: Single-card vs TP=2 vs 2x replicas placement (`vLLM 0.35.0`, `Qwen/Qwen2.5-1.5B-Instruct`, `--gpu-memory-utilization 0.80`, `max_tokens=256`, budget `TTFT <= 200 ms`, `total <= 2500 ms`):**
+   - **Hardware note:** GPU 0's upstream root port (`00:01.1`) `16GT/s x8` downgrade has been investigated and is a fixed hardware/board constraint on `.252`. Comparing isolated single-card `c=1` on GPU 0 (`x8`) vs GPU 1 (`x16`) showed **228.1 vs 227.4 tok/s** (TTFT p50 **13.6 vs 13.6 ms**): **zero penalty** for VRAM-resident single-card serving.
 
 | Placement | `c=1` tok/s (`total` p99) | `20 req/s` on-time (`TTFT` p99 / `max_gap` p99) | `45 req/s` tok/s | `45 req/s` on-time req/s | `45 req/s` `TTFT` p99 / `total` p99 |
 |---|---:|---|---:|---:|---|
@@ -332,22 +332,22 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
    - *Arm B's `20 req/s` run hit a one-time cold-batching/compile spike (`max_gap` p99 390.4 ms) that cleared before `45 req/s`. Per-replica `TTFT` p99 in Arm C stayed balanced (`8101`: 30.0 ms, `8102`: 33.4 ms at `45 req/s`).
    - **Decision:** For models that fit on one 24 GiB card, **2x single-card replicas** deliver the best multi-user tail latency, highest on-time answers/s (**23.41 req/s**), and zero cross-GPU synchronization stalls; **TP=2** is justified only when single-user latency (**304.3 vs 228.1 tok/s**, +33.4%) or model VRAM size (>24 GiB, e.g. `qwen4-unbound-iq6r`) requires both cards.
 
-9. **Section 5 — Mixed 8K-prompt + short-reply + cancellation endurance soak on `.252` (`Radiance qwen4-unbound-iq6r`, 90.5 s, 91 rounds / 364 requests):**
+9. **Section 5: Mixed 8K-prompt + short-reply + cancellation endurance soak on `.252` (`Radiance qwen4-unbound-iq6r`, 90.5 s, 91 rounds / 364 requests):**
    - **Completion & cancellation hygiene:** **91/91** 8K-prompt requests ok (TTFT p50 **115.7 ms**), **182/182** concurrent short replies ok (`max_gap` p99 **118.6 ms** during 8K prefill), and **91/91** mid-stream cancellations (`cancel_after_chunks=8`) released cleanly.
    - **Pre- vs post-soak fixed `c=4` probe:** **523.98 -> 526.28 tok/s** (`+0.44%`), `max_gap` p99 **52.32 -> 52.34 ms** (`+0.05%`), VRAM **22.45 -> 22.59 GiB/card** (zero throughput drift, zero slot/VRAM leak).
-   - **Per-GPU sustained power & thermals:** `thermal_stable: true` (<95 °C), averaging **297.9 W** (`hwmon3`, GPU 0) and **285.8 W** (`hwmon4`, GPU 1). GPU 0 junction peaked at **92.0 °C** (mean 86.6 °C) vs GPU 1 at **72.0 °C** (mean 67.5 °C) — a **20 °C spread** leaving only 3 °C headroom on GPU 0 under sustained ~584 W dual-GPU load.
+   - **Per-GPU sustained power & thermals:** `thermal_stable: true` (<95 °C), averaging **297.9 W** (`hwmon3`, GPU 0) and **285.8 W** (`hwmon4`, GPU 1). GPU 0 junction peaked at **92.0 °C** (mean 86.6 °C) vs GPU 1 at **72.0 °C** (mean 67.5 °C): a **20 °C spread** leaving only 3 °C headroom on GPU 0 under sustained ~584 W dual-GPU load.
 
 10. **Operational controls shipped (`src/smoothllm/power_cli.py`, `src/smoothllm/admin_api.py`, `docs/OPERATOR-GUIDE.md`):**
     - Exposed `smoothllm-power dpm-policy {status,compute_auto,layer_split_high,restore}` and `POST /api/v1/power/dpm` (with `amd_dpm_state` and `amd_dpm_policies` in `GET /api/v1/power`, which also now uses `collect_sleep_eligibility_report()`).
     - Added `smoothllm-bench compare-serve-repeats` CLI, SmoothGUI AMD DPM policy + per-GPU PCI BDF telemetry panel, and `load_bench.py` `both`-mode cache-warming warnings + explicit `execution_order` / `work` labels.
 
-11. **Section 1 — Prefix sharing, direct vs proxied cancellation, and S3 auto-sleep roundtrip on `.252` (`Radiance qwen4-unbound-iq6r`):**
+11. **Section 1: Prefix sharing, direct vs proxied cancellation, and S3 auto-sleep roundtrip on `.252` (`Radiance qwen4-unbound-iq6r`):**
     - **S3 auto-sleep & WoL roundtrip:** Lightweight `smoothllm-sleepd` cleanly suspended `.252` after idle; WoL restored Radiance port 8000 in **76.23 s** end-to-end.
-    - **KV-cache prefix sharing (`c=1`, ~2K-token prompts, 12 reqs):** Unique prompts TTFT p50 **261.5 ms** (p99 **268.4 ms**) vs equal-length shared-prefix prompts TTFT p50 **56.0 ms** (p99 **64.2 ms**) — **-78.6% TTFT** (**4.67x faster**).
-    - **Direct vs proxied cancellation follow-up (`cancel_after_chunks=8`, 10 repeats):** Immediate short-request follow-up TTFT p50/p99 was **38.91 / 39.40 ms** direct (vs 27.19 ms baseline, +11.7 ms slot release) and **38.87 / 39.42 ms** through the fixed wake proxy — **zero proxy cancellation penalty**.
+    - **KV-cache prefix sharing (`c=1`, ~2K-token prompts, 12 reqs):** Unique prompts TTFT p50 **261.5 ms** (p99 **268.4 ms**) vs equal-length shared-prefix prompts TTFT p50 **56.0 ms** (p99 **64.2 ms**): **-78.6% TTFT** (**4.67x faster**).
+    - **Direct vs proxied cancellation follow-up (`cancel_after_chunks=8`, 10 repeats):** Immediate short-request follow-up TTFT p50/p99 was **38.91 / 39.40 ms** direct (vs 27.19 ms baseline, +11.7 ms slot release) and **38.87 / 39.42 ms** through the fixed wake proxy (**zero proxy cancellation penalty**).
     - Updated production LXC 123 (`smoothllm-wake` on `.253`) to the fixed `wake.py` (`stream_timeout_s = 300.0`) and verified all three proxy units (`:80`, `:443`, `:8000`) active.
 
-12. **Section 4 — Intel Core i7-14700K hybrid P-core vs mixed-core A/B on `.253` (`gemma-4-E4B-it-Q6_K.gguf`, 6.6 GiB, `llama-bench` `x86-64-v3`, `-ngl 0 -p 128 -n 64 -r 3`, kernel `7.0.14-30-pve`):**
+12. **Section 4: Intel Core i7-14700K hybrid P-core vs mixed-core A/B on `.253` (`gemma-4-E4B-it-Q6_K.gguf`, 6.6 GiB, `llama-bench` `x86-64-v3`, `-ngl 0 -p 128 -n 64 -r 3`, kernel `7.0.14-30-pve`):**
 
 | Configuration | `taskset` mask | Threads (`-t`) | `pp128` (t/s) | `tg64` (t/s) |
 |---|---|---:|---:|---:|
@@ -361,7 +361,7 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 
     - **Decision:** Do **not** ship static P-core `taskset` pinning on Intel hybrid CPUs; Linux 7.x's hybrid scheduler with **unpinned `-t 16`** beat pinned P-cores+SMT by **+44.6%** on `pp128` (`212.96` vs `147.32 t/s`) and **+4.2%** on `tg64` (`8.95` vs `8.59 t/s`), while pushing `-t` to 20–28 regresses both metrics due to memory bandwidth and E-core barrier overhead.
 
-13. **Section 4 — Radiance wake-time optimization on `.252` (2026-12-13, `qwen4-unbound-iq6r` 68 GiB `.rad`):**
+13. **Section 4: Radiance wake-time optimization on `.252` (2026-12-13, `qwen4-unbound-iq6r` 68 GiB `.rad`):**
     - `/proc/<pid>/fdinfo` showed Radiance opens the `.rad` container with **`O_DIRECT`** (`flags: 0140000`), bypassing `POSIX_FADV_WILLNEED` (`pre_warm_paths`).
     - Testing `POST /admin/models/qwen4-unbound-iq6r/park` (`park: ram`, `host-pool-mib: 32768`, `copyless-residents: true`) still dropped 27.15 GiB of static VRAM weights against the container (`41.6–43.6 s` restore), and `radiance.service` must remain stopped across S3 to prevent `amdgpu`/`amdkfd` resume hangs.
     - Staging the 68 GiB `.rad` container onto a 72 GiB `brd` (`/dev/ram0`) `O_DIRECT`-capable RAM block device cut n-gram load from **18.1 s -> 6.9 s** and weight disk time from **11.3 s (2.7 GB/s) -> 2.8 s (10.8 GB/s)**, reducing total Radiance load from **66.0 s -> 54.8 s** (**-11.2 s** per wake). The remaining **44.4 s** is CPU-bound inside Radiance rearranging 82,820 weight planes across 16 workers. **Decision:** Reverted the 72 GiB RAM disk on `.252` (not worth dedicating 72 GiB of RAM as static storage for 11.2 s); kept `idle_timeout_s = 1200` (20 min) and NVMe model storage.
@@ -374,15 +374,15 @@ Host: `smoothllm` (`.252`, Threadripper 3970X, 2x RX 7900 XTX, kernel `7.4.0-rc6
 | **48 (hot-patch)** | 18.2 s | 18.4 s | 11.3 s (2.7 GB/s) | ~7.1 s | **38.8 s** | **-27.2 s (-41.2%)** |
 | **62 (hot-patch)** | 18.1 s | 18.2 s | 11.4 s (2.7 GB/s) | ~6.8 s | **38.5 s** | **-27.5 s (-41.7%)** |
     - **Persistent shared n-gram table across S3 (`ngram-placement: ram=/run/radiance-ngram`, zero extra RAM) + 48-worker launcher:** Mounted `/run/radiance-ngram` as a dedicated `tmpfs` (`size=48G,huge=within_size`) with `radiance-ngram-hold.service` holding `LOCK_SH` on `ngram-*.tab` so `table_share_close()` leaves the 38.15 GiB table in RAM across `radiance.service` stop/S3 (plus an upgrade-safe `ExecStartPre` SHA-256 check). On warm restart/wake, Radiance reports `reused (probes match) in 3.0 s` (down from **18.1 s**, **-15.1 s**), cutting stock 16-worker load from **66.0 s -> 51.4 s**. Paired with the upgrade-safe `/usr/local/sbin/radiance-launch` 48-worker systemd drop-in (`radiance.service.d/load-workers.conf`, leaving `/opt/radiance/bin/radiance` untouched and auto-falling back to native `--load-workers` or stock on upgrade), measured warm wake load on `.252` is **24.6 s** (**-41.4 s / -62.7%**, **2.68x faster**, `0 warnings, 0 notes`, **0 GiB** extra RAM, `201.5 GiB` available).
-    - **Verified end-to-end S3 suspend -> WoL -> live completion:** Real S3 sleep/wake roundtrip on `.252` reached SSH in **15.48 s**, loaded Radiance in **25.5 s**, and served the first live `/v1/chat/completions` response (`qwen4-unbound-iq6r`) in **36.23 s** — down from **76.23 s** (**-40.0 s / -52.5%**, **2.10x faster** end-to-end).
+    - **Verified end-to-end S3 suspend -> WoL -> live completion:** Real S3 sleep/wake roundtrip on `.252` reached SSH in **15.48 s**, loaded Radiance in **25.5 s**, and served the first live `/v1/chat/completions` response (`qwen4-unbound-iq6r`) in **36.23 s**, down from **76.23 s** (**-40.0 s / -52.5%**, **2.10x faster** end-to-end).
 
-14. **Section 5 — 30-minute mixed-context endurance soak on `.252` (2026-12-13, `Radiance qwen4-unbound-iq6r`, 1,801.2 s, 731 rounds / 2,924 requests):**
+14. **Section 5: 30-minute mixed-context endurance soak on `.252` (2026-12-13, `Radiance qwen4-unbound-iq6r`, 1,801.2 s, 731 rounds / 2,924 requests):**
     - **Completion & cancellation hygiene:** **731/731** ~8K-prompt requests ok (`ttft` p50 **1,862.87 ms**, p99 **1,899.61 ms**), **1,462/1,462** concurrent short replies ok (`max_gap` p99 **258.99 ms** during 8K prefill), and **731/731** mid-stream cancellations (`cancel_after_chunks=8`) released cleanly (**0 failures** across 2,924 requests).
     - **Pre- vs post-soak fixed `c=4` probe:** **586.24 -> 578.31 tok/s** (**-1.35%**), `ttft` p50 **54.08 -> 54.27 ms**, `max_gap` p99 **50.76 -> 51.33 ms**, VRAM **22.590 -> 22.592 GiB/card** (**zero** VRAM or slot leak).
     - **Per-GPU sustained thermals (~620 W combined, 5 s sampling):** GPU 0 (`hwmon3`) averaged **315.6 W** (peak **371.0 W**) and **98.4 °C** junction, peaking at **104.0 °C** (`78.0 °C` edge) at 15 min before settling to **97.0 °C** at 30 min (`thermal_stable_lt95c: false`); GPU 1 (`hwmon4`) averaged **304.6 W** (peak **362.0 W**) and **79.0 °C** junction (peak **86.0 °C**, `66.0 °C` edge). This **19.4 °C** mean junction spread confirms GPU 0 is airflow-constrained under sustained >10 min heavy prefill loads and explains the minor -1.35% post-soak clock pullback.
 
 ### Next steps (release & ongoing tracking)
 
-1. **Upstream Radiance PR (`StillDeadcode/radiance` on Codeberg):** Submit user-configurable `load-workers` (plus optional `ngram-placement` persist flag) with our 16 / 32 / 48 / 62 worker scaling data.
-2. **GPU 0 thermal headroom on `.252`:** Consider a modest GPU 0 power cap (e.g., 280–300 W) or chassis fan-curve adjustment if running continuous >10 min heavy prefill workloads, then re-verify `junc_max < 95 °C`.
-3. **Track upstream engines & drivers:** Monitor Radiance, `llama.cpp` HIP graph capture / fused MoE kernels, and Mesa RADV toward the `100 t/s` Vulkan decode target using the schema-v2 harness.
+1. **`smooth-radiance` native `--load-workers` (shipped in `2.11.0.31`):** Rakuen's bare-metal [smooth-radiance](https://github.com/RakuenSoftware/smooth-radiance) fork ships native `--load-workers` and `/v1/native/banks` via `smoothapt` (`public/smoothllm`), replacing the temporary hot-patch launcher.
+2. **GPU 0 thermal headroom on `.252`:** Test a 280 to 300 W GPU 0 power cap or chassis fan-curve adjustment for sustained >10 min heavy prefill workloads, then re-verify `junc_max < 95 °C`.
+3. **Track upstream engines & drivers:** Monitor `smooth-radiance`, `llama.cpp` HIP graph capture / fused MoE kernels, and Mesa RADV toward the `100 t/s` Vulkan decode target using the schema-v2 harness.

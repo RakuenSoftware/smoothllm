@@ -34,7 +34,7 @@ Build on [`RakuenSoftware/smooth-radiance`](https://github.com/RakuenSoftware/sm
 
 ### 3. Hardware-Gated Validation and MI50 Expansion Policy
 
-- **Parallel Stage B software de-risking:** Begin per-rank plugin dispatch, unequal-budget planner tests, and non-divisible EP partitioning immediately using dual-XTX asymmetric VRAM mocks in software CI—explicitly labeled `software_verified`, never `physically_qualified`.
+- **Parallel Stage B software de-risking:** Begin per-rank plugin dispatch, unequal-budget planner tests, and non-divisible EP partitioning immediately using dual-XTX asymmetric VRAM mocks in software CI, explicitly labeled `software_verified` and never `physically_qualified`.
 - **Stage A/C physical gate (upon MI50 arrival):** Qualify same-process `gfx1100` + `gfx906` HIP execution, bidirectional P2P/DMA matrix across all pairs, single-MI50 Radiance correctness, and 3-GPU `TP=2 + EP=3` Qwen4 35B (`Q6` matched baseline vs. dual-XTX, then `Q8` with `6 × 512K Q8 KV` slots and 24-hour soak).
 - **Purchase gate:** A second MI50 (112 GiB) is approved **only** after the 3-GPU `2× XTX + 1× MI50` configuration passes the go/no-go matrix in [HETEROGENEOUS-AMD.md §5](../HETEROGENEOUS-AMD.md#5-gono-go-validation-for-buying-additional-mi50s) with measured throughput, overhead (`<= 1 GiB/GPU` target), numerical correctness, and stability evidence.
 

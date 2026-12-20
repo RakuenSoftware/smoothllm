@@ -1,6 +1,6 @@
 # Heterogeneous AMD inference: Radiance and MI50 qualification
 
-Status: engineering plan and acceptance targets (2026-12-17), not a claim of existing mixed-architecture support. This workstream starts alongside the [managed inference platform](INFERENCE-PLATFORM.md) and must preserve the [qualified compute environment and evidence rules](SCOPE.md). See [M0 audit §3](M0-AUDIT.md#3-heterogeneous-amd-gfx1100--gfx906-stack-and-blocker-audit) and [ADR-0006](adr/0006-heterogeneous-amd-radiance-qualification.md) for the verified ROCm 10.2 / TheRock `gfx906` findings and exact Radiance `2.10.1` blockers.
+Status: engineering plan and acceptance targets (updated 2026-12-20), not a claim of existing physical mixed-architecture qualification. TheRock (`/opt/smoothllm/therock`, `tuples/0.5-amd-therock.json`) is now SmoothLLM's default ROCm runtime and [smooth-radiance](https://github.com/RakuenSoftware/smooth-radiance) (`2.11.0.31`) is the integrated AMD Radiance engine; physical MI50 (`gfx906`) validation remains pending hardware arrival. See [M0 audit §3](M0-AUDIT.md#3-heterogeneous-amd-gfx1100--gfx906-stack-and-blocker-audit) and [ADR-0006](adr/0006-heterogeneous-amd-radiance-qualification.md).
 
 ## 1. Motivation and hardware scope
 
@@ -23,7 +23,7 @@ Bandwidth is the sum of stock theoretical per-card bandwidth (960 GB/s XTX, 1024
 - Radiance is the accepted AMD-specific engine. Support arbitrary device counts and unequal capacities/architectures, not hard-coded pairs or a TP=3 requirement. Three devices must be a supported topology after qualification.
 - Execute resident routed experts on the GPU that holds them. Avoid CPU expert execution and repeated expert-weight transfers in the normal fully resident case. If the model does not fit, expose an explicit memory-tier strategy; benchmark on-demand weight transfer to GPU versus CPU execution rather than assuming either wins. Preserve host embeddings where the model supports it.
 - Preserve the existing dual-XTX operator's measured/observed goal of at most ~1 GiB runtime overhead per GPU (3 GiB mixed target, 4 GiB with four GPUs, 6 GiB with six). Separately account for model weights, caches/indexer, recurrent state, MTP/draft weights, allocation alignment and prefill/communication scratch. Extra overhead must be visible and profiled; do not omit it to meet a target.
-- Target Q8 KV quality and multiple very large contexts, with all routed experts GPU-resident when possible. Avoid reducing KV precision solely to make a plan fit; optional host-backed sparse KV is a research path, not default behavior.
+- Target Q8 KV quality and multiple large contexts, with all routed experts GPU-resident when possible. Avoid reducing KV precision solely to make a plan fit; optional host-backed sparse KV is a research path, not default behavior.
 - Deliver native, reproducible SmoothAPT Radiance packages and hardware-aware config generation via the same web deployment and scheduling interface as llama.cpp and Strata. The user should not have to hand-build ROCm, convert weights, edit raw YAML or choose device rank flags to run a qualified configuration.
 
 ## 3. Runtime and engine audit, then proof of concept
@@ -104,7 +104,7 @@ The intended longer-term workload is high-quality fast inference for a hypotheti
 
 At 125B the effective weight budget is about 5.51 bpw at 112 GiB; even 5.5 bpw before extra tensors leaves almost no margin. At 176 GiB, the analogous budget is 142.2 GiB (6 GiB runtime + 27.8 GiB context), sufficient in principle for the ~123.7 GiB of 125B Q8_0 main weights. Actual model, architecture, native quantization and cache geometry are unknown. Host RAM (256 GiB) can back PLE embeddings and cold/prefix cache where supported. No assumption that host-backed KV is free or as fast as GPU-resident KV.
 
-Flash-Next and other larger MoEs are useful scaling/architecture test cases before Air exists. DeepSeek and GLM-class large MoEs are exploratory where memory/quantization/quality and supported kernels permit; MiniMax-class very large model/attention requirements are not the primary target. Do not trade high precision, all-expert residency and responsiveness for parameter count alone.
+Flash-Next and other larger MoEs are useful scaling/architecture test cases before Air exists. DeepSeek and GLM-class large MoEs are exploratory where memory/quantization/quality and supported kernels permit; MiniMax-class large model/attention requirements are not the primary target. Do not trade high precision, all-expert residency and responsiveness for parameter count alone.
 
 ## 5. Go/no-go validation for buying additional MI50s
 
