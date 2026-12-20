@@ -363,8 +363,6 @@ case "${COMPONENT}" in
     mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system"
     install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-server.service" \
       "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system/smoothllm-aimee-server.service"
-    install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-runtime-web.service" \
-      "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/systemd/system/smoothllm-aimee-runtime-web.service"
     ;;
 
   radiance)

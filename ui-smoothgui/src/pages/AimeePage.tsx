@@ -25,6 +25,7 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
   const [endpointPort, setEndpointPort] = useState(8743);
   const [invitationToken, setInvitationToken] = useState("");
   const [confirmServiceAction, setConfirmServiceAction] = useState<"stop" | "restart" | null>(null);
+  const [embedKey, setEmbedKey] = useState(0);
 
   useEffect(() => {
     const enr = state.data?.enrollment;
@@ -142,6 +143,38 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
       />
 
       {d?.fail_closed_warning && <div className="sg-banner error">{d.fail_closed_warning}</div>}
+
+      <Panel title="Embedded Aimee UI">
+        <div className="sg-stack">
+          <div className="sg-actions">
+            <Button size="sm" onClick={() => setEmbedKey((k) => k + 1)}>
+              Reload Embedded UI
+            </Button>
+            <a href={webUrlPath} target="_blank" rel="noreferrer" className="sg-muted">
+              Open in standalone tab ({webUrlPath})
+            </a>
+          </div>
+          {d?.local_server.active ? (
+            <iframe
+              key={embedKey}
+              src={webUrlPath}
+              title="Embedded Aimee UI"
+              style={{
+                width: "100%",
+                minHeight: "720px",
+                border: "1px solid var(--sg-border, #2e3440)",
+                borderRadius: "6px",
+                background: "transparent",
+              }}
+            />
+          ) : (
+            <EmptyState
+              inline
+              message={`Embedded Aimee server is ${d?.local_server.active_state ?? "inactive"}. Start smoothllm-aimee-server.service below to load the embedded Aimee UI (${webUrlPath}).`}
+            />
+          )}
+        </div>
+      </Panel>
 
       <Panel title="Authority & Package Status">
         <div className="sg-stack">
