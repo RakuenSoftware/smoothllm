@@ -245,7 +245,8 @@ describe("Stale-sample annotations and read-only mutation guards (ADR-0001 / ADR
     );
     assert.match(modelsHtml, /disabled=""[^>]*>Reclaim Unused Artifacts<\/button>/);
     const modelsSrc = fs.readFileSync(path.join(ROOT, "src/pages/ModelsPage.tsx"), "utf-8");
-    assert.ok(modelsSrc.includes("Preview Strata"), "ModelsPage must expose Strata disk/staging preview");
+    assert.ok(modelsSrc.includes("Preview RAD"), "ModelsPage must expose Radiance disk/staging preview");
+    assert.ok(!modelsSrc.includes("Preview Strata"), "ModelsPage must not expose Strata by default");
 
     const { SchedulingPage } = await vite.ssrLoadModule("/src/pages/SchedulingPage.tsx");
     const schedHtml = renderToStaticMarkup(

@@ -138,7 +138,7 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
     <div className="sg-page">
       <PageHeader
         title="Aimee & Aimee Native"
-        status={formatPollStatus(state, "First-class Aimee Server + multi-engine aimee-native (serve-radiance, serve-llamacpp, serve-strata)")}
+        status={formatPollStatus(state, "First-class Aimee Server + aimee-native (serve-radiance, serve-llamacpp)")}
       />
 
       {d?.fail_closed_warning && <div className="sg-banner error">{d.fail_closed_warning}</div>}

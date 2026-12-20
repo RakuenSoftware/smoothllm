@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "suite_id": "smoothllm-0.5-managed-engines",
-  "description": "Milestone M6 matched multi-engine benchmark suite comparing llama.cpp, Radiance, and Strata across short/long context, concurrent agentic load, energy telemetry, and aimee-native overhead.",
+  "description": "Milestone M6 matched multi-engine benchmark suite comparing llama.cpp and smooth-radiance across short/long context, concurrent agentic load, energy telemetry, and aimee-native overhead.",
   "repeats": 3,
-  "engines": ["llamacpp", "radiance", "strata"],
+  "engines": ["llamacpp", "radiance"],
   "profiles": [
     {
       "id": "short_ctx_single",

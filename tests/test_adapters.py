@@ -321,9 +321,9 @@ class TestEngineAdapters(unittest.TestCase):
             self.assertIsNotNone(snap)
             self.assertTrue(snap.is_file())
 
-    def test_registry_has_all_three_p0_engines(self) -> None:
+    def test_registry_has_default_llamacpp_and_radiance_engines(self) -> None:
         reg = create_default_registry()
-        self.assertEqual({a.engine_id for a in reg.all()}, {"llamacpp", "radiance", "strata"})
+        self.assertEqual({a.engine_id for a in reg.all()}, {"llamacpp", "radiance"})
 
     def test_adapters_prepare_artifact_probe_runtime_and_reject_dropped_options(self) -> None:
         class _HealthHandler(BaseHTTPRequestHandler):

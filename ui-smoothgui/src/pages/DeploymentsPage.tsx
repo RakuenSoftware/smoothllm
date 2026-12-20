@@ -45,7 +45,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
   // Local deployment draft (isolated from polling so edits are never overwritten)
   const [editingId, setEditingId] = useState<string | null>(null);
   const [alias, setAlias] = useState("primary");
-  const [engine, setEngine] = useState<"llamacpp" | "radiance" | "strata">("radiance");
+  const [engine, setEngine] = useState<"llamacpp" | "radiance">("radiance");
   const [modelId, setModelId] = useState("");
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
   const [maxTokens, setMaxTokens] = useState(8192);
@@ -85,7 +85,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     const anCfg = cfg.aimee_native as AimeeNativePolicyInput | undefined;
     setEditingId(dep.id);
     setAlias(dep.alias);
-    setEngine(dep.engine);
+    setEngine(dep.engine === "llamacpp" ? "llamacpp" : "radiance");
     setModelId(dep.model_id);
     setSelectedDevices([...dep.device_pool]);
     setMaxTokens(Number(cfg.max_tokens_per_seq ?? 8192));
@@ -392,11 +392,10 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
               <select
                 className="sg-select"
                 value={engine}
-                onChange={(e) => setEngine(e.target.value as "llamacpp" | "radiance" | "strata")}
+                onChange={(e) => setEngine(e.target.value as "llamacpp" | "radiance")}
               >
-                <option value="radiance">Radiance (AMD)</option>
+                <option value="radiance">smooth-radiance (AMD)</option>
                 <option value="llamacpp">llama.cpp (GGUF)</option>
-                <option value="strata">Strata (NVIDIA / MoE)</option>
               </select>
             </Field>
             <Field label="Model">
