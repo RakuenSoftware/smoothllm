@@ -301,6 +301,31 @@ def configure_cli_main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _bootstrap_instance_identity(aimee_home: Path, modules_dir: Path, env: dict[str, str]) -> None:
+    """Idempotently initialize the signed first-boot server identity latch as user 'aimee'."""
+    mod_server = modules_dir / "aimee-module-server"
+    if not mod_server.is_file():
+        return
+    local_link = Path("/usr/local/libexec/aimee-modules")
+    try:
+        if not local_link.exists() and modules_dir.is_dir():
+            local_link.parent.mkdir(parents=True, exist_ok=True)
+            local_link.symlink_to(modules_dir)
+    except OSError:
+        pass
+    cmd = [str(mod_server), "__aimee_instance_bootstrap", str(aimee_home)]
+    if os.geteuid() == 0 and Path("/usr/sbin/runuser").is_file():
+        try:
+            pwd.getpwnam("aimee")
+            cmd = ["/usr/sbin/runuser", "-u", "aimee", "--", *cmd]
+        except KeyError:
+            pass
+    try:
+        subprocess.run(cmd, env=env, check=False, capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def entrypoint_main(argv: list[str] | None = None) -> int:
     """Supervise embedded aimee-server + aimee-runtime-web with smooth-radiance auto-config."""
     del argv
@@ -311,14 +336,25 @@ def entrypoint_main(argv: list[str] | None = None) -> int:
     server_bin = Path(os.environ.get("AIMEE_SERVER_BIN", "/usr/bin/aimee-server"))
     web_bin = Path(os.environ.get("AIMEE_RUNTIME_WEB_BIN", "/usr/bin/aimee-runtime-web"))
     spa_path = Path(os.environ.get("AIMEE_SPA_PATH", str(DEFAULT_AIMEE_SPA_PATH)))
+    modules_dir = Path(os.environ.get("AIMEE_MODULES_DIR", str(DEFAULT_AIMEE_MODULES_DIR)))
     web_bind = os.environ.get("AIMEE_WEB_BIND", f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}")
     web_port = web_bind.rsplit(":", 1)[-1] if ":" in web_bind else str(DEFAULT_AIMEE_WEB_PORT)
     sock_path = aimee_home / "aimee.sock"
 
     child_env = dict(os.environ)
+    child_env.setdefault("HOME", str(aimee_home))
     child_env.setdefault("AIMEE_DEPLOYMENT_PROFILE", "embedded")
+    child_env.setdefault("AIMEE_INSTANCE_ROLE", "server")
     child_env.setdefault("AIMEE_HOME", str(aimee_home))
-    child_env.setdefault("AIMEE_MODULES_DIR", str(DEFAULT_AIMEE_MODULES_DIR))
+    child_env.setdefault("AIMEE_MODULES_DIR", str(modules_dir))
+    mod_server = modules_dir / "aimee-module-server"
+    if mod_server.is_file():
+        child_env.setdefault("AIMEE_MODULE_RUNTIME_BIN", str(mod_server))
+    aimee_lib_dir = Path("/usr/lib/smoothllm/aimee")
+    if aimee_lib_dir.is_dir():
+        prev_ld = child_env.get("LD_LIBRARY_PATH", "")
+        if str(aimee_lib_dir) not in prev_ld.split(":"):
+            child_env["LD_LIBRARY_PATH"] = f"{aimee_lib_dir}:{prev_ld}" if prev_ld else str(aimee_lib_dir)
     child_env.setdefault("AIMEE_WEB_BIND", web_bind)
     child_env.setdefault("AIMEE_WEB_NO_TLS", "1")
     child_env.setdefault("AIMEE_WEB_BASE_PATH", DEFAULT_AIMEE_WEB_BASE_PATH)
@@ -326,6 +362,8 @@ def entrypoint_main(argv: list[str] | None = None) -> int:
     if not server_bin.is_file():
         print(f"aimee-embedded-entrypoint: {server_bin} not found", file=sys.stderr)
         return 127
+
+    _bootstrap_instance_identity(aimee_home, modules_dir, child_env)
 
     procs: list[subprocess.Popen[bytes]] = []
     stopping = False
@@ -340,10 +378,14 @@ def entrypoint_main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_sig)
     signal.signal(signal.SIGINT, _handle_sig)
 
-    srv_proc = subprocess.Popen(
-        [str(server_bin), "--foreground", f"--socket={sock_path}"],
-        env=child_env,
-    )
+    srv_cmd = [str(server_bin), "--foreground", f"--socket={sock_path}"]
+    if os.geteuid() == 0 and Path("/usr/sbin/runuser").is_file():
+        try:
+            pwd.getpwnam("aimee")
+            srv_cmd = ["/usr/sbin/runuser", "-u", "aimee", "--", *srv_cmd]
+        except KeyError:
+            pass
+    srv_proc = subprocess.Popen(srv_cmd, env=child_env)
     procs.append(srv_proc)
 
     if web_bin.is_file():

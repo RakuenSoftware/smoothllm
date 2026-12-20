@@ -362,6 +362,11 @@ case "${COMPONENT}" in
       install -m 0644 "${SRC_DIR}/frontend/dist/index.html" \
         "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web/index.html"
     fi
+    # Bundle patched audit SQLite (>= 3.51.3) in /usr/lib/smoothllm/aimee (unit-scoped, never global ld.so.conf)
+    if [[ -f "${SRC_DIR}/scripts/build-audit-sqlite.sh" ]]; then
+      mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/smoothllm/aimee"
+      sh "${SRC_DIR}/scripts/build-audit-sqlite.sh" "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/lib/smoothllm/aimee"
+    fi
     # Note: smoothllm-aimee-server.service is owned by smoothllm-tools to avoid dpkg file overlap.
     ;;
 
