@@ -51,6 +51,7 @@ from smoothllm.aimee import (
     build_aimee_native_bridge_spec,
     match_aimee_native_model,
 )
+from smoothllm.ram_banks import resolve_ram_bank_env
 
 DEFAULT_STRATA_LIB_DIR = Path("/usr/lib/smoothllm/strata")
 DEFAULT_STRATA_CONTROL_BIN = Path("/usr/bin/strata-control")
@@ -106,6 +107,7 @@ SUPPORTED_STRATA_OPTIONS = (
     "prefix_cache_dir",
     "prefix_cache_ram_mib",
     "expert_streaming",
+    "ram_banks",
     "aimee_native",
 )
 
@@ -563,6 +565,13 @@ class StrataAdapter:
             argv.extend(["--prefix-cache-ram-mib", str(int(intent.extra_options["prefix_cache_ram_mib"]))])
 
         env: dict[str, str] = {}
+        ram_plan, ram_env, ram_err = resolve_ram_bank_env(
+            intent.extra_options, total_bytes=plan.host_ram_bytes
+        )
+        if ram_err:
+            issues.append(ValidationIssue(code="invalid_ram_banks", field="ram_banks", message=ram_err))
+        else:
+            env.update(ram_env)
         if selected_backend.startswith("hip-") and host.therock_root.is_dir():
             env["LD_LIBRARY_PATH"] = f"{host.therock_root}/lib:{host.therock_root}/lib64"
             env["ROCM_PATH"] = str(host.therock_root)
@@ -601,6 +610,7 @@ class StrataAdapter:
             "device_pool": list(intent.device_pool),
             "prefix_cache_dir": prefix_dir,
             "aimee_native_enabled": bool(bridge_spec),
+            "ram_banks": ram_plan["ram_banks"] if ram_plan else None,
         }
 
         return RenderedLaunchSpec(

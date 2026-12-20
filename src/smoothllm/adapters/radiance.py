@@ -53,6 +53,7 @@ from smoothllm.heterogeneous_amd import (
     plan_heterogeneous_amd,
     resolve_amd_kernel_plugin,
 )
+from smoothllm.ram_banks import resolve_ram_bank_env
 from smoothllm.radiance import (
     DEFAULT_RADIANCE_BINARY,
     DEFAULT_RADIANCE_CONFIG_PATH,
@@ -101,6 +102,7 @@ SUPPORTED_RADIANCE_OPTIONS = (
     "load_workers",
     "ngram_placement",
     "host_embeddings",
+    "ram_banks",
     "aimee_native",
 )
 
@@ -796,6 +798,13 @@ class RadianceAdapter:
         cfg_path = self.deployments_etc_dir / intent.deployment_id / "radiance.yaml"
 
         env: dict[str, str] = {}
+        ram_plan, ram_env, ram_err = resolve_ram_bank_env(
+            intent.extra_options, total_bytes=plan.host_ram_bytes
+        )
+        if ram_err:
+            issues.append(ValidationIssue(code="invalid_ram_banks", field="ram_banks", message=ram_err))
+        else:
+            env.update(ram_env)
         radiance_home = install.details.get("radiance_home")
         if radiance_home and Path(str(radiance_home)).is_dir():
             env["RADIANCE_HOME"] = str(radiance_home)
@@ -820,6 +829,7 @@ class RadianceAdapter:
             "heterogeneous_plan": het.to_dict() if het else None,
             "aimee_native_enabled": bool(bridge_spec),
             "aimee_native_injected_flags": injected_aimee,
+            "ram_banks": ram_plan["ram_banks"] if ram_plan else None,
             "config_path": str(cfg_path),
         }
 

@@ -47,6 +47,7 @@ from smoothllm.aimee import (
     build_aimee_native_bridge_spec,
     match_aimee_native_model,
 )
+from smoothllm.ram_banks import resolve_ram_bank_env
 
 DEFAULT_LLAMACPP_BIN = Path("/usr/bin/llama-server")
 DEFAULT_LLAMACPP_PLUGIN_DIR = Path("/usr/lib/smoothllm/llamacpp")
@@ -61,6 +62,7 @@ SUPPORTED_LLAMACPP_OPTIONS = (
     "n_gpu_layers",
     "flash_attn",
     "threads",
+    "ram_banks",
     "aimee_native",
 )
 
@@ -549,6 +551,15 @@ class LlamaCppAdapter:
                 slot_save_dir=slot_save_dir,
             )
 
+        env: dict[str, str] = {"GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir)}
+        ram_plan, ram_env, ram_err = resolve_ram_bank_env(
+            intent.extra_options, total_bytes=plan.host_ram_bytes
+        )
+        if ram_err:
+            issues.append(ValidationIssue(code="invalid_ram_banks", field="ram_banks", message=ram_err))
+        else:
+            env.update(ram_env)
+
         effective = {
             "engine": "llamacpp",
             "per_slot_context": intent.max_tokens_per_seq,
@@ -558,9 +569,9 @@ class LlamaCppAdapter:
             "device_pool": list(intent.device_pool),
             "slot_save_path": str(slot_save_dir) if slot_save_dir else None,
             "aimee_native_enabled": bool(bridge_spec),
+            "ram_banks": ram_plan["ram_banks"] if ram_plan else None,
         }
 
-        env: dict[str, str] = {"GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir)}
         by_id = host.devices_by_id()
         pool_devs = (
             [by_id[did] for did in intent.device_pool if did in by_id]
