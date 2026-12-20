@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from smoothllm.ram_banks import DEFAULT_RAM_BANKS, plan_ram_banks, probe_l3_domains
 from smoothllm.system import PCI_VENDOR_NAMES
 
 
@@ -151,10 +152,22 @@ def probe_topology(root: Path = Path("/")) -> dict[str, Any]:
                 kfd_p2p_links += sum(1 for _ in p2p_dir.iterdir())
 
     amd_gpu_count = sum(1 for g in gpus if g.get("vendor_id") == "0x1002")
+    l3_domains = probe_l3_domains(root)
+    ram_bank_plan = plan_ram_banks(0, ram_banks=DEFAULT_RAM_BANKS, root=root)
 
     return {
         "schema_version": 1,
         "numa_nodes": [{"node": idx, "cpulist": cpulist} for idx, cpulist in sorted(numa_map.items())],
+        "l3_domains": l3_domains,
+        "ram_banks": {
+            "default_banks": ram_bank_plan["ram_banks"],
+            "alignment_bytes": ram_bank_plan["alignment_bytes"],
+            "recommended_read_workers": ram_bank_plan["recommended_read_workers"],
+            "recommended_omp_proc_bind": ram_bank_plan["recommended_omp_proc_bind"],
+            "recommended_omp_places": ram_bank_plan["recommended_omp_places"],
+            "recommended_prefetch_bytes": ram_bank_plan["recommended_prefetch_bytes"],
+            "evenly_divides_numa": ram_bank_plan["evenly_divides_numa"],
+        },
         "gpus": gpus,
         "kfd_p2p_links": kfd_p2p_links,
         "multi_gpu_p2p_missing": amd_gpu_count >= 2 and kfd_p2p_links == 0,
