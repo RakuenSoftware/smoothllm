@@ -420,6 +420,17 @@ def _cmd_gpu_clock(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_apply_persisted(args: argparse.Namespace) -> int:
+    cfg = PowerConfig.from_file(Path(args.config))
+    res = apply_persisted_gpu_settings(cfg)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    cap_res = res.get("gpu_power_caps_applied")
+    od_res = res.get("gpu_od_caps_applied")
+    ok = (cap_res is None or bool(cap_res.get("ok"))) and (od_res is None or bool(od_res.get("ok")))
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoothllm-power",
@@ -540,6 +551,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to saved pre-change GPU OverDrive state (default: {DEFAULT_GPU_OD_STATE_PATH})",
     )
     p_clk.set_defaults(func=_cmd_gpu_clock)
+
+    p_app = sub.add_parser(
+        "apply-persisted",
+        help="Re-apply persisted GPU power caps and AMD OverDrive settings from power.json",
+    )
+    p_app.add_argument("--config", default=str(DEFAULT_POWER_CONFIG_PATH), help="Path to power.json")
+    p_app.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    p_app.set_defaults(func=_cmd_apply_persisted)
 
     return parser
 

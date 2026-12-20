@@ -41,6 +41,20 @@ if [ "$1" = "configure" ]; then
     install -d -m 0700 -o smoothllm-aimee-native -g smoothllm-aimee-native /var/lib/smoothllm/aimee-client
     install -d -m 0750 -o smoothllm-aimee-native -g smoothllm-admin /var/lib/smoothllm/aimee-native
     install -d -m 2770 -o smoothllm-aimee-native -g smoothllm-admin /var/lib/smoothllm/aimee-native/slots
+
+    # Ensure systemd sleep hook is executable and boot-time GPU power/clock apply unit is enabled.
+    if [ -f /usr/lib/systemd/system-sleep/90-smoothllm-power ]; then
+        chmod 0755 /usr/lib/systemd/system-sleep/90-smoothllm-power 2>/dev/null || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable smoothllm-power-apply.service >/dev/null 2>&1 || true
+    fi
+
+    # Refresh GRUB config on bare-metal hosts so /etc/default/grub.d/90-smoothllm.cfg
+    # (iommu=pt amdgpu.ppfeaturemask=0xffffffff) takes effect on the next boot.
+    if command -v update-grub >/dev/null 2>&1 && [ -d /boot/grub ] && [ -f /etc/default/grub ]; then
+        update-grub >/dev/null 2>&1 || true
+    fi
 fi
 
 #DEBHELPER#

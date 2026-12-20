@@ -18,12 +18,16 @@ ui/style.css usr/share/smoothllm/ui-fallback
 packaging/nginx/smoothllm-admin.conf usr/share/doc/smoothllm-tools/examples
 packaging/systemd/smoothllm-wake-proxy.service usr/share/doc/smoothllm-tools/examples
 packaging/power/power.json etc/smoothllm
+packaging/grub/90-smoothllm.cfg etc/default/grub.d
+packaging/modprobe/90-smoothllm-amdgpu.conf etc/modprobe.d
 packaging/sysctl/99-smoothllm-watchdog.conf etc/sysctl.d
 packaging/systemd/10-smoothllm-sync.conf etc/systemd/journald.conf.d
+packaging/systemd/90-smoothllm-power usr/lib/systemd/system-sleep
 packaging/systemd/smoothllm-admin.service usr/lib/systemd/system
 packaging/systemd/smoothllm-gateway.service usr/lib/systemd/system
 packaging/systemd/smoothllm-hostctl.service usr/lib/systemd/system
 packaging/systemd/smoothllm-deploy@.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-native@.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-server.service usr/lib/systemd/system
+packaging/systemd/smoothllm-power-apply.service usr/lib/systemd/system
 packaging/systemd/smoothllm-sleepd.service usr/lib/systemd/system

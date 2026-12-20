@@ -364,6 +364,37 @@ class TestAmdOverdrive(unittest.TestCase):
                 cfg_after = json.loads(cfg_path.read_text(encoding="utf-8"))
                 self.assertEqual(cfg_after["gpu_od_caps"], {})
 
+    def test_cli_apply_persisted_noop_and_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "power.json"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = power_cli_main(["apply-persisted", "--config", str(cfg_path), "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertIsNone(payload["gpu_power_caps_applied"])
+            self.assertIsNone(payload["gpu_od_caps_applied"])
+
+            save_power_config(
+                PowerConfig(
+                    gpu_power_caps_w={"0000:03:00.0": 294.0},
+                    gpu_od_caps={"0000:03:00.0": {"max_sclk_mhz": 1900, "voltage_offset_mv": -40}},
+                ),
+                path=cfg_path,
+            )
+            with mock.patch(
+                "smoothllm.power_cli.apply_persisted_gpu_settings",
+                return_value={
+                    "gpu_power_caps_applied": {"ok": True},
+                    "gpu_od_caps_applied": {"ok": True},
+                },
+            ) as m_app:
+                buf2 = io.StringIO()
+                with redirect_stdout(buf2):
+                    rc2 = power_cli_main(["apply-persisted", "--config", str(cfg_path), "--json"])
+                self.assertEqual(rc2, 0)
+                m_app.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
