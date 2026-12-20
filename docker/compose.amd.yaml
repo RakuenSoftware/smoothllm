@@ -1,0 +1,14 @@
+# AMD ROCm/HIP + Vulkan GPU passthrough overlay for SmoothLLM Docker Compose.
+# Usage: docker compose -f docker/compose.yaml -f docker/compose.amd.yaml up -d
+services:
+  smoothllm:
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    ipc: host
+    shm_size: "16gb"
+    security_opt:
+      - seccomp:unconfined

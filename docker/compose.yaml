@@ -1,0 +1,29 @@
+# Base SmoothLLM Docker Compose (CPU / Vulkan).
+# Layer with compose.amd.yaml for AMD ROCm/HIP (/dev/kfd + /dev/dri)
+# or compose.nvidia.yaml for NVIDIA GPUs:
+#   docker compose -f docker/compose.yaml -f docker/compose.amd.yaml up -d
+services:
+  smoothllm:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: ghcr.io/rakuensoftware/smoothllm:latest
+    container_name: smoothllm
+    restart: unless-stopped
+    ports:
+      - "${SMOOTHLLM_HTTPS_PORT:-8443}:443"
+      - "${SMOOTHLLM_HTTP_PORT:-8080}:80"
+    environment:
+      SMOOTHLLM_ALLOW_MUTATIONS: "${SMOOTHLLM_ALLOW_MUTATIONS:-1}"
+      SMOOTHLLM_RAM_BANKS: "${SMOOTHLLM_RAM_BANKS:-16}"
+      OMP_PROC_BIND: "spread"
+      OMP_PLACES: "cores"
+      SMOOTHLLM_INIT_USER: "${SMOOTHLLM_INIT_USER:-}"
+      SMOOTHLLM_INIT_PASSWORD: "${SMOOTHLLM_INIT_PASSWORD:-}"
+    volumes:
+      - smoothllm_data:/var/lib/smoothllm
+      - smoothllm_etc:/etc/smoothllm
+
+volumes:
+  smoothllm_data:
+  smoothllm_etc:

@@ -1,0 +1,11 @@
+.git
+.aimee
+.pytest_cache
+__pycache__
+*.pyc
+ui-smoothgui/node_modules
+ui-smoothgui/dist
+results
+packaging/out
+release-debs
+release-assets

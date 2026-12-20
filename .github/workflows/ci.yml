@@ -28,12 +28,12 @@ jobs:
 
       - name: Check shell script syntax
         run: |
-          bash -n iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh iso/hooks/embed.sh iso/hooks/packages.sh iso/hooks/configure.sh iso/hooks/firstboot.sh packaging/build.sh packaging/check-channels.sh packaging/build-backends.sh packaging/compile-backend.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh scripts/qualify-vllm-rocm.sh
+          bash -n docker/entrypoint.sh iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh iso/hooks/embed.sh iso/hooks/packages.sh iso/hooks/configure.sh iso/hooks/firstboot.sh packaging/build.sh packaging/check-channels.sh packaging/build-backends.sh packaging/compile-backend.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh scripts/qualify-vllm-rocm.sh
           sh -n debian/smoothllm-apt-config.postinst debian/smoothllm-tools.postinst
 
       - name: ShellCheck
         run: |
-          shellcheck -x iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh packaging/build-backends.sh packaging/compile-backend.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh scripts/qualify-vllm-rocm.sh
+          shellcheck -x docker/entrypoint.sh iso/packages.sh iso/embed.sh iso/configure.sh iso/post-install.sh iso/build-iso.sh packaging/build-backends.sh packaging/compile-backend.sh scripts/verify-apt-closure.sh scripts/smoke-test-compute.sh scripts/setup-rocm-keyring.sh scripts/setup-smoothapt-keyring.sh scripts/refresh-kernel-snapshot.sh scripts/qualify-vllm-rocm.sh
           shellcheck debian/smoothllm-apt-config.postinst debian/smoothllm-tools.postinst
 
   ui-typecheck:
@@ -167,3 +167,40 @@ jobs:
 
       - name: Run non-destructive APT closure verification
         run: ./scripts/verify-apt-closure.sh
+
+  docker-build:
+    name: Build & smoke-test SmoothLLM Docker container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build SmoothLLM Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: smoothllm:ci-test
+          build-args: |
+            SMOOTHLLM_VERSION=ci-${{ github.sha }}
+
+      - name: Smoke-test container startup, health, SmoothGUI, and CLI
+        run: |
+          docker run -d --name smoothllm-ci-smoke \
+            -e SMOOTHLLM_ALLOW_MUTATIONS=0 \
+            smoothllm:ci-test
+          trap 'docker logs smoothllm-ci-smoke || true; docker rm -f smoothllm-ci-smoke || true' EXIT
+          for _ in $(seq 1 30); do
+            if docker exec smoothllm-ci-smoke curl -fsS http://127.0.0.1:8420/api/v1/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec smoothllm-ci-smoke curl -fsS http://127.0.0.1:8420/api/v1/health
+          docker exec smoothllm-ci-smoke curl -fkS https://127.0.0.1:443/ | grep -qi "<!doctype html"
+          docker exec smoothllm-ci-smoke smoothllm-diag inspect --json >/dev/null
+          docker exec smoothllm-ci-smoke test -f /usr/share/smoothllm/ui/index.html
+          docker exec smoothllm-ci-smoke test -f /usr/share/smoothllm/ui-fallback/index.html
