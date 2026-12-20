@@ -153,7 +153,7 @@ export function DashboardPage(): React.JSX.Element {
           />
           <KeyValue
             label="Aimee Local Server"
-            value={d?.aimee?.local_server.active ? "Active (:8743 mTLS / :8443 Web)" : d?.aimee?.local_server.active_state ?? "unknown"}
+            value={d?.aimee?.local_server.active ? "Active (:8743 mTLS / /aimee-app)" : d?.aimee?.local_server.active_state ?? "unknown"}
           />
           <KeyValue
             label="Active Aimee Native Bridges"
