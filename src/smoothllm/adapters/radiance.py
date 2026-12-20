@@ -11,6 +11,7 @@ Implements ADR-0002, ADR-0006, and ADR-0007 for Radiance (2.10.1):
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -63,6 +64,37 @@ from smoothllm.radiance import (
 
 DEFAULT_RADIANCE_LIB_DIR = Path("/usr/lib/smoothllm/radiance")
 DEFAULT_RADIANCE_ETC_DIR = Path("/etc/smoothllm/deployments")
+DEFAULT_RADIANCE_NGRAM_DIR = Path("/run/radiance-ngram")
+DEFAULT_RADIANCE_TUNE_DIR = Path("/var/lib/smoothllm/radiance/tune")
+MAX_AUTO_LOAD_WORKERS = 48
+
+
+def choose_radiance_load_workers(cpu_count: int | None = None) -> int:
+    """Choose optimal parallel weight-rearrange workers for smooth-radiance (capped at 48)."""
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 4)
+    return min(MAX_AUTO_LOAD_WORKERS, max(2, cpus - 2))
+
+
+def resolve_rad_tune_db(
+    *,
+    arch: str | None,
+    explicit_path: str | None = None,
+    radiance_home: str | Path | None = None,
+    tune_dir: Path = DEFAULT_RADIANCE_TUNE_DIR,
+) -> str | None:
+    """Resolve an architecture-specific rad-tune kernel DB path when present on disk."""
+    if explicit_path:
+        return str(explicit_path)
+    if not arch:
+        return None
+    norm = arch.lower().strip()
+    candidates = [tune_dir / f"{norm}.db"]
+    if radiance_home:
+        candidates.append(Path(radiance_home) / "tune" / f"{norm}.db")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
 
 SUPPORTED_NVIDIA_CUDA_ARCHES = (
     "sm_60",
@@ -102,6 +134,7 @@ SUPPORTED_RADIANCE_OPTIONS = (
     "load_workers",
     "ngram_placement",
     "host_embeddings",
+    "tune_db",
     "ram_banks",
     "aimee_native",
 )
@@ -778,10 +811,20 @@ class RadianceAdapter:
                 aimee_native_bin=host.aimee_native_binary,
             )
 
-        if "load_workers" in intent.extra_options:
-            yaml_lines.append(f"    load-workers: {int(intent.extra_options['load_workers'])}")
+        load_workers = (
+            int(intent.extra_options["load_workers"])
+            if "load_workers" in intent.extra_options
+            else choose_radiance_load_workers()
+        )
+        yaml_lines.append(f"    load-workers: {load_workers}")
+
+        ngram_placement: str | None = None
         if "ngram_placement" in intent.extra_options:
-            yaml_lines.append(f"    ngram-placement: {intent.extra_options['ngram_placement']}")
+            ngram_placement = str(intent.extra_options["ngram_placement"])
+        elif DEFAULT_RADIANCE_NGRAM_DIR.is_dir():
+            ngram_placement = f"ram={DEFAULT_RADIANCE_NGRAM_DIR}"
+        if ngram_placement:
+            yaml_lines.append(f"    ngram-placement: {ngram_placement}")
         if "host_embeddings" in intent.extra_options:
             yaml_lines.append(f"    host-embeddings: {'true' if intent.extra_options['host_embeddings'] else 'false'}")
         if not bridge_spec:
@@ -808,6 +851,14 @@ class RadianceAdapter:
         radiance_home = install.details.get("radiance_home")
         if radiance_home and Path(str(radiance_home)).is_dir():
             env["RADIANCE_HOME"] = str(radiance_home)
+        primary_arch = next((d.arch for d in pool_devs if d.arch), None)
+        tune_db = resolve_rad_tune_db(
+            arch=primary_arch,
+            explicit_path=str(intent.extra_options["tune_db"]) if "tune_db" in intent.extra_options else None,
+            radiance_home=radiance_home,
+        )
+        if tune_db:
+            env["RADIANCE_TUNE_DB"] = tune_db
         uses_amd_pool = any(d.vendor == "amd" for d in pool_devs)
         if (het and het.requires_therock_runtime) or (uses_amd_pool and host.therock_root.is_dir()):
             # Unit-scoped default TheRock runtime path (ADR-0003 / ADR-0006); NEVER HSA_OVERRIDE_GFX_VERSION
@@ -819,6 +870,7 @@ class RadianceAdapter:
             "--config",
             str(cfg_path),
         )
+        source_is_gguf = model.format == "gguf" or model.local_path.lower().endswith(".gguf")
         effective = {
             "engine": "radiance",
             "alias": intent.alias,
@@ -829,6 +881,10 @@ class RadianceAdapter:
             "heterogeneous_plan": het.to_dict() if het else None,
             "aimee_native_enabled": bool(bridge_spec),
             "aimee_native_injected_flags": injected_aimee,
+            "load_workers": load_workers,
+            "ngram_placement": ngram_placement,
+            "tune_db": tune_db,
+            "source_is_gguf": source_is_gguf,
             "ram_banks": ram_plan["ram_banks"] if ram_plan else None,
             "config_path": str(cfg_path),
         }
@@ -851,18 +907,26 @@ class RadianceAdapter:
         req: ArtifactPrepRequest,
         progress: ProgressSink | None = None,
     ) -> ArtifactResult:
+        is_rad = req.model.format == "rad" or req.model.local_path.lower().endswith(".rad")
+        is_gguf = req.model.format == "gguf" or req.model.local_path.lower().endswith(".gguf")
+        load_workers = (
+            int(req.options["load_workers"])
+            if "load_workers" in req.options
+            else choose_radiance_load_workers()
+        )
         cache_key = hash_manifest(
             {
                 "engine": "radiance",
                 "model_id": req.model.id,
                 "local_path": req.model.local_path,
+                "source_format": req.model.format or ("rad" if is_rad else ("gguf" if is_gguf else "unknown")),
                 "quantization": req.quantization,
                 "target_arch": req.target_arch,
                 "converter_version": req.converter_version,
+                "repack_layout": "native" if is_gguf else "default",
                 "options": req.options,
             }
         )
-        is_rad = req.model.format == "rad" or req.model.local_path.lower().endswith(".rad")
         if progress:
             progress(1, 1, "Verified native RAD artifact" if is_rad else "Planned RAD conversion")
         if is_rad:
@@ -876,7 +940,7 @@ class RadianceAdapter:
                 notes=("Native RAD artifact consumed directly without conversion.",),
             )
         out_path = req.target_dir / f"{req.model.id}-{req.quantization}-{req.target_arch}.rad"
-        conv_argv = (
+        conv_argv = [
             str(self.binary_path),
             "convert",
             "--input",
@@ -887,15 +951,24 @@ class RadianceAdapter:
             req.quantization,
             "--arch",
             req.target_arch,
-        )
+            "--load-workers",
+            str(load_workers),
+        ]
+        notes = ["Planned Radiance native RAD conversion."]
+        if is_gguf:
+            conv_argv.extend(["--repack-layout", "native"])
+            notes.append(
+                f"GGUF source repacked to native {req.target_arch} smooth-radiance .rad layout "
+                f"with {load_workers} workers and cached under key {cache_key[:12]}."
+            )
         return ArtifactResult(
             ready=not req.dry_run,
             engine_id="radiance",
             artifact_path=str(out_path),
             cache_key=cache_key,
             disk_bytes=int(req.model.size_bytes * 1.15),
-            converter_argv=conv_argv,
-            notes=("Planned Radiance native RAD conversion.",),
+            converter_argv=tuple(conv_argv),
+            notes=tuple(notes),
         )
 
     def probe_runtime(self, instance: RuntimeInstance) -> RuntimeTelemetry:
