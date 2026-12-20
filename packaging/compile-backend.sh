@@ -290,7 +290,8 @@ case "${COMPONENT}" in
     (
       cd "${SRC_DIR}/runtime-web"
       PKG_CONFIG_PATH="${AIMEE_PC_DIR}" \
-      CGO_LDFLAGS="-Wl,-rpath,/usr/lib/smoothllm/aimee" \
+      CGO_CFLAGS="-I${AIMEE_PC_DIR}/include/aimee-client" \
+      CGO_LDFLAGS="-L${AIMEE_PC_DIR}/lib -laimee-client -Wl,-rpath,/usr/lib/smoothllm/aimee" \
       CGO_ENABLED=1 go build -trimpath -o "${AIMEE_MOD_DIR}/aimee-runtime-web" .
     )
 
