@@ -4,15 +4,14 @@ Source: https://github.com/RakuenSoftware/smoothllm
 
 Files: *
 Copyright: 2026 RakuenSoftware
-License: AGPL-3.0-only
- This program is free software: you can redistribute it and/or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, version 3 only.
+License: Apache-2.0
+ SmoothLLM UI source files are licensed under the Apache License, Version 2.0.
  .
  Corresponding source for SmoothLLM:
    https://github.com/RakuenSoftware/smoothllm
  .
- See /usr/share/doc/smoothllm-ui/LICENSE for the full license text.
+ See /usr/share/doc/smoothllm-ui/LICENSE and /usr/share/doc/smoothllm-ui/NOTICE
+ for the full Apache-2.0 license text and attribution notices.
 
 Files: @rakuensoftware/smoothgui (0.13.0)
 Copyright: 2026 RakuenSoftware
@@ -23,4 +22,5 @@ License: AGPL-3.0-only
  Corresponding source for SmoothGUI:
    https://github.com/RakuenSoftware/smoothgui
  .
- See /usr/share/doc/smoothllm-ui/LICENSE for the full license text.
+ See /usr/share/doc/smoothllm-ui/LICENSE.AGPL-3.0 for the full AGPL-3.0-only
+ license text.

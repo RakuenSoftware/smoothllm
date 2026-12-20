@@ -1,0 +1,35 @@
+SmoothLLM
+Copyright 2026 RakuenSoftware
+
+This product includes software developed by RakuenSoftware
+(https://github.com/RakuenSoftware/smoothllm).
+
+Unless explicitly stated otherwise for a specific file, package, or bundled
+component, SmoothLLM source code, control-plane services, packaging scripts,
+ISO assembly scripts, Docker definitions, and documentation are licensed under
+the Apache License, Version 2.0 (see LICENSE).
+
+Component and Third-Party License Boundaries
+--------------------------------------------
+
+1. Linux Kernel / SmoothKernel (GPL-2.0-only)
+   Linux kernel images and kernel modules assembled into SmoothLLM ISO images
+   or installed from SmoothAPT (linux-image-smoothkernel) are governed by the
+   GNU General Public License, Version 2.0 only (GPL-2.0-only).
+
+2. @rakuensoftware/smoothgui and smoothllm-ui bundle (AGPL-3.0-only)
+   The vendored component library ui-smoothgui/vendor/rakuensoftware-smoothgui-*.tgz
+   is licensed under AGPL-3.0-only (see LICENSES/AGPL-3.0-only.txt). SmoothLLM's
+   own UI source files under ui-smoothgui/src/ are licensed under Apache-2.0;
+   compiled smoothllm-ui distributions that incorporate @rakuensoftware/smoothgui
+   are distributed with corresponding AGPL-3.0-only terms and source references.
+
+3. Aimee and Aimee Native packages (AGPL-3.0-only)
+   Isolated SmoothAPT packages smoothllm-aimee-cli, smoothllm-aimee-server,
+   and smoothllm-aimee-native are licensed under AGPL-3.0-only.
+
+4. Managed Inference Engines and Compute Runtimes
+   - smooth-radiance: Apache-2.0
+   - llama.cpp: MIT
+   - Strata: MIT
+   - TheRock (ROCm runtime): MIT AND Apache-2.0 WITH LLVM-exception

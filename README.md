@@ -82,4 +82,14 @@ make diag-inspect
 
 ## License
 
-See [LICENSE](LICENSE). Third-party components retain their respective licenses.
+SmoothLLM is licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE)), except where another license applies to a specific component or distributed package:
+
+| Component | License | Notes |
+| --- | --- | --- |
+| SmoothLLM control plane, adapters, packaging, ISO scripts, Docker definitions, UI sources, docs | `Apache-2.0` | [LICENSE](LICENSE), [NOTICE](NOTICE) |
+| Linux kernel / SmoothKernel (`linux-image-smoothkernel`) | `GPL-2.0-only` | Kernel packages installed from SmoothAPT or assembled into ISO images |
+| `@rakuensoftware/smoothgui` and compiled `smoothllm-ui` bundle | `AGPL-3.0-only` | Vendored UI library ([LICENSES/AGPL-3.0-only.txt](LICENSES/AGPL-3.0-only.txt)) |
+| Aimee and Aimee Native (`smoothllm-aimee-*`) | `AGPL-3.0-only` | Isolated SmoothAPT packages |
+| `smooth-radiance` | `Apache-2.0` | Managed inference engine |
+| `llama.cpp` and `Strata` | `MIT` | Managed inference engines |
+| TheRock ROCm runtime | `MIT AND Apache-2.0 WITH LLVM-exception` | GPU runtime |
