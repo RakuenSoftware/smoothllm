@@ -103,7 +103,7 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn("AIMEE_DEFAULT_PROVIDER=smooth-radiance", env_text)
             self.assertIn(f"AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE={proxy_secret}", env_text)
             self.assertIn("AIMEE_MEMORY_PROVISION=on", env_text)
-            self.assertIn("AIMEE_MEMORY_TYPED_FACTS=on", env_text)
+            self.assertIn("AIMEE_MEMORY_TYPED_FACTS=off", env_text)
             self.assertIn("SYNTHESIS_ENDPOINT=http://127.0.0.1:8000", env_text)
             self.assertIn("SYNTHESIS_MODEL=qwen4-35b-a3b", env_text)
 

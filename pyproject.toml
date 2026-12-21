@@ -24,7 +24,6 @@ smoothllm-hostctl = "smoothllm.hostctl:main"
 smoothllm-power = "smoothllm.power_cli:main"
 smoothllm-wake = "smoothllm.wake_cli:main"
 smoothllm-aimee-configure = "smoothllm.aimee_embedded:configure_cli_main"
-aimee-embedded-entrypoint = "smoothllm.aimee_embedded:entrypoint_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
