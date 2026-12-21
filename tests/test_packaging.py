@@ -288,7 +288,7 @@ class TestPackaging(unittest.TestCase):
                 self.assertEqual(plan["upstream_commit"], "e125ba63c258f7bf8fbc2889cc50468dbc8c5357")
             if comp == "aimee":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee")
-                self.assertEqual(plan["upstream_commit"], "e8ad162e3ce61fafd1bc5df8f27a388243f08bd9")
+                self.assertEqual(plan["upstream_commit"], "0d325b44a5005cf452ed09a85395dca30ce91376")
 
     def test_gateway_service_and_nginx_streaming_v1_route(self) -> None:
         gw_unit = (REPO_ROOT / "packaging/systemd/smoothllm-gateway.service").read_text(encoding="utf-8")
