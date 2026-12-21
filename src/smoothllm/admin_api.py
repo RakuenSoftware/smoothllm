@@ -368,6 +368,20 @@ class SmoothLLMAdminServer(ThreadingHTTPServer):
             self._temp_dir = None
 
 
+def _normalize_proxy_username(principal: AuthPrincipal) -> str:
+    """Normalize a SmoothLLM authenticated principal to a POSIX-safe Aimee username."""
+    raw = (principal.actor or "").strip().lower()
+    if not raw or raw in ("local", "bearer-admin") or raw.startswith("token:"):
+        return "admin"
+    cleaned = re.sub(r"[^a-z0-9_-]+", "_", raw).strip("-_")
+    if not cleaned or not re.match(r"^[a-z_]", cleaned):
+        cleaned = f"u_{cleaned}" if cleaned else "admin"
+    cleaned = cleaned[:32]
+    if cleaned in ("root", "nobody", "daemon", "www-data", "aimee"):
+        return "admin"
+    return cleaned
+
+
 class _AdminRequestHandler(BaseHTTPRequestHandler):
     server: SmoothLLMAdminServer  # type: ignore[assignment]
 
@@ -495,6 +509,17 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
 
         principal = self._authenticate(is_mutation=False)
         if principal is None:
+            return
+
+        # Internal reverse-proxy SSO verification for nginx auth_request (/aimee-app/)
+        if path == "/api/v1/auth/proxy-verify":
+            proxy_user = _normalize_proxy_username(principal)
+            proxy_role = str(principal.role or "admin")
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("X-Auth-User", proxy_user)
+            self.send_header("X-Auth-Role", proxy_role)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
             return
 
         # Auth session introspection

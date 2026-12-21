@@ -288,7 +288,7 @@ class TestPackaging(unittest.TestCase):
                 self.assertEqual(plan["upstream_commit"], "e125ba63c258f7bf8fbc2889cc50468dbc8c5357")
             if comp == "aimee":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee")
-                self.assertEqual(plan["upstream_commit"], "e8ad162e3ce61fafd1bc5df8f27a388243f08bd9")
+                self.assertEqual(plan["upstream_commit"], "0d325b44a5005cf452ed09a85395dca30ce91376")
 
     def test_gateway_service_and_nginx_streaming_v1_route(self) -> None:
         gw_unit = (REPO_ROOT / "packaging/systemd/smoothllm-gateway.service").read_text(encoding="utf-8")
@@ -316,9 +316,13 @@ class TestPackaging(unittest.TestCase):
 
         for conf_rel in ("packaging/nginx/smoothllm-admin.conf", "docker/nginx-container.conf"):
             conf = (REPO_ROOT / conf_rel).read_text(encoding="utf-8")
+            self.assertIn("location = /_smoothllm_auth_verify", conf, conf_rel)
+            self.assertIn("auth_request /_smoothllm_auth_verify;", conf, conf_rel)
+            self.assertIn("X-Aimee-Forwarded-User $smoothllm_auth_user;", conf, conf_rel)
+            self.assertIn("include /etc/smoothllm/nginx-aimee-proxy-secret.conf*;", conf, conf_rel)
             self.assertIn("location = /aimee-app", conf, conf_rel)
             self.assertIn("location /aimee-app/", conf, conf_rel)
-            self.assertIn("proxy_pass https://127.0.0.1:8444/;", conf, conf_rel)
+            self.assertIn("proxy_pass http://127.0.0.1:8444/;", conf, conf_rel)
 
         manifest = json.loads((REPO_ROOT / "packaging/backends/aimee.json").read_text(encoding="utf-8"))
         srv_pkg = next(p for p in manifest["packages"] if p["name"] == "smoothllm-aimee-server")
