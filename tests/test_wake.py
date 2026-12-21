@@ -89,6 +89,7 @@ class TestWakeOnLAN(unittest.TestCase):
         defaults = WakeProxyConfig()
         self.assertLessEqual(defaults.connect_timeout_s, 0.5)
         self.assertLessEqual(defaults.poll_interval_s, 0.25)
+        self.assertGreaterEqual(defaults.stream_timeout_s or 0.0, 900.0)
 
         connect_attempts = 0
         woke = False

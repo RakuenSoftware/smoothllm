@@ -131,27 +131,136 @@ def discover_smooth_radiance(
 
 
 def render_embedded_aimee_yaml(endpoint: RadianceEndpointInfo) -> str:
-    """Render minimal embedded Aimee server YAML wired to local smooth-radiance."""
+    """Render minimal valid Aimee server YAML for embedded deployment.
+
+    Deployment profile is controlled by AIMEE_DEPLOYMENT_PROFILE=embedded and
+    model/provider wiring lives in $AIMEE_HOME/models.json (not aimee.yaml).
+    """
+    del endpoint
     return (
         "# Auto-configured by smoothllm-aimee-configure (embedded deployment profile)\n"
         "aimee:\n"
-        "  deployment_profile: embedded\n"
         "  api:\n"
         "    http_port: 8740\n"
         "    tls_port: 8743\n"
         "    mtls: optional\n"
         "    rate_limit_per_min: 0\n"
         '    remote_writes: "off"\n'
-        "  providers:\n"
-        "    default: smooth-radiance\n"
-        "    smooth-radiance:\n"
-        "      type: openai\n"
-        f"      base_url: {endpoint.base_url}\n"
-        f"      model: {endpoint.default_model}\n"
-        "      api_key_required: false\n"
         "ensemble:\n"
         "  enabled: false\n"
     )
+
+
+DEFAULT_EMBEDDED_MODEL_TIMEOUT_MS = 900000
+_EMBEDDED_MODEL_ROLES = [
+    "code",
+    "explain",
+    "refactor",
+    "draft",
+    "execute",
+    "summarize",
+    "format",
+    "reason",
+    "search",
+    "all",
+]
+
+
+def sync_embedded_models_json(models_path: Path, endpoint: RadianceEndpointInfo) -> bool:
+    """Idempotently register local smooth-radiance in $AIMEE_HOME/models.json.
+
+    Preserves any operator-added models, providers, and non-empty default_agent.
+    """
+    if models_path.is_symlink():
+        raise ValueError(f"refusing to write models.json through symlink: {models_path}")
+
+    doc: dict[str, Any] = {}
+    if models_path.is_file():
+        try:
+            loaded = json.loads(models_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                doc = loaded
+        except ValueError:
+            doc = {}
+
+    providers = doc.get("providers")
+    if not isinstance(providers, list):
+        providers = []
+    models = doc.get("models")
+    if not isinstance(models, list):
+        models = []
+
+    managed_provider = {
+        "name": "smooth-radiance",
+        "provider": "openai",
+        "endpoint": endpoint.base_url,
+        "auth_type": "none",
+    }
+    updated_provider = False
+    for idx, item in enumerate(providers):
+        if isinstance(item, dict) and item.get("name") == "smooth-radiance":
+            providers[idx] = {**item, **managed_provider}
+            updated_provider = True
+            break
+    if not updated_provider:
+        providers.append(managed_provider)
+
+    managed_model_defaults: dict[str, Any] = {
+        "name": "smooth-radiance",
+        "registration": "smooth-radiance",
+        "provider": "openai",
+        "auth_type": "none",
+        "endpoint": endpoint.base_url,
+        "model": endpoint.default_model,
+        "enabled": True,
+        "tools_enabled": True,
+        "max_tokens": 8192,
+        "max_turns": -1,
+        "max_parallel": 3,
+        "timeout_ms": DEFAULT_EMBEDDED_MODEL_TIMEOUT_MS,
+        "roles": list(_EMBEDDED_MODEL_ROLES),
+    }
+    updated_model = False
+    for idx, item in enumerate(models):
+        if isinstance(item, dict) and item.get("name") == "smooth-radiance":
+            merged = {**managed_model_defaults, **item}
+            merged["endpoint"] = endpoint.base_url
+            merged["model"] = endpoint.default_model
+            merged["provider"] = "openai"
+            merged["auth_type"] = "none"
+            merged["registration"] = "smooth-radiance"
+            models[idx] = merged
+            updated_model = True
+            break
+    if not updated_model:
+        models.append(managed_model_defaults)
+
+    if not doc.get("default_agent"):
+        doc["default_agent"] = "smooth-radiance"
+    doc["providers"] = providers
+    doc["models"] = models
+
+    rendered = json.dumps(doc, indent=2) + "\n"
+    existing = models_path.read_text(encoding="utf-8", errors="replace") if models_path.is_file() else ""
+    if existing == rendered:
+        return False
+
+    models_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".models-json-", dir=str(models_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, models_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return True
 
 
 def merge_env_file(existing_text: str, updates: dict[str, str]) -> str:
@@ -270,6 +379,7 @@ def configure_embedded_aimee(
         probe_live=probe_live,
     )
     yaml_path = aimee_home / "aimee.yaml"
+    models_json_path = aimee_home / "models.json"
     provider_json_path = aimee_home / "smoothllm-provider.json"
     rendered_yaml = render_embedded_aimee_yaml(endpoint)
 
@@ -308,6 +418,7 @@ def configure_embedded_aimee(
     }
 
     yaml_written = False
+    models_written = False
     proxy_secret_info: dict[str, Any] = {
         "secret_file": str(proxy_secret_path),
         "nginx_conf": str(nginx_proxy_conf_path),
@@ -326,13 +437,14 @@ def configure_embedded_aimee(
         if should_write_yaml:
             yaml_path.write_text(rendered_yaml, encoding="utf-8")
             yaml_written = True
+        models_written = sync_embedded_models_json(models_json_path, endpoint)
         provider_json_path.write_text(json.dumps(provider_doc, indent=2) + "\n", encoding="utf-8")
         env_file.write_text(merged_env, encoding="utf-8")
         try:
             pw = pwd.getpwnam("aimee")
             os.chown(aimee_home, pw.pw_uid, pw.pw_gid)
             os.chmod(aimee_home, 0o700)
-            for p in (yaml_path, provider_json_path):
+            for p in (yaml_path, models_json_path, provider_json_path):
                 if p.is_file():
                     os.chown(p, pw.pw_uid, pw.pw_gid)
                     os.chmod(p, 0o600)
@@ -348,8 +460,10 @@ def configure_embedded_aimee(
         "ok": True,
         "applied": apply,
         "yaml_written": yaml_written,
+        "models_written": models_written,
         "aimee_home": str(aimee_home),
         "aimee_yaml": str(yaml_path),
+        "models_json": str(models_json_path),
         "provider_json": str(provider_json_path),
         "env_file": str(env_file),
         "trusted_proxy": proxy_secret_info,

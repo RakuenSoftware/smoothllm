@@ -76,10 +76,18 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn(f'proxy_set_header X-Aimee-Proxy-Secret "{secret_val}";', nginx_proxy_conf.read_text(encoding="utf-8"))
 
             yaml_text = (aimee_home / "aimee.yaml").read_text(encoding="utf-8")
-            self.assertIn("deployment_profile: embedded", yaml_text)
-            self.assertIn("default: smooth-radiance", yaml_text)
-            self.assertIn("base_url: http://127.0.0.1:8000/v1", yaml_text)
-            self.assertIn("model: qwen4-35b-a3b", yaml_text)
+            self.assertIn("http_port: 8740", yaml_text)
+            self.assertIn("enabled: false", yaml_text)
+            self.assertNotIn("deployment_profile:", yaml_text)
+            self.assertNotIn("providers:", yaml_text)
+
+            models_doc = json.loads((aimee_home / "models.json").read_text(encoding="utf-8"))
+            self.assertEqual(models_doc["default_agent"], "smooth-radiance")
+            self.assertEqual(len(models_doc["providers"]), 1)
+            self.assertEqual(models_doc["providers"][0]["endpoint"], "http://127.0.0.1:8000/v1")
+            self.assertEqual(len(models_doc["models"]), 1)
+            self.assertEqual(models_doc["models"][0]["model"], "qwen4-35b-a3b")
+            self.assertEqual(models_doc["models"][0]["timeout_ms"], 900000)
 
             provider_doc = json.loads((aimee_home / "smoothllm-provider.json").read_text(encoding="utf-8"))
             self.assertEqual(provider_doc["deployment_profile"], "embedded")
@@ -99,8 +107,11 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn("SYNTHESIS_ENDPOINT=http://127.0.0.1:8000", env_text)
             self.assertIn("SYNTHESIS_MODEL=qwen4-35b-a3b", env_text)
 
-            # Custom operator aimee.yaml (without managed header) is preserved unless overwrite_yaml=True
-            (aimee_home / "aimee.yaml").write_text("# custom operator config\naimee:\n  deployment_profile: embedded\n", encoding="utf-8")
+            # Custom operator aimee.yaml (without managed header) and extra models are preserved
+            (aimee_home / "aimee.yaml").write_text("# custom operator config\naimee:\n  api:\n    http_port: 8740\n", encoding="utf-8")
+            models_doc["default_agent"] = "custom-op"
+            models_doc["models"].append({"name": "custom-op", "model": "my-model", "endpoint": "https://example.invalid/v1"})
+            (aimee_home / "models.json").write_text(json.dumps(models_doc, indent=2) + "\n", encoding="utf-8")
             res2 = configure_embedded_aimee(
                 aimee_home=aimee_home,
                 env_file=env_file,
@@ -113,6 +124,9 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertFalse(res2["yaml_written"])
             self.assertEqual(proxy_secret.read_text(encoding="utf-8").strip(), secret_val)
             self.assertIn("# custom operator config", (aimee_home / "aimee.yaml").read_text(encoding="utf-8"))
+            models_doc2 = json.loads((aimee_home / "models.json").read_text(encoding="utf-8"))
+            self.assertEqual(models_doc2["default_agent"], "custom-op")
+            self.assertEqual({m["name"] for m in models_doc2["models"]}, {"smooth-radiance", "custom-op"})
 
     def test_systemd_unit_and_packaging_no_dpkg_overlap(self) -> None:
         unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-server.service").read_text(encoding="utf-8")
