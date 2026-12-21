@@ -314,6 +314,9 @@ case "${COMPONENT}" in
         fi
         install -m 0755 "${mod_bin}" "${AIMEE_MODRT_DIR}/bin/aimee-module-${module_id}"
       done < "${AIMEE_MODRT_DIR}/go.modules"
+      # stage Makefile-built binaries into AIMEE_THIN_DIR so install-embedded.sh finds them
+      install -m 0755 "${SRC_DIR}/aimee" "${AIMEE_THIN_DIR}/aimee"
+      install -m 0755 "${SRC_DIR}/aimee-server" "${AIMEE_THIN_DIR}/aimee-server"
       bash "${SRC_DIR}/install-embedded.sh" install \
         --smoothllm \
         --from-source "${SRC_DIR}" \
@@ -324,12 +327,10 @@ case "${COMPONENT}" in
         --spa "${SRC_DIR}/frontend/dist/index.html" \
         --stage-dir "${PAYLOAD_DIR}/smoothllm-aimee-server" \
         --no-systemd
-      # Ensure /usr/libexec/smoothllm/aimee-modules resolves to the staged embedded modules
-      if [[ -d "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/aimee-modules" ]] && \
-         [[ ! -e "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/smoothllm/aimee-modules" ]]; then
-        mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/smoothllm"
-        ln -s ../aimee-modules "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/smoothllm/aimee-modules"
-      fi
+      # Stage SPA under /usr/share/smoothllm/aimee-runtime-web/index.html as well
+      mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web"
+      install -m 0644 "${SRC_DIR}/frontend/dist/index.html" \
+        "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web/index.html"
       mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/lib/smoothllm/aimee"
       if [[ -f "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" ]]; then
         mv "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"

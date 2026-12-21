@@ -32,7 +32,7 @@ from smoothllm.radiance import DEFAULT_RADIANCE_CONFIG_PATH, parse_radiance_yaml
 DEFAULT_AIMEE_HOME = Path("/var/lib/aimee")
 DEFAULT_AIMEE_ENV_FILE = Path("/etc/default/smoothllm-aimee-server")
 DEFAULT_AIMEE_SPA_PATH = Path("/usr/share/smoothllm/aimee-runtime-web/index.html")
-DEFAULT_AIMEE_MODULES_DIR = Path("/usr/libexec/smoothllm/aimee-modules")
+DEFAULT_AIMEE_MODULES_DIR = Path("/usr/libexec/aimee-modules")
 DEFAULT_AIMEE_PROXY_SECRET_PATH = Path("/etc/smoothllm/aimee-proxy.secret")
 DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF = Path("/etc/smoothllm/nginx-aimee-proxy-secret.conf")
 DEFAULT_AIMEE_PROXY_USER_HEADER = "X-Aimee-Forwarded-User"
@@ -536,9 +536,12 @@ def _bootstrap_instance_identity(aimee_home: Path, modules_dir: Path, env: dict[
         return
     local_link = Path("/usr/local/libexec/aimee-modules")
     try:
-        if not local_link.exists() and modules_dir.is_dir():
+        if modules_dir.is_dir():
             local_link.parent.mkdir(parents=True, exist_ok=True)
-            local_link.symlink_to(modules_dir)
+            if local_link.is_symlink() and local_link.resolve() != modules_dir.resolve():
+                local_link.unlink()
+            if not local_link.exists():
+                local_link.symlink_to(modules_dir)
     except OSError:
         pass
     cmd = [str(mod_server), "__aimee_instance_bootstrap", str(aimee_home)]
