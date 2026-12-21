@@ -48,6 +48,8 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             )
             aimee_home = t / "var-lib-aimee"
             env_file = t / "default-smoothllm-aimee-server"
+            proxy_secret = t / "etc-smoothllm" / "aimee-proxy.secret"
+            nginx_proxy_conf = t / "etc-smoothllm" / "nginx-aimee-proxy-secret.conf"
             env_file.write_text(
                 "# Operator upstream override\n"
                 "AIMEE_UPSTREAM_URL=https://aimee.example.internal:8743\n"
@@ -59,12 +61,19 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
                 aimee_home=aimee_home,
                 env_file=env_file,
                 radiance_config_path=cfg,
+                proxy_secret_path=proxy_secret,
+                nginx_proxy_conf_path=nginx_proxy_conf,
                 probe_live=False,
                 apply=True,
             )
             self.assertTrue(res["ok"])
             self.assertTrue(res["applied"])
             self.assertTrue(res["yaml_written"])
+            self.assertTrue(proxy_secret.is_file())
+            self.assertTrue(nginx_proxy_conf.is_file())
+            secret_val = proxy_secret.read_text(encoding="utf-8").strip()
+            self.assertGreaterEqual(len(secret_val), 64)
+            self.assertIn(f'proxy_set_header X-Aimee-Proxy-Secret "{secret_val}";', nginx_proxy_conf.read_text(encoding="utf-8"))
 
             yaml_text = (aimee_home / "aimee.yaml").read_text(encoding="utf-8")
             self.assertIn("deployment_profile: embedded", yaml_text)
@@ -75,6 +84,8 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             provider_doc = json.loads((aimee_home / "smoothllm-provider.json").read_text(encoding="utf-8"))
             self.assertEqual(provider_doc["deployment_profile"], "embedded")
             self.assertEqual(provider_doc["web_base_path"], "/aimee-app")
+            self.assertEqual(provider_doc["trusted_proxy_user_header"], "X-Aimee-Forwarded-User")
+            self.assertEqual(provider_doc["memory_provision"], "on")
             self.assertEqual(provider_doc["radiance"]["default_model"], "qwen4-35b-a3b")
 
             env_text = env_file.read_text(encoding="utf-8")
@@ -82,6 +93,11 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn("AIMEE_LOCAL_LLM_MODEL=qwen4-35b-a3b", env_text)
             self.assertIn("AIMEE_LOCAL_LLM_URL=http://127.0.0.1:8000/v1", env_text)
             self.assertIn("AIMEE_DEFAULT_PROVIDER=smooth-radiance", env_text)
+            self.assertIn(f"AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE={proxy_secret}", env_text)
+            self.assertIn("AIMEE_MEMORY_PROVISION=on", env_text)
+            self.assertIn("AIMEE_MEMORY_TYPED_FACTS=on", env_text)
+            self.assertIn("SYNTHESIS_ENDPOINT=http://127.0.0.1:8000", env_text)
+            self.assertIn("SYNTHESIS_MODEL=qwen4-35b-a3b", env_text)
 
             # Custom operator aimee.yaml (without managed header) is preserved unless overwrite_yaml=True
             (aimee_home / "aimee.yaml").write_text("# custom operator config\naimee:\n  deployment_profile: embedded\n", encoding="utf-8")
@@ -89,10 +105,13 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
                 aimee_home=aimee_home,
                 env_file=env_file,
                 radiance_config_path=cfg,
+                proxy_secret_path=proxy_secret,
+                nginx_proxy_conf_path=nginx_proxy_conf,
                 probe_live=False,
                 apply=True,
             )
             self.assertFalse(res2["yaml_written"])
+            self.assertEqual(proxy_secret.read_text(encoding="utf-8").strip(), secret_val)
             self.assertIn("# custom operator config", (aimee_home / "aimee.yaml").read_text(encoding="utf-8"))
 
     def test_systemd_unit_and_packaging_no_dpkg_overlap(self) -> None:
@@ -101,6 +120,8 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
         self.assertIn("ExecStartPre=-/usr/bin/smoothllm-aimee-configure --apply", unit)
         self.assertIn("ExecStart=/usr/bin/aimee-embedded-entrypoint", unit)
         self.assertIn("AIMEE_MODULES_DIR=/usr/libexec/smoothllm/aimee-modules", unit)
+        self.assertIn("AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE=/etc/smoothllm/aimee-proxy.secret", unit)
+        self.assertIn("AIMEE_MEMORY_PROVISION=on", unit)
 
         compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
         self.assertNotIn(
@@ -116,6 +137,52 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
         ep = discover_smooth_radiance(radiance_config_path=Path("/nonexistent/radiance.yaml"), probe_live=False)
         rendered = render_embedded_aimee_yaml(ep)
         self.assertIn("enabled: false", rendered)
+
+    def test_proxy_verify_endpoint_forwards_authenticated_user_and_rejects_unauthenticated(self) -> None:
+        import http.client
+        import threading
+        from smoothllm.admin_api import AdminConfig, SmoothLLMAdminServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            srv = SmoothLLMAdminServer(
+                AdminConfig(
+                    host="127.0.0.1",
+                    port=0,
+                    state_db_path=t / "state.db",
+                )
+            )
+            srv.auth.create_or_update_user("virant", "VeryStrongPass!123", role="admin")
+            raw_session, _ = srv.auth.login("virant", "VeryStrongPass!123")
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                # Unauthenticated -> 401
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/api/v1/auth/proxy-verify")
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 401)
+                conn.close()
+
+                # Valid SmoothLLM session cookie -> 204 + X-Auth-User + X-Auth-Role
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "GET",
+                    "/api/v1/auth/proxy-verify",
+                    headers={"Cookie": f"smoothllm_session={raw_session}"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 204)
+                self.assertEqual(resp.getheader("X-Auth-User"), "virant")
+                self.assertEqual(resp.getheader("X-Auth-Role"), "admin")
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2)
 
 
 if __name__ == "__main__":

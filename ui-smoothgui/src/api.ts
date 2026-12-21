@@ -265,6 +265,16 @@ export interface AimeeStatusResponse {
     web_base_path?: string;
     web_url_path?: string;
   };
+  aims_memory?: {
+    bundle_installed: boolean;
+    provisioned: boolean;
+    native_memory_ready: boolean;
+  };
+  trusted_proxy_sso?: {
+    configured: boolean;
+    secret_file: string;
+    user_header: string;
+  };
   enrollment: {
     mode: "local" | "remote";
     endpoint_host: string;

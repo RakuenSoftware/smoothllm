@@ -465,11 +465,17 @@ def inspect_aimee_status(
     aimee_native_bin: Path = DEFAULT_AIMEE_NATIVE_BIN,
     aimee_embedded_installer: Path = DEFAULT_AIMEE_EMBEDDED_INSTALLER,
     mtls_override: dict[str, Any] | None = None,
+    aims_memory_bundle_dir: Path = Path("/opt/aimee/memory"),
+    aims_memory_runtime_dir: Path = Path("/opt/aims-memory/server"),
+    trusted_proxy_secret_path: Path = Path("/etc/smoothllm/aimee-proxy.secret"),
 ) -> dict[str, Any]:
     """Return full status for SmoothGUI /aimee page without exposing secrets."""
     profile_dir = Path(str(enrollment.get("profile_dir") or DEFAULT_AIMEE_PROFILE_DIR))
     mtls = mtls_override if isinstance(mtls_override, dict) else verify_mtls_profile_dir(profile_dir)
     server_state = _probe_systemd_active(AIMEE_SERVER_UNIT)
+    mem_bundle = (aims_memory_bundle_dir / "provision/prepare.py").is_file()
+    mem_provisioned = (aims_memory_runtime_dir / "bin/launch-resource").is_file()
+    sso_configured = trusted_proxy_secret_path.is_file() and not trusted_proxy_secret_path.is_symlink()
     return {
         "schema_version": 1,
         "cli": {
@@ -495,6 +501,16 @@ def inspect_aimee_status(
             "web_port": DEFAULT_AIMEE_WEB_PORT,
             "web_base_path": DEFAULT_AIMEE_WEB_BASE_PATH,
             "web_url_path": f"{DEFAULT_AIMEE_WEB_BASE_PATH}/dashboard",
+        },
+        "aims_memory": {
+            "bundle_installed": mem_bundle,
+            "provisioned": mem_provisioned,
+            "native_memory_ready": mem_provisioned and server_state == "active",
+        },
+        "trusted_proxy_sso": {
+            "configured": sso_configured,
+            "secret_file": str(trusted_proxy_secret_path),
+            "user_header": "X-Aimee-Forwarded-User",
         },
         "enrollment": enrollment,
         "mtls_profile": mtls,

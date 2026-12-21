@@ -316,9 +316,13 @@ class TestPackaging(unittest.TestCase):
 
         for conf_rel in ("packaging/nginx/smoothllm-admin.conf", "docker/nginx-container.conf"):
             conf = (REPO_ROOT / conf_rel).read_text(encoding="utf-8")
+            self.assertIn("location = /_smoothllm_auth_verify", conf, conf_rel)
+            self.assertIn("auth_request /_smoothllm_auth_verify;", conf, conf_rel)
+            self.assertIn("X-Aimee-Forwarded-User $smoothllm_auth_user;", conf, conf_rel)
+            self.assertIn("include /etc/smoothllm/nginx-aimee-proxy-secret.conf*;", conf, conf_rel)
             self.assertIn("location = /aimee-app", conf, conf_rel)
             self.assertIn("location /aimee-app/", conf, conf_rel)
-            self.assertIn("proxy_pass https://127.0.0.1:8444/;", conf, conf_rel)
+            self.assertIn("proxy_pass http://127.0.0.1:8444/;", conf, conf_rel)
 
         manifest = json.loads((REPO_ROOT / "packaging/backends/aimee.json").read_text(encoding="utf-8"))
         srv_pkg = next(p for p in manifest["packages"] if p["name"] == "smoothllm-aimee-server")

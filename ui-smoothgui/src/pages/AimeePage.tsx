@@ -215,6 +215,26 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
             mono
           />
           <KeyValue
+            label="aims-db & Native Memory"
+            value={
+              d?.aims_memory?.native_memory_ready
+                ? "Active (aims-db provisioned & native memory online)"
+                : d?.aims_memory?.provisioned
+                  ? "Provisioned (start local Aimee server to activate)"
+                  : d?.aims_memory?.bundle_installed
+                    ? "Bundle installed (provisions automatically on start)"
+                    : "Memory bundle not installed"
+            }
+          />
+          <KeyValue
+            label="Host Web SSO (Trusted Proxy)"
+            value={
+              d?.trusted_proxy_sso?.configured
+                ? `Configured (${d.trusted_proxy_sso.user_header} over loopback)`
+                : "Pending first smoothllm-aimee-configure --apply run"
+            }
+          />
+          <KeyValue
             label="mTLS Client Profile (0600, non-symlink)"
             value={d?.mtls_profile.enrolled ? "Verified (0600)" : (d?.mtls_profile.issues ?? []).join("; ") || "Not enrolled"}
           />

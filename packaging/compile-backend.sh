@@ -319,10 +319,17 @@ case "${COMPONENT}" in
         --from-source "${SRC_DIR}" \
         --build-dir "${AIMEE_THIN_DIR}" \
         --module-bundle "${AIMEE_MODRT_DIR}" \
+        --memory-bundle "${AIMEE_MEM_DIR}" \
         --runtime-web-bin "${AIMEE_MOD_DIR}/aimee-runtime-web" \
         --spa "${SRC_DIR}/frontend/dist/index.html" \
         --stage-dir "${PAYLOAD_DIR}/smoothllm-aimee-server" \
         --no-systemd
+      # Ensure /usr/libexec/smoothllm/aimee-modules resolves to the staged embedded modules
+      if [[ -d "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/aimee-modules" ]] && \
+         [[ ! -e "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/smoothllm/aimee-modules" ]]; then
+        mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/smoothllm"
+        ln -s ../aimee-modules "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/smoothllm/aimee-modules"
+      fi
       mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/lib/smoothllm/aimee"
       if [[ -f "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" ]]; then
         mv "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"

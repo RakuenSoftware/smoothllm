@@ -10,12 +10,16 @@ such as AIMEE_UPSTREAM_URL.
 from __future__ import annotations
 
 import argparse
+import grp
 import json
 import os
 import pwd
+import secrets
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -29,6 +33,10 @@ DEFAULT_AIMEE_HOME = Path("/var/lib/aimee")
 DEFAULT_AIMEE_ENV_FILE = Path("/etc/default/smoothllm-aimee-server")
 DEFAULT_AIMEE_SPA_PATH = Path("/usr/share/smoothllm/aimee-runtime-web/index.html")
 DEFAULT_AIMEE_MODULES_DIR = Path("/usr/libexec/smoothllm/aimee-modules")
+DEFAULT_AIMEE_PROXY_SECRET_PATH = Path("/etc/smoothllm/aimee-proxy.secret")
+DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF = Path("/etc/smoothllm/nginx-aimee-proxy-secret.conf")
+DEFAULT_AIMEE_PROXY_USER_HEADER = "X-Aimee-Forwarded-User"
+DEFAULT_AIMEE_PROXY_ADMIN_USER = "admin"
 DEFAULT_RADIANCE_PORT = 8000
 DEFAULT_AIMEE_WEB_PORT = 8444
 DEFAULT_AIMEE_WEB_BASE_PATH = "/aimee-app"
@@ -169,11 +177,89 @@ def merge_env_file(existing_text: str, updates: dict[str, str]) -> str:
     return "\n".join(out) + "\n"
 
 
+def _atomic_write_secret(path: Path, content: str, mode: int = 0o640, group_name: str = "www-data") -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to write secret through symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".aimee-secret-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        if os.geteuid() == 0:
+            try:
+                gid = grp.getgrnam(group_name).gr_gid
+                os.chown(tmp_name, 0, gid)
+            except (KeyError, OSError):
+                pass
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def ensure_trusted_proxy_secret(
+    secret_path: Path = DEFAULT_AIMEE_PROXY_SECRET_PATH,
+    nginx_conf_path: Path = DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF,
+) -> dict[str, Any]:
+    """Ensure the host-only loopback reverse-proxy shared secret exists (never stored in SQLite)."""
+    if secret_path.is_symlink():
+        raise ValueError(f"trusted proxy secret path must not be a symlink: {secret_path}")
+    created = False
+    secret = ""
+    if secret_path.is_file():
+        secret = secret_path.read_text(encoding="utf-8", errors="replace").strip()
+    if len(secret) < 32:
+        secret = secrets.token_hex(32)
+        _atomic_write_secret(secret_path, secret + "\n", mode=0o640)
+        created = True
+    else:
+        try:
+            os.chmod(secret_path, 0o640)
+        except OSError:
+            pass
+
+    expected_nginx = f'proxy_set_header X-Aimee-Proxy-Secret "{secret}";\n'
+    existing_nginx = (
+        nginx_conf_path.read_text(encoding="utf-8", errors="replace")
+        if nginx_conf_path.is_file() and not nginx_conf_path.is_symlink()
+        else ""
+    )
+    if existing_nginx != expected_nginx:
+        _atomic_write_secret(nginx_conf_path, expected_nginx, mode=0o640)
+        created = True
+
+    if created and os.geteuid() == 0 and shutil.which("systemctl"):
+        try:
+            probe = subprocess.run(
+                ["systemctl", "is-active", "--quiet", "nginx"],
+                check=False,
+                timeout=5,
+            )
+            if probe.returncode == 0:
+                subprocess.run(["systemctl", "reload", "nginx"], check=False, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    return {
+        "secret_file": str(secret_path),
+        "nginx_conf": str(nginx_conf_path),
+        "created": created,
+    }
+
+
 def configure_embedded_aimee(
     *,
     aimee_home: Path = DEFAULT_AIMEE_HOME,
     env_file: Path = DEFAULT_AIMEE_ENV_FILE,
     radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH,
+    proxy_secret_path: Path = DEFAULT_AIMEE_PROXY_SECRET_PATH,
+    nginx_proxy_conf_path: Path = DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF,
     probe_live: bool = True,
     apply: bool = False,
     overwrite_yaml: bool = False,
@@ -193,9 +279,19 @@ def configure_embedded_aimee(
         "AIMEE_WEB_BIND": f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}",
         "AIMEE_WEB_NO_TLS": "1",
         "AIMEE_WEB_BASE_PATH": DEFAULT_AIMEE_WEB_BASE_PATH,
+        "AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE": str(proxy_secret_path),
+        "AIMEE_WEB_TRUSTED_PROXY_USER_HEADER": DEFAULT_AIMEE_PROXY_USER_HEADER,
+        "AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER": DEFAULT_AIMEE_PROXY_ADMIN_USER,
+        "AIMEE_MEMORY_PROVISION": "on",
+        "AIMEE_MEMORY_TYPED_FACTS": "on",
+        "AIMEE_RESOURCE_BINARY": "/usr/bin/aimee-server",
+        "AIMEE_MODULE_MANIFEST": "/opt/aimee/module-grants/embedded.modules",
+        "AIMEE_MODULE_GRANT_SRC": "/opt/aimee/module-grants/embedded",
         "AIMEE_DEFAULT_PROVIDER": "smooth-radiance",
         "AIMEE_LOCAL_LLM_URL": endpoint.base_url,
         "AIMEE_LOCAL_LLM_MODEL": endpoint.default_model,
+        "SYNTHESIS_ENDPOINT": f"http://{endpoint.host}:{endpoint.port}",
+        "SYNTHESIS_MODEL": endpoint.default_model,
     }
     existing_env = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else ""
     merged_env = merge_env_file(existing_env, managed_env)
@@ -205,13 +301,25 @@ def configure_embedded_aimee(
         "deployment_profile": "embedded",
         "web_bind": f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}",
         "web_base_path": DEFAULT_AIMEE_WEB_BASE_PATH,
+        "trusted_proxy_secret_file": str(proxy_secret_path),
+        "trusted_proxy_user_header": DEFAULT_AIMEE_PROXY_USER_HEADER,
+        "memory_provision": "on",
         "radiance": endpoint.to_dict(),
     }
 
     yaml_written = False
+    proxy_secret_info: dict[str, Any] = {
+        "secret_file": str(proxy_secret_path),
+        "nginx_conf": str(nginx_proxy_conf_path),
+        "created": False,
+    }
     if apply:
         aimee_home.mkdir(parents=True, exist_ok=True)
         env_file.parent.mkdir(parents=True, exist_ok=True)
+        proxy_secret_info = ensure_trusted_proxy_secret(
+            secret_path=proxy_secret_path,
+            nginx_conf_path=nginx_proxy_conf_path,
+        )
         should_write_yaml = overwrite_yaml or not yaml_path.is_file() or (
             "Auto-configured by smoothllm-aimee-configure" in yaml_path.read_text(encoding="utf-8", errors="replace")
         )
@@ -228,6 +336,11 @@ def configure_embedded_aimee(
                 if p.is_file():
                     os.chown(p, pw.pw_uid, pw.pw_gid)
                     os.chmod(p, 0o600)
+            aims_root = Path("/opt/aims-memory")
+            if os.geteuid() == 0:
+                aims_root.mkdir(parents=True, exist_ok=True)
+                os.chown(aims_root, pw.pw_uid, pw.pw_gid)
+                os.chmod(aims_root, 0o755)
         except (KeyError, PermissionError, OSError):
             pass
 
@@ -239,6 +352,7 @@ def configure_embedded_aimee(
         "aimee_yaml": str(yaml_path),
         "provider_json": str(provider_json_path),
         "env_file": str(env_file),
+        "trusted_proxy": proxy_secret_info,
         "radiance": endpoint.to_dict(),
     }
 

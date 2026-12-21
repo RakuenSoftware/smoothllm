@@ -21,6 +21,11 @@ Environment=LD_LIBRARY_PATH=/usr/lib/smoothllm/aimee
 Environment=AIMEE_WEB_BIND=127.0.0.1:8444
 Environment=AIMEE_WEB_NO_TLS=1
 Environment=AIMEE_WEB_BASE_PATH=/aimee-app
+Environment=AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE=/etc/smoothllm/aimee-proxy.secret
+Environment=AIMEE_WEB_TRUSTED_PROXY_USER_HEADER=X-Aimee-Forwarded-User
+Environment=AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER=admin
+Environment=AIMEE_MEMORY_PROVISION=on
+Environment=AIMEE_MEMORY_TYPED_FACTS=on
 Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=-/etc/default/smoothllm-aimee-server
 ExecStartPre=-/usr/bin/smoothllm-aimee-configure --apply
