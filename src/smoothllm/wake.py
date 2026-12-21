@@ -136,7 +136,7 @@ class WakeProxyConfig:
     broadcast: str = "255.255.255.255"
     wol_port: int = 9
     connect_timeout_s: float = 0.35
-    stream_timeout_s: float | None = 300.0
+    stream_timeout_s: float | None = 900.0
     wake_timeout_s: float = 90.0
     poll_interval_s: float = 0.25
     wake_cooldown_s: float = 5.0
