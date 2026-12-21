@@ -133,7 +133,7 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
         self.assertIn("After=network-online.target postgresql.service radiance.service", unit)
         self.assertIn("ExecStartPre=-/usr/bin/smoothllm-aimee-configure --apply", unit)
         self.assertIn("ExecStart=/usr/bin/aimee-embedded-entrypoint", unit)
-        self.assertIn("AIMEE_MODULES_DIR=/usr/libexec/smoothllm/aimee-modules", unit)
+        self.assertIn("AIMEE_MODULES_DIR=/usr/libexec/aimee-modules", unit)
         self.assertIn("AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE=/etc/smoothllm/aimee-proxy.secret", unit)
         self.assertIn("AIMEE_MEMORY_PROVISION=on", unit)
 
