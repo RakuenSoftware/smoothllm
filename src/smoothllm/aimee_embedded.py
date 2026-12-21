@@ -383,6 +383,11 @@ def configure_embedded_aimee(
     provider_json_path = aimee_home / "smoothllm-provider.json"
     rendered_yaml = render_embedded_aimee_yaml(endpoint)
 
+    existing_env = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else ""
+    has_embedder = any(
+        line.strip().startswith("EMBEDDER_URL=") and line.strip().split("=", 1)[1].strip()
+        for line in existing_env.splitlines()
+    )
     managed_env = {
         "AIMEE_DEPLOYMENT_PROFILE": "embedded",
         "AIMEE_HOME": str(aimee_home),
@@ -393,7 +398,7 @@ def configure_embedded_aimee(
         "AIMEE_WEB_TRUSTED_PROXY_USER_HEADER": DEFAULT_AIMEE_PROXY_USER_HEADER,
         "AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER": DEFAULT_AIMEE_PROXY_ADMIN_USER,
         "AIMEE_MEMORY_PROVISION": "on",
-        "AIMEE_MEMORY_TYPED_FACTS": "on",
+        "AIMEE_MEMORY_TYPED_FACTS": "on" if has_embedder else "off",
         "AIMEE_RESOURCE_BINARY": "/usr/bin/aimee-server",
         "AIMEE_MODULE_MANIFEST": "/opt/aimee/module-grants/embedded.modules",
         "AIMEE_MODULE_GRANT_SRC": "/opt/aimee/module-grants/embedded",
@@ -403,7 +408,6 @@ def configure_embedded_aimee(
         "SYNTHESIS_ENDPOINT": f"http://{endpoint.host}:{endpoint.port}",
         "SYNTHESIS_MODEL": endpoint.default_model,
     }
-    existing_env = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else ""
     merged_env = merge_env_file(existing_env, managed_env)
 
     provider_doc = {
