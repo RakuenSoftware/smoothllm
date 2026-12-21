@@ -76,6 +76,7 @@ jobs:
         with:
           name: backend-debs-llamacpp
           path: packaging/out/backends/*.deb
+          retention-days: 1
 
   build-aimee-native:
     name: Build smoothllm-aimee-native (amd64, AGPL-3.0-only)
@@ -103,6 +104,7 @@ jobs:
         with:
           name: backend-debs-aimee-native
           path: packaging/out/backends/*.deb
+          retention-days: 1
 
   build-aimee:
     name: Build smoothllm-aimee-cli & smoothllm-aimee-server (amd64, AGPL-3.0-only)
@@ -134,6 +136,7 @@ jobs:
         with:
           name: backend-debs-aimee
           path: packaging/out/backends/*.deb
+          retention-days: 1
 
   build-radiance:
     name: Build smoothllm-backend-radiance (smooth-radiance, amd64)
@@ -160,6 +163,7 @@ jobs:
         with:
           name: backend-debs-radiance
           path: packaging/out/backends/*.deb
+          retention-days: 1
 
   attest-backends:
     name: Generate SHA256SUMS & Sigstore provenance attestations
@@ -185,6 +189,7 @@ jobs:
         with:
           name: smoothllm-backend-debs-attested
           path: backend-release-assets/*
+          retention-days: 1
       - name: Publish backend .deb release for smoothapt ingestion
         if: github.event_name == 'push' || inputs.publish_release == true
         env:
