@@ -455,10 +455,11 @@ def configure_embedded_aimee(
             aims_root = Path("/opt/aims-memory")
             if os.geteuid() == 0:
                 aims_root.mkdir(parents=True, exist_ok=True)
-                os.chown(aims_root, pw.pw_uid, pw.pw_gid)
+                os.chown(aims_root, 0, 0)
                 os.chmod(aims_root, 0o755)
         except (KeyError, PermissionError, OSError):
             pass
+        _ensure_local_postgres_vault_credentials(aimee_home)
 
     return {
         "ok": True,
@@ -475,37 +476,164 @@ def configure_embedded_aimee(
     }
 
 
-def _ensure_local_postgres_db() -> None:
-    """Best-effort creation of local PostgreSQL 'aimee' role and database when postgres is local."""
-    if not Path("/usr/bin/psql").is_file():
-        return
+def _vault_has_postgres_credential(server_bin: Path, aimee_home: Path, op_byte: bytes) -> bool:
+    """Return True if Vault already holds the requested postgres DSN (op 2=runtime, 3=migration)."""
+    if not server_bin.is_file():
+        return False
+    cmd = [str(server_bin), "--postgres-vault-resource"]
+    if os.geteuid() == 0 and Path("/usr/sbin/runuser").is_file():
+        try:
+            pwd.getpwnam("aimee")
+            cmd = ["/usr/sbin/runuser", "-u", "aimee", "--", *cmd]
+        except KeyError:
+            pass
+    env = {"AIMEE_HOME": str(aimee_home), "PATH": "/usr/local/bin:/usr/bin:/bin"}
     try:
-        subprocess.run(
-            [
-                "su",
-                "-",
-                "postgres",
-                "-c",
-                "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='aimee'\" | grep -q 1 || createuser aimee",
-            ],
-            check=False,
+        res = subprocess.run(
+            cmd,
+            input=op_byte,
+            env=env,
             capture_output=True,
-            timeout=10,
-        )
-        subprocess.run(
-            [
-                "su",
-                "-",
-                "postgres",
-                "-c",
-                "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='aimee'\" | grep -q 1 || createdb -O aimee aimee",
-            ],
             check=False,
-            capture_output=True,
             timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return False
+    return res.returncode == 0 and len(res.stdout.strip()) > 0
+
+
+def _ensure_local_postgres_vault_credentials(
+    aimee_home: Path,
+    *,
+    server_bin: Path | None = None,
+) -> bool:
+    """Ensure local PostgreSQL has distinct runtime/migrator roles sealed into Aimee's Vault.
+
+    Aimee's postgres module requires AIMEE_STORE_URL (runtime role) and
+    AIMEE_STORE_MIGRATION_URL (distinct schema-owner role) targeting the same
+    database. Passwords are generated on first boot, applied to local PostgreSQL,
+    and sealed directly into Vault via `aimee-server --bootstrap-vault-env`
+    without ever writing plaintext credentials to disk.
+    """
+    if os.geteuid() != 0 or not Path("/usr/bin/psql").is_file():
+        return False
+    if server_bin is None:
+        for candidate in (Path("/usr/bin/aimee-server"), Path("/usr/local/bin/aimee-server")):
+            if candidate.is_file():
+                server_bin = candidate
+                break
+    if server_bin is None or not server_bin.is_file():
+        return False
+
+    # Check if both credentials are already sealed in Vault.
+    if _vault_has_postgres_credential(server_bin, aimee_home, b"\x02") and _vault_has_postgres_credential(
+        server_bin, aimee_home, b"\x03"
+    ):
+        return False
+
+    # Verify local PostgreSQL is reachable before mutating roles or Vault.
+    try:
+        probe = subprocess.run(
+            ["su", "-", "postgres", "-c", "psql -tAc 'SELECT 1'"],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        if probe.returncode != 0:
+            return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+    runtime_pass = secrets.token_hex(24)
+    migrator_pass = secrets.token_hex(24)
+    # Create/update distinct schema-owner (aimee_store_migrator) and runtime (aimee)
+    # roles on local database `aimee` via psql stdin so passwords never appear in argv.
+    sql_script = f"""\
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aimee_store_migrator') THEN
+        CREATE ROLE aimee_store_migrator LOGIN PASSWORD '{migrator_pass}';
+    ELSE
+        ALTER ROLE aimee_store_migrator WITH LOGIN PASSWORD '{migrator_pass}';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aimee') THEN
+        CREATE ROLE aimee LOGIN PASSWORD '{runtime_pass}';
+    ELSE
+        ALTER ROLE aimee WITH LOGIN PASSWORD '{runtime_pass}';
+    END IF;
+END
+$$;
+"""
+    try:
+        res_roles = subprocess.run(
+            ["su", "-", "postgres", "-c", "psql -v ON_ERROR_STOP=1"],
+            input=sql_script.encode("utf-8"),
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        if res_roles.returncode != 0:
+            return False
+        subprocess.run(
+            [
+                "su",
+                "-",
+                "postgres",
+                "-c",
+                "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='aimee'\" | grep -q 1 "
+                "|| createdb -O aimee_store_migrator aimee",
+            ],
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        grants_sql = """\
+ALTER DATABASE aimee OWNER TO aimee_store_migrator;
+ALTER SCHEMA public OWNER TO aimee_store_migrator;
+GRANT CONNECT ON DATABASE aimee TO aimee;
+GRANT USAGE ON SCHEMA public TO aimee;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aimee;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO aimee;
+ALTER DEFAULT PRIVILEGES FOR ROLE aimee_store_migrator IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO aimee;
+ALTER DEFAULT PRIVILEGES FOR ROLE aimee_store_migrator IN SCHEMA public
+    GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO aimee;
+"""
+        res_grants = subprocess.run(
+            ["su", "-", "postgres", "-c", "psql -d aimee -v ON_ERROR_STOP=1"],
+            input=grants_sql.encode("utf-8"),
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        if res_grants.returncode != 0:
+            return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+    runtime_dsn = f"postgresql://aimee:{runtime_pass}@127.0.0.1:5432/aimee?sslmode=disable"
+    migrator_dsn = f"postgresql://aimee_store_migrator:{migrator_pass}@127.0.0.1:5432/aimee?sslmode=disable"
+    vault_env = dict(os.environ)
+    vault_env["HOME"] = str(aimee_home)
+    vault_env["AIMEE_HOME"] = str(aimee_home)
+    vault_env["AIMEE_STORE_URL"] = runtime_dsn
+    vault_env["AIMEE_STORE_MIGRATION_URL"] = migrator_dsn
+    try:
+        res_vault = subprocess.run(
+            [str(server_bin), "--bootstrap-vault-env", "--drop-user", "aimee"],
+            env=vault_env,
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        return res_vault.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _ensure_local_postgres_db() -> None:
+    """Best-effort creation of local PostgreSQL 'aimee' role and database when postgres is local."""
+    _ensure_local_postgres_vault_credentials(DEFAULT_AIMEE_HOME)
 
 
 def configure_cli_main(argv: list[str] | None = None) -> int:
