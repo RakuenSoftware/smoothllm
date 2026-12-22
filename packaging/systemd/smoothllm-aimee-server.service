@@ -34,6 +34,7 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 LimitSTACK=67108864
+LimitMEMLOCK=infinity
 LimitCORE=0
 PrivateTmp=yes
 RuntimeDirectory=aimee
