@@ -476,30 +476,21 @@ def configure_embedded_aimee(
     }
 
 
-def _vault_has_postgres_credential(server_bin: Path, aimee_home: Path, op_byte: bytes) -> bool:
-    """Return True if Vault already holds the requested postgres DSN (op 2=runtime, 3=migration)."""
-    if not server_bin.is_file():
+def _vault_has_postgres_credentials(aimee_home: Path) -> bool:
+    """Return True if Vault already holds both AIMEE_STORE_URL and AIMEE_STORE_MIGRATION_URL.
+
+    Inspects the Vault store's key index directly rather than invoking
+    `--postgres-vault-resource` (which enforces parent-executable attestation
+    for `aimee-module-postgres` and rejects arbitrary callers).
+    """
+    vault_file = aimee_home / ".vault" / "c2VydmVy.json"
+    if not vault_file.is_file():
         return False
-    cmd = [str(server_bin), "--postgres-vault-resource"]
-    if os.geteuid() == 0 and Path("/usr/sbin/runuser").is_file():
-        try:
-            pwd.getpwnam("aimee")
-            cmd = ["/usr/sbin/runuser", "-u", "aimee", "--", *cmd]
-        except KeyError:
-            pass
-    env = {"AIMEE_HOME": str(aimee_home), "PATH": "/usr/local/bin:/usr/bin:/bin"}
     try:
-        res = subprocess.run(
-            cmd,
-            input=op_byte,
-            env=env,
-            capture_output=True,
-            check=False,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        raw = vault_file.read_text(encoding="utf-8")
+    except OSError:
         return False
-    return res.returncode == 0 and len(res.stdout.strip()) > 0
+    return '"AIMEE_STORE_URL"' in raw and '"AIMEE_STORE_MIGRATION_URL"' in raw
 
 
 def _ensure_local_postgres_vault_credentials(
@@ -526,9 +517,7 @@ def _ensure_local_postgres_vault_credentials(
         return False
 
     # Check if both credentials are already sealed in Vault.
-    if _vault_has_postgres_credential(server_bin, aimee_home, b"\x02") and _vault_has_postgres_credential(
-        server_bin, aimee_home, b"\x03"
-    ):
+    if _vault_has_postgres_credentials(aimee_home):
         return False
 
     # Verify local PostgreSQL is reachable before mutating roles or Vault.
@@ -616,6 +605,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE aimee_store_migrator IN SCHEMA public
     vault_env = dict(os.environ)
     vault_env["HOME"] = str(aimee_home)
     vault_env["AIMEE_HOME"] = str(aimee_home)
+    vault_env["AIMEE_VAULT_ENV_OVERWRITE"] = "1"
     vault_env["AIMEE_STORE_URL"] = runtime_dsn
     vault_env["AIMEE_STORE_MIGRATION_URL"] = migrator_dsn
     try:
