@@ -136,6 +136,7 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
         self.assertIn("AIMEE_MODULES_DIR=/usr/libexec/aimee-modules", unit)
         self.assertIn("AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE=/etc/smoothllm/aimee-proxy.secret", unit)
         self.assertIn("AIMEE_MEMORY_PROVISION=on", unit)
+        self.assertIn("RuntimeDirectoryMode=0755", unit)
 
         compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
         self.assertNotIn(
