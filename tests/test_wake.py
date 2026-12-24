@@ -349,6 +349,66 @@ class TestWakeOnLAN(unittest.TestCase):
         finally:
             proxy.server_close()
 
+    def test_wake_proxy_allows_long_unidirectional_stream_without_client_half_close(self) -> None:
+        """An HTTP/1.1 client that stays open without SHUT_WR must not abort an active stream."""
+        stop_event = threading.Event()
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server_sock.bind(("127.0.0.1", 0))
+        target_port = server_sock.getsockname()[1]
+        server_sock.listen(5)
+        server_sock.settimeout(0.2)
+
+        def _serve() -> None:
+            while not stop_event.is_set():
+                try:
+                    conn, _ = server_sock.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    req = conn.recv(64)
+                    if req == b"long-stream":
+                        # Stream for ~0.55s > stream_timeout_s (0.2s) while client stays silent.
+                        for idx in range(11):
+                            time.sleep(0.05)
+                            conn.sendall(f"chunk-{idx}\n".encode())
+
+        srv_thread = threading.Thread(target=_serve, daemon=True)
+        srv_thread.start()
+
+        cfg = WakeProxyConfig(
+            listen_host="127.0.0.1",
+            listen_port=0,
+            target_host="127.0.0.1",
+            target_port=target_port,
+            connect_timeout_s=0.1,
+            stream_timeout_s=0.2,
+        )
+        proxy = create_wake_proxy(cfg)
+        proxy_port = proxy.server_address[1]
+        proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        proxy_thread.start()
+
+        try:
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=3.0) as client:
+                # Deliberately DO NOT call client.shutdown(SHUT_WR) — matches HTTP/1.1 clients.
+                client.sendall(b"long-stream")
+                chunks: list[bytes] = []
+                while True:
+                    data = client.recv(1024)
+                    if not data:
+                        break
+                    chunks.append(data)
+            expected = "".join(f"chunk-{i}\n" for i in range(11)).encode()
+            self.assertEqual(b"".join(chunks), expected)
+        finally:
+            stop_event.set()
+            proxy.shutdown()
+            proxy.server_close()
+            server_sock.close()
+            proxy_thread.join(timeout=2)
+            srv_thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()
