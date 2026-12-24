@@ -105,6 +105,43 @@ class TestEngineRecommendAndExperimentalTuple(unittest.TestCase):
             self.assertTrue(rec_override["manual_override_applied"])
             self.assertEqual(rec_override["recommended_engine"], "llamacpp")
 
+            # Multi-GPU placement & DPM recommendations
+            dual_host = HostInventory(
+                devices=(
+                    HostDevice("0000:c3:00.0", "amd", "gfx1100", "XTX 0", 24 * 1024**3, 24 * 1024**3),
+                    HostDevice("0000:c4:00.0", "amd", "gfx1100", "XTX 1", 24 * 1024**3, 24 * 1024**3),
+                ),
+                total_ram_bytes=256 * 1024**3,
+                available_ram_bytes=220 * 1024**3,
+                aimee_native_installed=True,
+            )
+            # Small 5 GiB model fits on 1 card -> throughput prefers 2x replicas, latency prefers TP
+            rec_rep = recommend_engine_for_model(
+                store=store, registry=reg, model=model, host=dual_host, preference="throughput", max_num_seqs=4
+            )
+            self.assertEqual(rec_rep["recommended_placement"], "replicas")
+            self.assertEqual(rec_rep["recommended_dpm_policy"], "compute_auto")
+            self.assertIsNotNone(rec_rep["recommended_tune_db_action"])
+
+            rec_lat = recommend_engine_for_model(
+                store=store, registry=reg, model=model, host=dual_host, preference="latency", max_num_seqs=1
+            )
+            self.assertEqual(rec_lat["recommended_placement"], "tensor_parallel")
+
+            # Large 36 GiB model exceeds single 24 GiB card -> tensor_parallel even for throughput
+            big_model = ModelRecord(
+                id="mdl-big",
+                name="Qwen4 35B Q8",
+                architecture="qwen4exp",
+                format="gguf",
+                size_bytes=36 * 1024**3,
+                metadata={"format": "gguf", "num_hidden_layers": 48, "num_key_value_heads": 2, "head_dim": 256},
+            )
+            rec_big = recommend_engine_for_model(
+                store=store, registry=reg, model=big_model, host=dual_host, preference="throughput", max_num_seqs=4
+            )
+            self.assertEqual(rec_big["recommended_placement"], "tensor_parallel")
+
     def test_experimental_heterogeneous_amd_tuple_loads_cleanly(self) -> None:
         spec = load_tuple(REPO_ROOT / "tuples/0.5-gfx1100-gfx906-experimental.json")
         self.assertEqual(spec["tier"], "experimental")

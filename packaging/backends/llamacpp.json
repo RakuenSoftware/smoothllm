@@ -15,6 +15,18 @@
     "-DLLAMA_BUILD_SERVER=ON",
     "-DLLAMA_BUILD_TESTS=OFF"
   ],
+  "gpu_cmake_flags": {
+    "hip": [
+      "-DGGML_HIP=ON",
+      "-DGGML_HIP_GRAPHS=ON",
+      "-DGGML_HIP_ROCWMMA_FATTN=ON"
+    ],
+    "cuda": [
+      "-DGGML_CUDA=ON",
+      "-DGGML_CUDA_GRAPHS=ON",
+      "-DGGML_CUDA_FA_ALL_QUANTS=ON"
+    ]
+  },
   "install_prefix": "/usr/lib/smoothllm/llamacpp",
   "packages": [
     {

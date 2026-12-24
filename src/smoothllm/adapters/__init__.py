@@ -28,8 +28,13 @@ from smoothllm.adapters.base import (
     build_host_inventory_from_report,
     build_host_inventory_from_snapshot,
 )
-from smoothllm.adapters.llamacpp import LlamaCppAdapter, read_gguf_metadata
-from smoothllm.adapters.radiance import RadianceAdapter, detect_legacy_radiance_setup
+from smoothllm.adapters.llamacpp import LlamaCppAdapter, choose_llamacpp_threads, read_gguf_metadata
+from smoothllm.adapters.radiance import (
+    RadianceAdapter,
+    detect_legacy_radiance_setup,
+    plan_rad_tune_command,
+    resolve_rad_tune_binary,
+)
 
 
 def create_default_registry(
@@ -72,7 +77,10 @@ __all__ = [
     "ValidationIssue",
     "build_host_inventory_from_report",
     "build_host_inventory_from_snapshot",
+    "choose_llamacpp_threads",
     "create_default_registry",
     "detect_legacy_radiance_setup",
+    "plan_rad_tune_command",
     "read_gguf_metadata",
+    "resolve_rad_tune_binary",
 ]

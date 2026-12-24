@@ -193,12 +193,30 @@ case "${COMPONENT}" in
     )
     [[ ",${GPU_BACKENDS}," == *",vulkan,"* ]] && CMAKE_ARGS+=(-DGGML_VULKAN=ON)
     if [[ ",${GPU_BACKENDS}," == *",hip,"* ]]; then
-      CMAKE_ARGS+=(-DGGML_HIP=ON)
+      HIP_TARGETS="${LLAMACPP_HIP_TARGETS:-gfx1100;gfx906;gfx1201;gfx1151;gfx1030;gfx908}"
+      CMAKE_ARGS+=(
+        -DGGML_HIP=ON
+        -DAMDGPU_TARGETS="${HIP_TARGETS}"
+      )
+      if [[ "${LLAMACPP_HIP_GRAPHS:-1}" == "1" ]]; then
+        CMAKE_ARGS+=(-DGGML_HIP_GRAPHS=ON)
+      fi
+      if [[ "${LLAMACPP_HIP_ROCWMMA_FATTN:-1}" == "1" ]]; then
+        CMAKE_ARGS+=(-DGGML_HIP_ROCWMMA_FATTN=ON)
+      fi
       if [[ -d "${THEROCK_ROOT}" ]]; then
         CMAKE_ARGS+=(-DCMAKE_PREFIX_PATH="${THEROCK_ROOT}" -DROCM_PATH="${THEROCK_ROOT}")
       fi
     fi
-    [[ ",${GPU_BACKENDS}," == *",cuda,"* ]] && CMAKE_ARGS+=(-DGGML_CUDA=ON)
+    if [[ ",${GPU_BACKENDS}," == *",cuda,"* ]]; then
+      CMAKE_ARGS+=(-DGGML_CUDA=ON)
+      if [[ "${LLAMACPP_CUDA_GRAPHS:-1}" == "1" ]]; then
+        CMAKE_ARGS+=(-DGGML_CUDA_GRAPHS=ON)
+      fi
+      if [[ "${LLAMACPP_CUDA_FA_ALL_QUANTS:-1}" == "1" ]]; then
+        CMAKE_ARGS+=(-DGGML_CUDA_FA_ALL_QUANTS=ON)
+      fi
+    fi
     [[ ",${GPU_BACKENDS}," == *",sycl,"* ]] && CMAKE_ARGS+=(-DGGML_SYCL=ON)
 
     cmake "${CMAKE_ARGS[@]}"

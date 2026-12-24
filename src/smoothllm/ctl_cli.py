@@ -145,6 +145,13 @@ def build_parser() -> argparse.ArgumentParser:
     gsub = p_g.add_subparsers(dest="action", required=True)
     gsub.add_parser("routes", help="List managed alias and direct loopback routes")
 
+    # radiance
+    p_rad = sub.add_parser("radiance", help="smooth-radiance maintenance helpers")
+    rsub = p_rad.add_subparsers(dest="action", required=True)
+    p_rt = rsub.add_parser("tune", help="Build or refresh smooth-radiance rad-tune kernel DB")
+    p_rt.add_argument("--arch", default="", help="Target AMD arch (e.g. gfx1100; auto-detected if omitted)")
+    p_rt.add_argument("--dry-run", action="store_true")
+
     # recommend
     p_r = sub.add_parser("recommend", help="Benchmark-driven engine recommendation for a model")
     p_r.add_argument("model_id")
@@ -230,6 +237,13 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(*_api_call(base, "/api/v1/aimee", token=tok))
         if args.group == "gateway":
             return _emit(*_api_call(base, "/api/v1/gateway/routes", token=tok))
+        if args.group == "radiance":
+            body_rt: dict[str, Any] = {"dry_run": bool(args.dry_run)}
+            if args.arch:
+                body_rt["arch"] = args.arch
+            return _emit(
+                *_api_call(base, "/api/v1/engines/radiance/tune", method="POST", body=body_rt, token=tok, timeout_s=610.0)
+            )
         if args.group == "recommend":
             body: dict[str, Any] = {"model_id": args.model_id, "preference": args.preference}
             if args.override_engine:

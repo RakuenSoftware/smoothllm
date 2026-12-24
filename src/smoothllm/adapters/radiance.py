@@ -71,12 +71,67 @@ DEFAULT_RAD_CONVERT_CANDIDATES = (
     Path("/opt/smooth-radiance/bin/rad-convert"),
     Path("/opt/radiance/bin/rad-convert"),
 )
+DEFAULT_RAD_TUNE_CANDIDATES = (
+    Path("/usr/bin/rad-tune"),
+    Path("/opt/smooth-radiance/bin/rad-tune"),
+    Path("/opt/radiance/bin/rad-tune"),
+)
 DEFAULT_RADIANCE_HOME_CANDIDATES = (
     Path("/usr/share/smooth-radiance"),
     Path("/usr/share/radiance"),
     Path("/opt/smooth-radiance/share/radiance"),
 )
 MAX_AUTO_LOAD_WORKERS = 48
+
+
+def resolve_rad_tune_binary(radiance_binary: Path = DEFAULT_RADIANCE_BINARY) -> Path:
+    """Locate smooth-radiance's rad-tune kernel benchmark/tuning binary."""
+    sibling = radiance_binary.with_name("rad-tune")
+    if sibling.is_file():
+        return sibling
+    for cand in DEFAULT_RAD_TUNE_CANDIDATES:
+        if cand.is_file():
+            return cand
+    return DEFAULT_RAD_TUNE_CANDIDATES[0]
+
+
+def plan_rad_tune_command(
+    *,
+    arch: str,
+    radiance_binary: Path = DEFAULT_RADIANCE_BINARY,
+    tune_dir: Path = DEFAULT_RADIANCE_TUNE_DIR,
+    therock_root: Path = Path("/opt/smoothllm/therock"),
+    radiance_home: str | Path | None = None,
+) -> dict[str, Any]:
+    """Build a safe, unit-scoped rad-tune invocation to generate tune/<arch>.db."""
+    norm_arch = arch.lower().strip()
+    if not norm_arch or not all(ch.isalnum() or ch == "_" for ch in norm_arch):
+        raise ValueError(f"invalid target architecture {arch!r}")
+    tune_bin = resolve_rad_tune_binary(radiance_binary)
+    out_db = tune_dir / f"{norm_arch}.db"
+    env: dict[str, str] = {
+        "GPU_MAX_ALLOC_PERCENT": "100",
+        "GPU_MAX_HEAP_SIZE": "100",
+        "MALLOC_ARENA_MAX": "2",
+    }
+    if radiance_home and Path(str(radiance_home)).is_dir():
+        env["RADIANCE_HOME"] = str(radiance_home)
+    else:
+        for cand in DEFAULT_RADIANCE_HOME_CANDIDATES:
+            if cand.is_dir():
+                env["RADIANCE_HOME"] = str(cand)
+                break
+    if therock_root.is_dir():
+        env["LD_LIBRARY_PATH"] = f"{therock_root}/lib:{therock_root}/lib64"
+        env["ROCM_PATH"] = str(therock_root)
+    return {
+        "arch": norm_arch,
+        "binary": str(tune_bin),
+        "installed": tune_bin.is_file(),
+        "output_db": str(out_db),
+        "argv": [str(tune_bin), "--output", str(out_db)],
+        "env": env,
+    }
 
 
 def resolve_rad_convert_binary(radiance_binary: Path) -> Path:
@@ -187,6 +242,7 @@ SUPPORTED_RADIANCE_OPTIONS = (
     "host_embeddings",
     "tune_db",
     "ram_banks",
+    "replica_group",
     "num_speculative_tokens",
     "mtp_window",
     "draft_depth_load_from",
@@ -970,6 +1026,7 @@ class RadianceAdapter:
             "tune_db": tune_db,
             "source_is_gguf": source_is_gguf,
             "ram_banks": ram_plan["ram_banks"] if ram_plan else None,
+            "replica_group": str(intent.extra_options.get("replica_group") or "").strip() or None,
             "config_path": str(cfg_path),
         }
 
