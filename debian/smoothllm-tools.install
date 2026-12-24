@@ -30,4 +30,5 @@ packaging/systemd/smoothllm-deploy@.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-native@.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-server.service usr/lib/systemd/system
 packaging/systemd/smoothllm-power-apply.service usr/lib/systemd/system
+packaging/systemd/smoothllm-radiance-ngram.service usr/lib/systemd/system
 packaging/systemd/smoothllm-sleepd.service usr/lib/systemd/system

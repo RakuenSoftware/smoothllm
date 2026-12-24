@@ -237,6 +237,20 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/env $SMOOTHLLM_EXEC_ARGV", deploy_unit)
         self.assertNotIn("${SMOOTHLLM_EXEC_ARGV}", deploy_unit)
         self.assertIn("StateDirectoryMode=0751", deploy_unit)
+        self.assertIn("LimitMEMLOCK=infinity", deploy_unit)
+        self.assertIn("LimitNOFILE=65536", deploy_unit)
+        self.assertIn("-/run/radiance-ngram", deploy_unit)
+
+        ngram_unit = (REPO_ROOT / "packaging/systemd/smoothllm-radiance-ngram.service").read_text(encoding="utf-8")
+        self.assertIn("huge=within_size", ngram_unit)
+        self.assertIn("LOCK_SH", ngram_unit)
+        self.assertIn("LimitMEMLOCK=infinity", ngram_unit)
+
+        compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
+        self.assertIn("-DGGML_HIP_GRAPHS=ON", compile_sh)
+        self.assertIn("-DGGML_HIP_ROCWMMA_FATTN=ON", compile_sh)
+        self.assertIn("-DGGML_CUDA_GRAPHS=ON", compile_sh)
+        self.assertIn("-DGGML_CUDA_FA_ALL_QUANTS=ON", compile_sh)
 
         aimee_unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-native@.service").read_text(encoding="utf-8")
         self.assertIn("ExecStart=/usr/bin/aimee-native $AIMEE_NATIVE_ARGS", aimee_unit)

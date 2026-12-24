@@ -1,21 +1,23 @@
-# Linux 7.4 integration and experimental isolation
+# Linux 7.4 integration and promotion
 
-Linux `7.4` is the next intended shared SmoothKernel baseline once it reaches final mainline release. Until then, every `7.4-rcN` build stays strictly isolated under SmoothKernel's `VARIANT=` system so SmoothRouter, SmoothNAS, SmoothHTPC, and SmoothDesktop never ingest release-candidate kernels.
+Linux `7.4` final is now the production SmoothKernel baseline (`v7.4-b7e1cfb`, kernel release `7.4.0-96-smoothkernel`, OpenZFS `2.4.5-96`), promoted from the `7.4-rc6` experimental `VARIANT=` qualification lane once mainline `7.4` released and both OpenZFS `2.4.5` and SmoothNAS `smoothfs v0.3.6` DKMS built cleanly on `amd64` and `arm64`.
 
 ```mermaid
 flowchart LR
-    Src["linux-7.4-rc6.tar.gz (Pinned SHA256)"] --> A["Build A: rc6-upstream (GCC, BORE=0, unpatched)"]
-    A --> D["Build D/F: rc6-bore-thinlto (Clang 19, ThinLTO, X86_NATIVE_CPU, BORE=1, all 9 patches)"]
-    D --> Exp["out/amd64/experimental/ (No metapackages, No linux-libc-dev)"]
-    Exp -. "Safe one-shot grub-reboot on .252" .-> Test["Bare-Metal A/B vs 7.2.15"]
-    Prod["Production examples/smooth.env (7.2.15)"] --> Flavors["SmoothNAS / SmoothRouter / SmoothHTPC (Untouched)"]
+    Src["linux-7.4.tar.xz (Mainline Final)"] --> SK["SmoothKernel v7.4-b7e1cfb (7.4.0-96-smoothkernel + OpenZFS 2.4.5-96)"]
+    SF["smoothfs v0.3.6 (Linux 7.4 VFS compat)"] --> APT["smoothapt (public/common + public/smoothnas)"]
+    SK --> APT
+    APT --> Flavors["SmoothNAS / SmoothRouter (Auto-ingest)"]
+    SK --> SLLM["SmoothLLM (Pinned 7.4.0-96-smoothkernel)"]
 ```
 
-## Upstream snapshot (refreshed 2026-12-10)
+## Upstream snapshot (refreshed 2026-12-24)
 
-- **Mainline:** Linux **`7.4-rc6`** (`https://git.kernel.org/torvalds/t/linux-7.4-rc6.tar.gz`, `SHA256: 82992140f2ad30987797e29b35a68e84dcbd6a51d4e66815ebb26952429eb825`).
-- **Stable:** Linux `7.3.8` (`https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz`).
-- **SmoothKernel RC support:** Merged in [SmoothKernel #35](https://github.com/RakuenSoftware/smoothkernel/pull/35). `recipes/build-kernel.sh` refuses `-rc` versions unless both `VARIANT` and `KERNEL_SOURCE_SHA256` are set, constructs Debian version `7.4~rc6-<N>~exp.<variant>`, and never emits `linux-image-smoothkernel`, `linux-headers-smoothkernel`, or `linux-libc-dev`.
+- **Mainline (final):** Linux **`7.4`** (`https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz`, `SHA256: 59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6`, released `2026-12-20`).
+- **Published SmoothKernel release:** **`v7.4-b7e1cfb`** ([RakuenSoftware/smoothkernel#39](https://github.com/RakuenSoftware/smoothkernel/pull/39), merged `b7e1cfbc1b0c`, kernel release `7.4.0-96-smoothkernel`, deb version `7.4-96`). Replaces `cachyos-7.4-rc6` with `patches/cachyos-7.4.0/` (`CachyOS/kernel-patches@54512f71`, BORE `7.0.4`), refreshes `nobara-picks/0001`, adds `patches/post-nobara-7.4.0/`, refreshes `configs/smooth-amd64.config`, and updates `scripts/follow-stable.sh` for 2-component `x.y` (`7.4 -> 7.4.1`) releases.
+- **OpenZFS gating lane:** OpenZFS `2.4.5` (`2.4.5-96`) + `patches/zfs-2.4.5/` (backporting upstream OpenZFS PR #19507 & #20358 Linux `7.4` compatibility: `PG_private`, `PageWriteback()`, `<linux/umh.h>`, `const struct mnt_idmap *`, `META` `Linux-Maximum: 7.4`; CI `check-zfs-dkms` and `check-headers-dkms-order` passed on both `amd64` and `arm64`).
+- **SmoothNAS `smoothfs` DKMS release:** **`v0.3.6`** (`65c74a130a385983795beee4c448b164e810471b`, [RakuenSoftware/smoothfs#211](https://github.com/RakuenSoftware/smoothfs/pull/211)–[#213](https://github.com/RakuenSoftware/smoothfs/pull/213)), adding Linux 7.3/7.4 VFS compatibility (`const struct mnt_idmap *` + `inode_operations->create()` without `bool excl`), live in `smoothapt` `public/smoothnas`.
+- **Stack ingestion:** SmoothNAS and SmoothRouter dynamically consume `linux-image-smoothkernel` / `linux-headers-smoothkernel` from `smoothapt` `public/common`; SmoothLLM explicitly pins `v7.4-b7e1cfb` / `7.4.0-96-smoothkernel` in `iso/smoothkernel-version`, `iso/product.env`, and `tuples/*.json`.
 
 ## 7.2-to-7.4 patch audit (verified on `7.4-rc6`)
 

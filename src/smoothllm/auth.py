@@ -13,7 +13,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 import secrets
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -25,6 +27,8 @@ from smoothllm.state import StateStore, utc_now_iso
 SESSION_COOKIE_NAME = "smoothllm_session"
 CSRF_HEADER_NAME = "X-SmoothLLM-CSRF"
 DEFAULT_SESSION_IDLE_SECONDS = 1800
+DEFAULT_API_TOKEN_CACHE_TTL_S = 5.0
+DEFAULT_API_TOKEN_LAST_USED_DEBOUNCE_S = 60.0
 _PBKDF2_ITERATIONS = 200_000
 
 
@@ -109,10 +113,45 @@ class AuthManager:
         *,
         static_bearer_token: str | None = None,
         idle_timeout_seconds: int = DEFAULT_SESSION_IDLE_SECONDS,
+        api_token_cache_ttl_s: float = DEFAULT_API_TOKEN_CACHE_TTL_S,
+        last_used_debounce_s: float = DEFAULT_API_TOKEN_LAST_USED_DEBOUNCE_S,
     ) -> None:
         self.store = store
         self.static_bearer_token = static_bearer_token
         self.idle_timeout_seconds = max(60, int(idle_timeout_seconds))
+        self.api_token_cache_ttl_s = max(0.0, float(api_token_cache_ttl_s))
+        self.last_used_debounce_s = max(0.0, float(last_used_debounce_s))
+        self._token_cache_lock = threading.Lock()
+        # token_hash -> (token_id, token_name, cached_at_monotonic, db_stat_sig)
+        self._token_cache: dict[str, tuple[str, str, float, tuple[int, int, int]]] = {}
+        # token_id -> last_used_at written monotonic timestamp
+        self._token_last_used_at: dict[str, float] = {}
+
+    def _db_stat_sig(self) -> tuple[int, int, int]:
+        """Lightweight stat signature on state.db + state.db-wal for instant cross-process invalidation."""
+        db_path = self.store.db_path
+        wal_path = f"{db_path}-wal"
+        try:
+            db_mtime_ns = os.stat(db_path).st_mtime_ns
+        except OSError:
+            db_mtime_ns = 0
+        try:
+            wst = os.stat(wal_path)
+            wal_mtime_ns = wst.st_mtime_ns
+            wal_size = wst.st_size
+        except OSError:
+            wal_mtime_ns = 0
+            wal_size = 0
+        return (db_mtime_ns, wal_mtime_ns, wal_size)
+
+    def invalidate_token_cache(self, token_id: str | None = None) -> None:
+        with self._token_cache_lock:
+            if token_id is None:
+                self._token_cache.clear()
+            else:
+                stale = [h for h, entry in self._token_cache.items() if entry[0] == token_id]
+                for h in stale:
+                    self._token_cache.pop(h, None)
 
     def has_users_or_tokens(self) -> bool:
         if self.static_bearer_token:
@@ -242,7 +281,9 @@ class AuthManager:
                 "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
                 (utc_now_iso(), token_id),
             )
-            return cur.rowcount > 0
+            revoked = cur.rowcount > 0
+        self.invalidate_token_cache(token_id)
+        return revoked
 
     def authenticate_request(
         self,
@@ -268,25 +309,68 @@ class AuthManager:
             if self.static_bearer_token and hmac.compare_digest(provided, self.static_bearer_token):
                 return AuthPrincipal(authenticated=True, actor="bearer-admin", auth_method="static_bearer"), 200, ""
             token_hash = _sha256_hex(provided)
+            mono_now = time.monotonic()
+            if self.api_token_cache_ttl_s > 0.0:
+                db_sig = self._db_stat_sig()
+                with self._token_cache_lock:
+                    cached = self._token_cache.get(token_hash)
+                    if cached is not None:
+                        c_id, c_name, c_at, c_sig = cached
+                        if (mono_now - c_at) < self.api_token_cache_ttl_s and c_sig == db_sig:
+                            last_written = self._token_last_used_at.get(c_id, 0.0)
+                            if self.last_used_debounce_s <= 0.0 or (mono_now - last_written) < self.last_used_debounce_s:
+                                return (
+                                    AuthPrincipal(
+                                        authenticated=True,
+                                        actor=f"token:{c_name}",
+                                        auth_method="api_token",
+                                    ),
+                                    200,
+                                    "",
+                                )
             with self.store._tx() as conn:
                 row = conn.execute(
                     "SELECT id, name, actor, revoked_at FROM api_tokens WHERE token_hash = ?",
                     (token_hash,),
                 ).fetchone()
                 if row and row["revoked_at"] is None:
-                    conn.execute(
-                        "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
-                        (utc_now_iso(), str(row["id"])),
-                    )
-                    return (
-                        AuthPrincipal(
-                            authenticated=True,
-                            actor=f"token:{row['name']}",
-                            auth_method="api_token",
-                        ),
-                        200,
-                        "",
-                    )
+                    tok_id = str(row["id"])
+                    tok_name = str(row["name"])
+                    with self._token_cache_lock:
+                        last_written = self._token_last_used_at.get(tok_id, 0.0)
+                        should_touch = (last_written == 0.0) or (
+                            (mono_now - last_written) >= self.last_used_debounce_s
+                        )
+                    if should_touch:
+                        conn.execute(
+                            "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
+                            (utc_now_iso(), tok_id),
+                        )
+                    found_tok = (tok_id, tok_name, should_touch)
+                else:
+                    found_tok = None
+            if found_tok is not None:
+                tok_id, tok_name, touched = found_tok
+                if self.api_token_cache_ttl_s > 0.0:
+                    post_sig = self._db_stat_sig()
+                    with self._token_cache_lock:
+                        if touched:
+                            self._token_last_used_at[tok_id] = mono_now
+                        self._token_cache[token_hash] = (tok_id, tok_name, mono_now, post_sig)
+                elif touched:
+                    with self._token_cache_lock:
+                        self._token_last_used_at[tok_id] = mono_now
+                return (
+                    AuthPrincipal(
+                        authenticated=True,
+                        actor=f"token:{tok_name}",
+                        auth_method="api_token",
+                    ),
+                    200,
+                    "",
+                )
+            with self._token_cache_lock:
+                self._token_cache.pop(token_hash, None)
             return None, 403, "invalid bearer token"
 
         # 2. Browser session cookie

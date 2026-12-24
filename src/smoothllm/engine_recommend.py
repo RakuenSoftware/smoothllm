@@ -17,11 +17,55 @@ from smoothllm.adapters.base import (
     HostInventory,
     ModelRecord,
 )
+from smoothllm.adapters.radiance import resolve_rad_tune_db
 from smoothllm.scheduler import evaluate_admission
 from smoothllm.state import StateStore
 
 
 VALID_RECOMMEND_PREFERENCES = ("throughput", "latency", "efficiency", "long_context")
+
+
+def _recommend_placement(
+    *,
+    pool: list[str],
+    dev_map: dict[str, Any],
+    total_vram_needed: int,
+    max_num_seqs: int,
+    preference: str,
+) -> tuple[str, str]:
+    """Recommend single_device vs. replicas vs. tensor_parallel from measured placement rules.
+
+    Grounded in bare-metal vLLM 3-way placement measurements (docs/PERFORMANCE-PLAN.md §6.8):
+    when a model fits on a single card in a multi-GPU pool, N x single-card replicas behind
+    smoothllm-gateway's prefix-sticky replica_group beat TP=N on multi-user tail latency and
+    on-time answers/s; TP=N wins for single-stream latency (c=1) or when VRAM exceeds 1 card.
+    """
+    if len(pool) <= 1:
+        return "single_device", "Single device selected."
+    pool_devs = [dev_map[d] for d in pool if d in dev_map]
+    free_vrams = [d.free_vram_bytes for d in pool_devs if d.free_vram_bytes is not None]
+    single_card_fit = bool(
+        free_vrams
+        and len(free_vrams) == len(pool_devs)
+        and total_vram_needed > 0
+        and all(v >= total_vram_needed for v in free_vrams)
+    )
+    if single_card_fit and (preference != "latency" or max_num_seqs >= 2):
+        return (
+            "replicas",
+            f"Model + KV ({total_vram_needed // (1024 * 1024)} MiB) fits on a single GPU; "
+            f"{len(pool)}x single-card replicas behind a smoothllm-gateway replica_group eliminate "
+            "cross-GPU sync stalls and improve multi-user p99 TTFT.",
+        )
+    if single_card_fit and preference == "latency":
+        return (
+            "tensor_parallel",
+            "Model fits on one GPU, but latency preference favors TP across all cards for lowest single-stream decode latency.",
+        )
+    return (
+        "tensor_parallel",
+        "Model + KV exceeds single-card VRAM; span GPUs via tensor/expert parallelism.",
+    )
 
 
 def _benchmark_score(metrics: dict[str, Any], preference: str) -> float:
@@ -108,6 +152,37 @@ def recommend_engine_for_model(
         )
         evidence_status = "measured" if best_bench is not None else "no_measured_data"
 
+        pool_devs = [dev_map[d] for d in pool if d in dev_map]
+        has_amd_pool = any(d.vendor == "amd" for d in pool_devs)
+        eff_backend = str(spec.effective_config.get("backend") or "")
+        recommended_dpm_policy = (
+            "layer_split_high"
+            if (
+                adapter.engine_id == "llamacpp"
+                and has_amd_pool
+                and eff_backend == "vulkan"
+                and len(pool_devs) >= 2
+            )
+            else "compute_auto"
+        )
+        tune_db_action: str | None = None
+        if adapter.engine_id == "radiance" and has_amd_pool and pool_arches:
+            if not resolve_rad_tune_db(
+                arch=pool_arches[0],
+                radiance_home=install.details.get("radiance_home"),
+            ):
+                tune_db_action = (
+                    f"Run rad-tune for {pool_arches[0]} to populate "
+                    f"/var/lib/smoothllm/radiance/tune/{pool_arches[0]}.db (~6% measured throughput gain)."
+                )
+        placement_mode, placement_reason = _recommend_placement(
+            pool=pool,
+            dev_map=dev_map,
+            total_vram_needed=plan.total_vram_bytes,
+            max_num_seqs=max_num_seqs,
+            preference=preference,
+        )
+
         reasons: list[str] = []
         if not install.installed:
             reasons.append(f"{adapter.engine_id} is not installed")
@@ -126,6 +201,8 @@ def recommend_engine_for_model(
             )
         else:
             reasons.append("No measured local benchmark for this engine/model/hardware pair yet.")
+        if tune_db_action:
+            reasons.append(tune_db_action)
 
         candidates.append(
             {
@@ -140,6 +217,10 @@ def recommend_engine_for_model(
                 "measured_benchmark": best_bench,
                 "measured_decode_tok_s": measured_tok_s,
                 "preference_score": best_score,
+                "recommended_placement": placement_mode,
+                "placement_reason": placement_reason,
+                "recommended_dpm_policy": recommended_dpm_policy,
+                "recommended_tune_db_action": tune_db_action,
                 "aimee_native_supported": compat.aimee_native.supported,
                 "aimee_native_default_enabled": compat.aimee_native.default_enabled,
                 "required_packages": list(compat.required_packages),
@@ -176,6 +257,9 @@ def recommend_engine_for_model(
         "device_pool": pool,
         "hardware_arch": arch_sig or "unknown",
         "recommended_engine": selected["engine_id"] if selected else None,
+        "recommended_placement": selected["recommended_placement"] if selected else "single_device",
+        "recommended_dpm_policy": selected["recommended_dpm_policy"] if selected else "compute_auto",
+        "recommended_tune_db_action": selected["recommended_tune_db_action"] if selected else None,
         "evidence_status": selected["evidence_status"] if selected else "no_measured_data",
         "manual_override_applied": override_applied,
         "manual_override_error": override_error,

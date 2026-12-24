@@ -9,6 +9,7 @@ Implements ADR-0002 & ADR-0007 for llama.cpp (v1.2.0, GGML_BACKEND_DL=ON):
 
 from __future__ import annotations
 
+import os
 import struct
 import subprocess
 from pathlib import Path
@@ -47,12 +48,13 @@ from smoothllm.aimee import (
     build_aimee_native_bridge_spec,
     match_aimee_native_model,
 )
-from smoothllm.ram_banks import resolve_ram_bank_env
+from smoothllm.ram_banks import _expand_cpulist, probe_l3_domains, resolve_ram_bank_env
 
 DEFAULT_LLAMACPP_BIN = Path("/usr/bin/llama-server")
 DEFAULT_LLAMACPP_PLUGIN_DIR = Path("/usr/lib/smoothllm/llamacpp")
 
 VALID_LLAMACPP_KV_DTYPES = ("f32", "f16", "bf16", "q8_0", "q4_0")
+VALID_LLAMACPP_SPLIT_MODES = ("none", "layer", "row")
 SUPPORTED_LLAMACPP_OPTIONS = (
     "max_tokens_per_seq",
     "max_num_seqs",
@@ -62,9 +64,132 @@ SUPPORTED_LLAMACPP_OPTIONS = (
     "n_gpu_layers",
     "flash_attn",
     "threads",
+    "threads_batch",
+    "split_mode",
+    "tensor_split",
+    "batch_size",
+    "ubatch_size",
+    "cache_reuse",
+    "n_cpu_moe",
+    "no_mmap",
+    "mlock",
+    "cont_batching",
+    "spec_draft_model",
     "ram_banks",
+    "replica_group",
     "aimee_native",
 )
+
+
+def _read_sysfs_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _probe_physical_core_count(root: Path = Path("/")) -> int:
+    cpu_dir = root / "sys/devices/system/cpu"
+    seen_cores: set[tuple[str, str]] = set()
+    if cpu_dir.is_dir():
+        for entry in cpu_dir.glob("cpu[0-9]*"):
+            if not entry.name[3:].isdigit():
+                continue
+            pkg = _read_sysfs_text(entry / "topology/physical_package_id")
+            core = _read_sysfs_text(entry / "topology/core_id")
+            if pkg is not None and core is not None:
+                seen_cores.add((pkg, core))
+    if seen_cores:
+        return len(seen_cores)
+    return max(1, (os.cpu_count() or 4) // 2)
+
+
+def choose_llamacpp_threads(
+    *,
+    root: Path = Path("/"),
+    gpu_offloaded: bool = True,
+) -> tuple[int, int]:
+    """Select topology-aware (-t, -tb) defaults for llama-server.
+
+    Grounded in bare-metal measurements (docs/PERFORMANCE-PLAN.md §6.12 & docs/CPU-REQUESTS.md):
+    - Intel hybrid P+E CPUs: unpinned -t capped at min(16, P-core logical count) beats
+      static P-core pinning (+44.6% pp128) and avoids E-core barrier stalls (-t 20..28).
+    - Matching -tb == -t cuts two-request CPU latency by ~30% vs. undersized -tb.
+    """
+    p_raw = _read_sysfs_text(root / "sys/devices/cpu_core/cpus")
+    e_raw = _read_sysfs_text(root / "sys/devices/cpu_atom/cpus")
+    if p_raw and e_raw:
+        p_cpus = _expand_cpulist(p_raw)
+        if p_cpus:
+            t = max(2, min(16, len(p_cpus)))
+            return t, t
+
+    phys = _probe_physical_core_count(root)
+    l3_domains = probe_l3_domains(root)
+    if gpu_offloaded:
+        # Keep host dispatch snappy without oversubscribing memory/OS threads
+        t = max(4, min(16, phys))
+        if l3_domains and len(l3_domains) >= 4 and len(l3_domains) <= 16:
+            t = max(len(l3_domains), min(16, phys // 2))
+    else:
+        t = max(2, min(32, phys))
+    return t, t
+
+
+def _resolve_visible_device_env(
+    *,
+    device_pool: tuple[str, ...],
+    host: HostInventory,
+    backend: str | None,
+    installed_backends: tuple[str, ...],
+) -> tuple[dict[str, str], str]:
+    """Map canonical PCI BDF device_pool entries to unit-scoped visible-device env vars."""
+    if not device_pool or not host.devices:
+        return {}, (backend or "cpu")
+
+    by_id = host.devices_by_id()
+    pool_devs = [by_id[did] for did in device_pool if did in by_id]
+    if not pool_devs:
+        return {}, (backend or "cpu")
+
+    vendors = {d.vendor for d in pool_devs}
+    eff_backend = backend
+    if not eff_backend:
+        if vendors == {"nvidia"} and "cuda" in installed_backends:
+            eff_backend = "cuda"
+        elif vendors == {"amd"} and "hip" in installed_backends:
+            eff_backend = "hip"
+        elif "vulkan" in installed_backends:
+            eff_backend = "vulkan"
+        elif vendors == {"amd"}:
+            eff_backend = "hip"
+        elif vendors == {"nvidia"}:
+            eff_backend = "cuda"
+        else:
+            eff_backend = "cpu"
+
+    if eff_backend == "cpu":
+        return {}, "cpu"
+
+    env: dict[str, str] = {}
+    if eff_backend == "hip":
+        amd_order = [d.device_id for d in host.devices if d.vendor == "amd"]
+        indices = [str(amd_order.index(d.device_id)) for d in pool_devs if d.device_id in amd_order]
+        if indices:
+            joined = ",".join(indices)
+            env["HIP_VISIBLE_DEVICES"] = joined
+            env["ROCR_VISIBLE_DEVICES"] = joined
+    elif eff_backend == "cuda":
+        nv_order = [d.device_id for d in host.devices if d.vendor == "nvidia"]
+        indices = [str(nv_order.index(d.device_id)) for d in pool_devs if d.device_id in nv_order]
+        if indices:
+            env["CUDA_VISIBLE_DEVICES"] = ",".join(indices)
+    elif eff_backend == "vulkan":
+        all_gpu_order = [d.device_id for d in host.devices if d.vendor in ("amd", "nvidia", "intel")]
+        indices = [str(all_gpu_order.index(d.device_id)) for d in pool_devs if d.device_id in all_gpu_order]
+        if indices:
+            env["GGML_VK_VISIBLE_DEVICES"] = ",".join(indices)
+    return env, eff_backend
 
 _GGUF_MAGIC = b"GGUF"
 _GGUF_TYPE_FORMATS: dict[int, str] = {
@@ -498,6 +623,51 @@ class LlamaCppAdapter:
                 )
             )
 
+        if "split_mode" in intent.extra_options:
+            sm = str(intent.extra_options["split_mode"]).lower()
+            if sm not in VALID_LLAMACPP_SPLIT_MODES:
+                issues.append(
+                    ValidationIssue(
+                        code="invalid_option_value",
+                        field="split_mode",
+                        message=f"Invalid llama.cpp split_mode {sm!r}",
+                        alternatives=VALID_LLAMACPP_SPLIT_MODES,
+                    )
+                )
+
+        tensor_split_csv: str | None = None
+        if "tensor_split" in intent.extra_options:
+            raw_ts = intent.extra_options["tensor_split"]
+            parts = (
+                [str(x).strip() for x in raw_ts]
+                if isinstance(raw_ts, (list, tuple))
+                else [p.strip() for p in str(raw_ts).split(",") if p.strip()]
+            )
+            try:
+                vals = [float(p) for p in parts]
+                if not vals or any(v < 0 for v in vals) or sum(vals) <= 0:
+                    raise ValueError("must contain positive proportions")
+                tensor_split_csv = ",".join(f"{v:g}" for v in vals)
+            except (TypeError, ValueError):
+                issues.append(
+                    ValidationIssue(
+                        code="invalid_option_value",
+                        field="tensor_split",
+                        message=f"Invalid llama.cpp tensor_split {raw_ts!r}; expected positive comma-separated ratios",
+                    )
+                )
+
+        if intent.speculative_method and intent.speculative_method.lower() == "draft":
+            draft_model = str(intent.extra_options.get("spec_draft_model") or "").strip()
+            if not draft_model:
+                issues.append(
+                    ValidationIssue(
+                        code="missing_draft_model",
+                        field="spec_draft_model",
+                        message="speculative_method='draft' requires spec_draft_model path",
+                    )
+                )
+
         if plan.aimee_native_policy.enabled and not plan.aimee_native_match.supported:
             issues.append(
                 ValidationIssue(
@@ -507,6 +677,27 @@ class LlamaCppAdapter:
                     alternatives=("Set aimee_native.enabled=false for standard inference",),
                 )
             )
+
+        vis_env, effective_backend = _resolve_visible_device_env(
+            device_pool=intent.device_pool,
+            host=host,
+            backend=intent.backend,
+            installed_backends=install.backends,
+        )
+        by_id = host.devices_by_id()
+        pool_devs = (
+            [by_id[did] for did in intent.device_pool if did in by_id]
+            if intent.device_pool
+            else list(host.devices)
+        )
+        gpu_offloaded = effective_backend != "cpu" and bool(pool_devs)
+        auto_t, auto_tb = choose_llamacpp_threads(gpu_offloaded=gpu_offloaded)
+        eff_threads = int(intent.extra_options["threads"]) if "threads" in intent.extra_options else auto_t
+        eff_threads_batch = (
+            int(intent.extra_options["threads_batch"])
+            if "threads_batch" in intent.extra_options
+            else eff_threads
+        )
 
         total_ctx = intent.max_tokens_per_seq * intent.max_num_seqs
         argv = [
@@ -525,16 +716,44 @@ class LlamaCppAdapter:
             intent.kv_cache_dtype.lower(),
             "--cache-type-v",
             intent.kv_cache_dtype.lower(),
+            "-t",
+            str(eff_threads),
+            "-tb",
+            str(eff_threads_batch),
         ]
         if intent.extra_options.get("flash_attn", True):
             argv.append("--flash-attn")
-        if "threads" in intent.extra_options:
-            argv.extend(["-t", str(int(intent.extra_options["threads"]))])
         if "n_gpu_layers" in intent.extra_options:
             argv.extend(["-ngl", str(int(intent.extra_options["n_gpu_layers"]))])
+        elif gpu_offloaded:
+            argv.extend(["-ngl", "999"])
+        if "split_mode" in intent.extra_options:
+            argv.extend(["-sm", str(intent.extra_options["split_mode"]).lower()])
+        elif len(pool_devs) >= 2 and gpu_offloaded:
+            argv.extend(["-sm", "layer"])
+        if tensor_split_csv:
+            argv.extend(["-ts", tensor_split_csv])
+        if "batch_size" in intent.extra_options:
+            argv.extend(["-b", str(int(intent.extra_options["batch_size"]))])
+        if "ubatch_size" in intent.extra_options:
+            argv.extend(["-ub", str(int(intent.extra_options["ubatch_size"]))])
+        if "cache_reuse" in intent.extra_options:
+            argv.extend(["--cache-reuse", str(int(intent.extra_options["cache_reuse"]))])
+        if "n_cpu_moe" in intent.extra_options:
+            argv.extend(["--n-cpu-moe", str(int(intent.extra_options["n_cpu_moe"]))])
+        if intent.extra_options.get("no_mmap"):
+            argv.append("--no-mmap")
+        if intent.extra_options.get("mlock"):
+            argv.append("--mlock")
+        if "cont_batching" in intent.extra_options:
+            argv.append("--cont-batching" if intent.extra_options["cont_batching"] else "--no-cont-batching")
         if intent.speculative_method and intent.speculative_method.lower() == "ngram":
             argv.append("--lookup-ngram-min")
             argv.append("3")
+        elif intent.speculative_method and intent.speculative_method.lower() == "draft":
+            draft_path = str(intent.extra_options.get("spec_draft_model") or "").strip()
+            if draft_path:
+                argv.extend(["-md", draft_path])
 
         slot_save_dir: Path | None = None
         bridge_spec: dict[str, Any] | None = None
@@ -551,7 +770,11 @@ class LlamaCppAdapter:
                 slot_save_dir=slot_save_dir,
             )
 
-        env: dict[str, str] = {"GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir)}
+        env: dict[str, str] = {
+            "GGML_BACKEND_SEARCH_PATH": str(self.plugin_dir),
+            "MALLOC_ARENA_MAX": "2",
+        }
+        env.update(vis_env)
         ram_plan, ram_env, ram_err = resolve_ram_bank_env(
             intent.extra_options, total_bytes=plan.host_ram_bytes
         )
@@ -560,28 +783,39 @@ class LlamaCppAdapter:
         else:
             env.update(ram_env)
 
+        has_amd_device = any(d.vendor == "amd" for d in pool_devs)
+        if has_amd_device and effective_backend == "hip":
+            env["GPU_MAX_ALLOC_PERCENT"] = "100"
+            env["GPU_MAX_HEAP_SIZE"] = "100"
+            if host.therock_root.is_dir():
+                env["LD_LIBRARY_PATH"] = f"{host.therock_root}/lib:{host.therock_root}/lib64"
+                env["ROCM_PATH"] = str(host.therock_root)
+
+        eff_split = str(intent.extra_options.get("split_mode") or ("layer" if len(pool_devs) >= 2 and gpu_offloaded else "none")).lower()
+        recommended_dpm = (
+            "layer_split_high"
+            if (has_amd_device and effective_backend == "vulkan" and len(pool_devs) >= 2 and eff_split == "layer")
+            else "compute_auto"
+        )
+
         effective = {
             "engine": "llamacpp",
+            "backend": effective_backend,
             "per_slot_context": intent.max_tokens_per_seq,
             "max_num_seqs": intent.max_num_seqs,
             "total_context_c_flag": total_ctx,
             "kv_cache_dtype": intent.kv_cache_dtype.lower(),
+            "threads": eff_threads,
+            "threads_batch": eff_threads_batch,
+            "split_mode": eff_split,
             "device_pool": list(intent.device_pool),
+            "visible_devices_env": vis_env,
+            "recommended_dpm_policy": recommended_dpm,
             "slot_save_path": str(slot_save_dir) if slot_save_dir else None,
             "aimee_native_enabled": bool(bridge_spec),
             "ram_banks": ram_plan["ram_banks"] if ram_plan else None,
+            "replica_group": str(intent.extra_options.get("replica_group") or "").strip() or None,
         }
-
-        by_id = host.devices_by_id()
-        pool_devs = (
-            [by_id[did] for did in intent.device_pool if did in by_id]
-            if intent.device_pool
-            else list(host.devices)
-        )
-        has_amd_device = any(d.vendor == "amd" for d in pool_devs)
-        if has_amd_device and "hip" in install.backends and host.therock_root.is_dir():
-            env["LD_LIBRARY_PATH"] = f"{host.therock_root}/lib:{host.therock_root}/lib64"
-            env["ROCM_PATH"] = str(host.therock_root)
 
         return RenderedLaunchSpec(
             valid=len(issues) == 0,

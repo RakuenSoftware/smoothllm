@@ -1558,6 +1558,39 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        # Generate/refresh smooth-radiance architecture kernel tuning DB via rad-tune
+        if path == "/api/v1/engines/radiance/tune":
+            dry_run = bool(body.get("dry_run", False))
+            arch = str(body.get("arch") or "").strip().lower()
+            if not arch:
+                host = self.server.current_host_inventory()
+                arch = next((str(d.arch).lower() for d in host.devices if d.vendor == "amd" and d.arch), "")
+            if not arch:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "No AMD GPU architecture detected; pass explicit 'arch' (e.g. 'gfx1100')."},
+                )
+                return
+            if not self.server.hostctl.is_available():
+                from smoothllm.adapters.radiance import plan_rad_tune_command
+
+                try:
+                    plan = plan_rad_tune_command(arch=arch)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "dry_run": True, "hostctl_available": False, **plan},
+                )
+                return
+            res = self.server.hostctl.call({"action": "rad_tune", "arch": arch, "dry_run": dry_run})
+            self._send_json(
+                HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR,
+                res,
+            )
+            return
+
         # Engine package + config atomic rollback from SQLite snapshot (ADR-0003 §3)
         if path.startswith("/api/v1/engines/") and path.endswith("/rollback"):
             eng_id = path[len("/api/v1/engines/") : -len("/rollback")].strip("/")

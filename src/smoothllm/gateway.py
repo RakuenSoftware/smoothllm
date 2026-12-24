@@ -12,6 +12,7 @@ contends with management operations. Features:
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import re
@@ -38,10 +39,32 @@ DEFAULT_QUEUE_TIMEOUT_S = 15.0
 DEFAULT_UPSTREAM_TIMEOUT_S = 900.0
 DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 DEFAULT_ROUTE_CACHE_TTL_S = 1.5
+DEFAULT_LISTEN_BACKLOG = 128
 FAST_JSON_SCAN_THRESHOLD_BYTES = 65536
+REPLICA_AFFINITY_MAX_LOAD_SKEW = 1
 
 _MODEL_FIELD_RE = re.compile(rb'"model"\s*:\s*"([^"\\]{1,256})"')
 _STREAM_FIELD_RE = re.compile(rb'"stream"\s*:\s*(true|false)')
+_PREFIX_FIELD_RE = re.compile(rb'"(?:messages|prompt)"\s*:\s*')
+
+
+def _extract_affinity_key(headers: Any, raw_body: bytes) -> str | None:
+    """Compute a lightweight session/prefix affinity key for KV-cache-friendly replica routing."""
+    session_hdr = _sanitize_header_value(headers.get("X-SmoothLLM-Session"))
+    if session_hdr:
+        return f"sess:{session_hdr}"
+    ws = _sanitize_header_value(headers.get("X-Aimee-Workspace"))
+    proj = _sanitize_header_value(headers.get("X-Aimee-Project"))
+    if ws or proj:
+        return f"aimee:{ws or ''}:{proj or ''}"
+    # Fast byte-slice prefix scan without full JSON parsing (keeps large contexts zero-copy)
+    head = raw_body[:4096]
+    m = _PREFIX_FIELD_RE.search(head)
+    if m is not None:
+        snippet = head[m.end() : m.end() + 512]
+        if snippet:
+            return f"pfx:{hashlib.blake2b(snippet, digest_size=8).hexdigest()}"
+    return None
 
 
 def _extract_route_fields(raw_body: bytes) -> tuple[str | None, bool, bool]:
@@ -171,6 +194,7 @@ def resolve_deployment_route(dep: dict[str, Any]) -> dict[str, Any]:
     return {
         "deployment_id": str(dep["id"]),
         "alias": str(dep["alias"]),
+        "replica_group": str(cfg.get("replica_group") or "").strip(),
         "engine": str(dep["engine"]),
         "readiness": str(rt.get("readiness") or "stopped"),
         "aimee_native_enabled": an_enabled,
@@ -231,6 +255,7 @@ class _BackpressureGate:
 class SmoothLLMGatewayServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = DEFAULT_LISTEN_BACKLOG
 
     def __init__(self, config: GatewayConfig) -> None:
         self.config = config
@@ -245,7 +270,22 @@ class SmoothLLMGatewayServer(ThreadingHTTPServer):
         self._route_lock = threading.Lock()
         self._route_cache: list[dict[str, Any]] | None = None
         self._route_cache_at: float = 0.0
+        self._dep_load_lock = threading.Lock()
+        self._dep_in_flight: dict[str, int] = defaultdict(int)
+        self._rr_counter = 0
         super().__init__((config.host, config.port), _GatewayRequestHandler)
+
+    def acquire_deployment(self, deployment_id: str) -> None:
+        with self._dep_load_lock:
+            self._dep_in_flight[deployment_id] += 1
+
+    def release_deployment(self, deployment_id: str) -> None:
+        with self._dep_load_lock:
+            cur = self._dep_in_flight.get(deployment_id, 0)
+            if cur <= 1:
+                self._dep_in_flight.pop(deployment_id, None)
+            else:
+                self._dep_in_flight[deployment_id] = cur - 1
 
     def server_close(self) -> None:
         self.upstream_pool.close_all()
@@ -270,19 +310,46 @@ class SmoothLLMGatewayServer(ThreadingHTTPServer):
                 self._route_cache_at = now
         return routes
 
-    def find_route(self, model_name: str | None) -> dict[str, Any] | None:
+    def select_route(
+        self,
+        model_name: str | None,
+        *,
+        affinity_key: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Select a direct route or a prefix-sticky/least-loaded member of a replica_group."""
         routes = self.list_routes()
         if model_name:
             for r in routes:
                 if r["alias"] == model_name or r["deployment_id"] == model_name:
                     return r
-            return None
+            pool = [r for r in routes if r.get("replica_group") == model_name]
+            if not pool:
+                return None
+            ready_pool = [r for r in pool if r["readiness"] == "ready"]
+            candidates = sorted(ready_pool or pool, key=lambda item: item["deployment_id"])
+            if len(candidates) == 1:
+                return candidates[0]
+            with self._dep_load_lock:
+                loads = [self._dep_in_flight.get(c["deployment_id"], 0) for c in candidates]
+                min_load = min(loads)
+                if affinity_key:
+                    digest = hashlib.blake2b(affinity_key.encode("utf-8"), digest_size=8).digest()
+                    pref_idx = int.from_bytes(digest, "big") % len(candidates)
+                    if loads[pref_idx] <= min_load + REPLICA_AFFINITY_MAX_LOAD_SKEW:
+                        return candidates[pref_idx]
+                least_indices = [i for i, ld in enumerate(loads) if ld == min_load]
+                chosen_idx = least_indices[self._rr_counter % len(least_indices)]
+                self._rr_counter += 1
+                return candidates[chosen_idx]
         ready = [r for r in routes if r["readiness"] == "ready"]
         if len(ready) == 1:
             return ready[0]
         if len(routes) == 1:
             return routes[0]
         return None
+
+    def find_route(self, model_name: str | None) -> dict[str, Any] | None:
+        return self.select_route(model_name)
 
 
 class _GatewayRequestHandler(BaseHTTPRequestHandler):
@@ -372,20 +439,44 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/v1/models":
             routes = self.server.list_routes()
-            data = [
-                {
-                    "id": r["alias"],
-                    "object": "model",
-                    "owned_by": f"smoothllm:{r['engine']}",
-                    "smoothllm": {
-                        "deployment_id": r["deployment_id"],
-                        "engine": r["engine"],
-                        "readiness": r["readiness"],
-                        "aimee_native_enabled": r["aimee_native_enabled"],
-                    },
-                }
-                for r in routes
-            ]
+            seen_ids: set[str] = set()
+            data = []
+            groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for r in routes:
+                seen_ids.add(r["alias"])
+                if r.get("replica_group"):
+                    groups[r["replica_group"]].append(r)
+                data.append(
+                    {
+                        "id": r["alias"],
+                        "object": "model",
+                        "owned_by": f"smoothllm:{r['engine']}",
+                        "smoothllm": {
+                            "deployment_id": r["deployment_id"],
+                            "engine": r["engine"],
+                            "readiness": r["readiness"],
+                            "aimee_native_enabled": r["aimee_native_enabled"],
+                            "replica_group": r.get("replica_group") or None,
+                        },
+                    }
+                )
+            for grp_name, members in sorted(groups.items()):
+                if grp_name in seen_ids:
+                    continue
+                ready_count = sum(1 for m in members if m["readiness"] == "ready")
+                data.append(
+                    {
+                        "id": grp_name,
+                        "object": "model",
+                        "owned_by": f"smoothllm:replica_group:{members[0]['engine']}",
+                        "smoothllm": {
+                            "replica_group": grp_name,
+                            "replicas": [m["deployment_id"] for m in members],
+                            "ready_replicas": ready_count,
+                            "readiness": "ready" if ready_count > 0 else "stopped",
+                        },
+                    }
+                )
             self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
             return
 
@@ -419,13 +510,17 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             self._send_openai_error(HTTPStatus.BAD_REQUEST, "Request body must be a valid UTF-8 JSON object")
             return
 
-        route = self.server.find_route(model_name)
+        affinity_key = _extract_affinity_key(self.headers, raw_body)
+        route = self.server.select_route(model_name, affinity_key=affinity_key)
         if route is None:
             # Refresh route cache once on miss in case a deployment was just added
             self.server.invalidate_route_cache()
-            route = self.server.find_route(model_name)
+            route = self.server.select_route(model_name, affinity_key=affinity_key)
         if route is None:
-            available = [r["alias"] for r in self.server.list_routes()]
+            routes = self.server.list_routes()
+            available = sorted(
+                {r["alias"] for r in routes} | {r["replica_group"] for r in routes if r.get("replica_group")}
+            )
             self._send_openai_error(
                 HTTPStatus.NOT_FOUND,
                 f"Managed model alias {model_name!r} not found (available: {', '.join(available) or 'none'})",
@@ -455,7 +550,9 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
 
         conn: _NoDelayHTTPConnection | None = None
         target_port = int(route["target_port"])
+        dep_id = str(route["deployment_id"])
         reusable = False
+        self.server.acquire_deployment(dep_id)
         try:
             fwd_headers: dict[str, str] = {
                 "Content-Type": self.headers.get("Content-Type") or "application/json",
@@ -487,6 +584,10 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             content_type = resp.getheader("Content-Type") or "application/json"
             content_length = resp.getheader("Content-Length")
             resp_conn_hdr = (resp.getheader("Connection") or "").lower()
+            client_wants_close = (
+                (self.headers.get("Connection") or "").lower() == "close"
+                or self.request_version == "HTTP/1.0"
+            )
             is_streaming = (
                 req_stream
                 or "text/event-stream" in content_type.lower()
@@ -497,14 +598,16 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
-            self.send_header("X-SmoothLLM-Deployment", route["deployment_id"])
+            self.send_header("X-SmoothLLM-Deployment", dep_id)
             self.send_header("X-SmoothLLM-Aimee-Native", "true" if route["aimee_native_enabled"] else "false")
+            if route.get("replica_group"):
+                self.send_header("X-SmoothLLM-Replica-Group", str(route["replica_group"]))
 
             if is_streaming:
                 self.send_header("Transfer-Encoding", "chunked")
-                self.send_header("Connection", "close")
+                self.send_header("Connection", "close" if client_wants_close else "keep-alive")
                 self.end_headers()
-                self.close_connection = True
+                self.close_connection = client_wants_close
                 while True:
                     chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(4096)
                     if not chunk:
@@ -518,7 +621,9 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             else:
                 body = resp.read()
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close" if client_wants_close else "keep-alive")
                 self.end_headers()
+                self.close_connection = client_wants_close
                 self.wfile.write(body)
                 self.wfile.flush()
                 reusable = resp_conn_hdr != "close" and not resp.will_close
@@ -527,6 +632,7 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             reusable = False
         except (OSError, http.client.HTTPException) as exc:
+            self.close_connection = True
             reusable = False
             self._send_openai_error(
                 HTTPStatus.SERVICE_UNAVAILABLE,
@@ -543,6 +649,7 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                         conn.close()
                     except OSError:
                         pass
+            self.server.release_deployment(dep_id)
             self.server.gate.release()
 
 

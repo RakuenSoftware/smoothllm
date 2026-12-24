@@ -357,6 +357,18 @@ class TestHostCtl(unittest.TestCase):
         )
         self.assertTrue(res2["ok"])
 
+        # Allowlisted persistent ngram unit and rad_tune dry_run succeed
+        res_ngram = self.dispatcher.dispatch(
+            {"action": "systemctl", "subaction": "start", "unit": "smoothllm-radiance-ngram.service", "dry_run": True}
+        )
+        self.assertTrue(res_ngram["ok"])
+
+        rt = self.dispatcher.dispatch({"action": "rad_tune", "arch": "gfx1100", "dry_run": True})
+        self.assertTrue(rt["ok"])
+        self.assertEqual(rt["arch"], "gfx1100")
+        with self.assertRaises(ValueError):
+            self.dispatcher.dispatch({"action": "rad_tune", "arch": "gfx1100;id", "dry_run": True})
+
         # Non-allowlisted unit rejected
         with self.assertRaises(PermissionError):
             self.dispatcher.dispatch({"action": "systemctl", "subaction": "stop", "unit": "sshd.service"})

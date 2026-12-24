@@ -26,13 +26,19 @@ from pathlib import Path
 from typing import Any
 
 from smoothllm import __version__
+from smoothllm.adapters.radiance import DEFAULT_RADIANCE_TUNE_DIR, plan_rad_tune_command
 from smoothllm.aimee import (
     DEFAULT_AIMEE_CLI_BIN,
     DEFAULT_AIMEE_EMBEDDED_INSTALLER,
     DEFAULT_AIMEE_PROFILE_DIR,
     verify_mtls_profile_dir,
 )
-from smoothllm.gpu_power import apply_gpu_power_caps, restore_gpu_power_caps
+from smoothllm.gpu_power import (
+    apply_amd_overdrive_caps,
+    apply_gpu_power_caps,
+    restore_amd_overdrive_caps,
+    restore_gpu_power_caps,
+)
 from smoothllm.power import AMD_DPM_POLICIES, apply_amd_dpm_policy, restore_amd_dpm_state
 
 DEFAULT_HOSTCTL_SOCKET = Path("/run/smoothllm/hostctl.sock")
@@ -54,6 +60,7 @@ _EXACT_ALLOWED_UNITS = frozenset(
     {
         "smoothllm-aimee-server.service",
         "radiance.service",
+        "smoothllm-radiance-ngram.service",
         "smoothllm-sleepd.service",
         "smoothllm-gateway.service",
         "aimee-native-radiance.service",
@@ -403,6 +410,81 @@ class HostCtlDispatcher:
                     dry_run=dry_run,
                 )
             raise ValueError(f"unsupported gpu_power_cap subaction {subaction!r}")
+
+        if action == "amd_overdrive":
+            subaction = str(request.get("subaction") or "")
+            state_path = self.config.system_root / "run/smoothllm/gpu-od-state.json"
+            if subaction == "restore":
+                raw_targets = request.get("targets")
+                targets = (
+                    [str(t) for t in raw_targets if str(t).strip()]
+                    if isinstance(raw_targets, list)
+                    else None
+                )
+                return restore_amd_overdrive_caps(
+                    targets=targets,
+                    root=self.config.system_root,
+                    state_path=state_path,
+                    dry_run=dry_run,
+                )
+            if subaction == "set":
+                raw_od = request.get("od_caps")
+                if not isinstance(raw_od, dict) or not raw_od:
+                    raise ValueError("amd_overdrive 'set' requires a non-empty 'od_caps' mapping")
+                parsed_od: dict[str, dict[str, int]] = {}
+                for sel, spec in raw_od.items():
+                    if not isinstance(spec, dict):
+                        raise ValueError(f"amd_overdrive spec for {sel!r} must be an object")
+                    entry: dict[str, int] = {}
+                    if "max_sclk_mhz" in spec and spec["max_sclk_mhz"] is not None:
+                        entry["max_sclk_mhz"] = int(spec["max_sclk_mhz"])
+                    if "voltage_offset_mv" in spec and spec["voltage_offset_mv"] is not None:
+                        entry["voltage_offset_mv"] = int(spec["voltage_offset_mv"])
+                    parsed_od[str(sel)] = entry
+                return apply_amd_overdrive_caps(
+                    parsed_od,
+                    root=self.config.system_root,
+                    state_path=state_path,
+                    dry_run=dry_run,
+                )
+            raise ValueError(f"unsupported amd_overdrive subaction {subaction!r}")
+
+        if action == "rad_tune":
+            arch = str(request.get("arch") or "").strip().lower()
+            _reject_shell_meta(arch, "arch")
+            tune_dir = self.config.system_root / str(DEFAULT_RADIANCE_TUNE_DIR).lstrip("/")
+            plan = plan_rad_tune_command(
+                arch=arch,
+                tune_dir=tune_dir,
+            )
+            if dry_run:
+                return {"ok": True, "dry_run": True, **plan}
+            if not plan["installed"]:
+                return {
+                    "ok": False,
+                    "error": f"rad-tune binary not found at {plan['binary']}",
+                    **plan,
+                }
+            tune_dir.mkdir(parents=True, exist_ok=True)
+            out_path = Path(plan["output_db"])
+            tmp_path = tune_dir / f".{arch}.db.tmp"
+            argv = [plan["binary"], "--output", str(tmp_path)]
+            rc, out, err = _run_exec(argv, timeout=600.0, env_extra=plan["env"])
+            if rc == 0 and tmp_path.is_file():
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, out_path)
+            else:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return {
+                "ok": rc == 0 and out_path.is_file(),
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
+                **plan,
+            }
 
         if action == "apt":
             sub = str(request.get("subaction") or "")

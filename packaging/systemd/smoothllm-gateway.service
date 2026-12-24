@@ -16,6 +16,7 @@ EnvironmentFile=-/etc/default/smoothllm-gateway
 ExecStart=/usr/bin/smoothllm-gateway --host ${SMOOTHLLM_GATEWAY_HOST} --port ${SMOOTHLLM_GATEWAY_PORT} --state-db ${SMOOTHLLM_STATE_DB} $SMOOTHLLM_GATEWAY_EXTRA_ARGS
 Restart=on-failure
 RestartSec=3
+LimitNOFILE=65536
 
 NoNewPrivileges=yes
 PrivateTmp=yes

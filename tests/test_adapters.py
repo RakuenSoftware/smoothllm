@@ -451,6 +451,115 @@ class TestEngineAdapters(unittest.TestCase):
             self.assertEqual(spec.env.get("ROCM_PATH"), str(host.therock_root))
             self.assertIn("load-workers: 16", spec.config_files["radiance.yaml"])
 
+    def test_llamacpp_device_pinning_threads_moe_options_and_vulkan_dpm(self) -> None:
+        from smoothllm.adapters import choose_llamacpp_threads, plan_rad_tune_command
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # Mock Intel hybrid P+E sysfs (16 P-core logical CPUs + 12 E-cores)
+            (t / "sys/devices/cpu_core").mkdir(parents=True)
+            (t / "sys/devices/cpu_atom").mkdir(parents=True)
+            (t / "sys/devices/cpu_core/cpus").write_text("0-15\n", encoding="utf-8")
+            (t / "sys/devices/cpu_atom/cpus").write_text("16-27\n", encoding="utf-8")
+            ht, htb = choose_llamacpp_threads(root=t, gpu_offloaded=False)
+            self.assertEqual((ht, htb), (16, 16))
+
+            bin_path = t / "llama-server"
+            bin_path.write_text("#!/bin/sh\necho b1\n", encoding="utf-8")
+            pdir = t / "plugins"
+            pdir.mkdir()
+            (pdir / "libggml-hip.so").write_bytes(b"so")
+            (pdir / "libggml-vulkan.so").write_bytes(b"so")
+            (pdir / "libggml-cuda.so").write_bytes(b"so")
+
+            host = self._dual_xtx_plus_mi50_host(t, therock=True)
+            adapter = LlamaCppAdapter(binary_path=bin_path, plugin_dir=pdir, slots_root=t / "slots")
+            install = adapter.probe_installation(host)
+            model = ModelRecord(
+                id="mdl-moe",
+                name="Qwen4 35B",
+                local_path=str(t / "qwen4.gguf"),
+                size_bytes=20 * 1024**3,
+                format="gguf",
+            )
+
+            # Single AMD GPU pinned to second card (index 1) on HIP
+            hip_intent = DeploymentIntent(
+                deployment_id="dep-hip-card1",
+                alias="moe-card1",
+                engine_id="llamacpp",
+                model_id=model.id,
+                device_pool=("0000:c4:00.0",),
+                backend="hip",
+                extra_options={
+                    "n_cpu_moe": 8,
+                    "batch_size": 2048,
+                    "ubatch_size": 512,
+                    "cache_reuse": 256,
+                    "cont_batching": True,
+                    "replica_group": "moe-pool",
+                },
+            )
+            plan = adapter.estimate_resources(hip_intent, model, host)
+            spec = adapter.validate_and_render(hip_intent, model, plan, install, host)
+            self.assertTrue(spec.valid, msg=str(spec.issues))
+            self.assertEqual(spec.env.get("HIP_VISIBLE_DEVICES"), "1")
+            self.assertEqual(spec.env.get("ROCR_VISIBLE_DEVICES"), "1")
+            self.assertEqual(spec.env.get("MALLOC_ARENA_MAX"), "2")
+            self.assertEqual(spec.env.get("GPU_MAX_ALLOC_PERCENT"), "100")
+            self.assertNotIn("HSA_OVERRIDE_GFX_VERSION", spec.env)
+            self.assertIn("-ngl", spec.argv)
+            self.assertIn("-t", spec.argv)
+            self.assertIn("-tb", spec.argv)
+            self.assertIn("--n-cpu-moe", spec.argv)
+            self.assertIn("--cache-reuse", spec.argv)
+            self.assertEqual(spec.effective_config["recommended_dpm_policy"], "compute_auto")
+            self.assertEqual(spec.effective_config["replica_group"], "moe-pool")
+
+            # Dual AMD GPU Vulkan layer-split recommends layer_split_high (+59% measured win)
+            vk_intent = DeploymentIntent(
+                deployment_id="dep-vk-dual",
+                alias="moe-vk",
+                engine_id="llamacpp",
+                model_id=model.id,
+                device_pool=("0000:c3:00.0", "0000:c4:00.0"),
+                backend="vulkan",
+                extra_options={"split_mode": "layer", "tensor_split": [1, 1]},
+            )
+            vk_spec = adapter.validate_and_render(vk_intent, model, plan, install, host)
+            self.assertTrue(vk_spec.valid, msg=str(vk_spec.issues))
+            self.assertEqual(vk_spec.env.get("GGML_VK_VISIBLE_DEVICES"), "0,1")
+            self.assertIn("-sm", vk_spec.argv)
+            self.assertIn("-ts", vk_spec.argv)
+            self.assertEqual(vk_spec.effective_config["recommended_dpm_policy"], "layer_split_high")
+
+            # Invalid split_mode and missing draft model must be rejected
+            bad = DeploymentIntent(
+                deployment_id="dep-bad-sm",
+                alias="bad-sm",
+                engine_id="llamacpp",
+                model_id=model.id,
+                device_pool=("0000:c3:00.0",),
+                speculative_method="draft",
+                extra_options={"split_mode": "bogus", "tensor_split": "-1,2"},
+            )
+            bad_spec = adapter.validate_and_render(bad, model, plan, install, host)
+            self.assertFalse(bad_spec.valid)
+            codes = {i.code for i in bad_spec.issues}
+            self.assertIn("invalid_option_value", codes)
+            self.assertIn("missing_draft_model", codes)
+
+            # plan_rad_tune_command scopes TheRock without HSA spoofing
+            rt_plan = plan_rad_tune_command(
+                arch="gfx1100",
+                tune_dir=t / "tune",
+                therock_root=host.therock_root,
+            )
+            self.assertEqual(rt_plan["arch"], "gfx1100")
+            self.assertTrue(rt_plan["output_db"].endswith("gfx1100.db"))
+            self.assertEqual(rt_plan["env"].get("ROCM_PATH"), str(host.therock_root))
+            self.assertNotIn("HSA_OVERRIDE_GFX_VERSION", rt_plan["env"])
+
 
 if __name__ == "__main__":
     unittest.main()
