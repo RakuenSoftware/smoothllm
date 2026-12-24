@@ -102,14 +102,40 @@ def _configure_stream_socket(sock: socket.socket, timeout_s: float | None) -> so
     return sock
 
 
-def _pipe_socket(src: socket.socket, dst: socket.socket) -> None:
+def _pipe_socket(
+    src: socket.socket,
+    dst: socket.socket,
+    last_activity: list[float] | None = None,
+    idle_timeout_s: float | None = None,
+    done_event: threading.Event | None = None,
+) -> None:
     aborted = False
+    if done_event is not None or (idle_timeout_s is not None and idle_timeout_s > 0):
+        poll_s = min(0.25, idle_timeout_s) if (idle_timeout_s is not None and idle_timeout_s > 0) else 0.25
+        try:
+            src.settimeout(poll_s)
+        except OSError:
+            pass
     try:
         while True:
-            data = src.recv(65536)
+            try:
+                data = src.recv(65536)
+            except TimeoutError:
+                if done_event is not None and done_event.is_set():
+                    break
+                if idle_timeout_s is None:
+                    continue
+                if last_activity is not None and (time.monotonic() - last_activity[0]) < idle_timeout_s:
+                    continue
+                aborted = True
+                break
             if not data:
                 break
+            if last_activity is not None:
+                last_activity[0] = time.monotonic()
             dst.sendall(data)
+            if last_activity is not None:
+                last_activity[0] = time.monotonic()
     except OSError:
         aborted = True
     finally:
@@ -201,18 +227,30 @@ class _WakeProxyHandler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         client_sock: socket.socket = self.request
-        client_sock.settimeout(self.server.config.stream_timeout_s)
+        stream_timeout_s = self.server.config.stream_timeout_s
+        client_sock.settimeout(stream_timeout_s)
         try:
             upstream = self.server.ensure_target_connected()
         except (OSError, TimeoutError):
             return
+        last_activity = [time.monotonic()]
+        done_event = threading.Event()
         try:
-            t1 = threading.Thread(target=_pipe_socket, args=(client_sock, upstream), daemon=True)
-            t2 = threading.Thread(target=_pipe_socket, args=(upstream, client_sock), daemon=True)
+            t1 = threading.Thread(
+                target=_pipe_socket,
+                args=(client_sock, upstream, last_activity, stream_timeout_s, done_event),
+                daemon=True,
+            )
+            t2 = threading.Thread(
+                target=_pipe_socket,
+                args=(upstream, client_sock, last_activity, stream_timeout_s, done_event),
+                daemon=True,
+            )
             t1.start()
             t2.start()
-            t1.join()
             t2.join()
+            done_event.set()
+            t1.join()
         finally:
             try:
                 upstream.close()
