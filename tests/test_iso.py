@@ -19,7 +19,7 @@ class TestIsoWrapper(unittest.TestCase):
             check=True,
         )
         pkgs = set(proc.stdout.splitlines())
-        self.assertIn("linux-image-7.2.15-93-smoothkernel", pkgs)
+        self.assertIn("linux-image-7.4.0-96-smoothkernel", pkgs)
         self.assertIn("smoothllm-rocm-therock", pkgs)
         self.assertIn("smoothllm-rocm-therock-gfx1100", pkgs)
         self.assertIn("smoothllm-rocm-therock-gfx906", pkgs)
