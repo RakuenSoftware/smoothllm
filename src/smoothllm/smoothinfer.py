@@ -362,6 +362,11 @@ def validate_smoothinfer_config(cfg: dict[str, Any]) -> list[str]:
         if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 5:
             errors.append("field 'mtp' must be an integer between 0 and 5")
 
+    if "vram_reserve_mib" in cfg and cfg["vram_reserve_mib"] is not None:
+        v = cfg["vram_reserve_mib"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 65536:
+            errors.append("field 'vram_reserve_mib' must be an integer between 0 and 65536")
+
     if bool(cfg.get("prefill_devices")) != bool(cfg.get("decode_devices")):
         errors.append("disaggregated mode requires both 'prefill_devices' and 'decode_devices'")
 
@@ -461,6 +466,8 @@ def build_smoothinfer_service_argv_and_env(
         "CUDA_CACHE_MAXSIZE": "2147483648",
         **ram_env,
     }
+    if cfg.get("vram_reserve_mib") is not None:
+        env["SI_VRAM_RESERVE_MIB"] = str(int(cfg["vram_reserve_mib"]))
     if therock_root.is_dir():
         env["ROCM_PATH"] = str(therock_root)
         env["LD_LIBRARY_PATH"] = f"{therock_root}/lib:{therock_root}/lib64"

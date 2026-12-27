@@ -10,6 +10,7 @@ Implements ADR-0007:
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import shutil
 import stat
@@ -233,6 +234,21 @@ class AimeeNativeMatch:
         }
 
 
+def _validate_listen_host(raw: Any) -> str:
+    host = str(raw if raw is not None else "127.0.0.1").strip()
+    if not host:
+        return "127.0.0.1"
+    if host == "localhost":
+        return host
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError as exc:
+        raise ValueError(
+            f"aimee_native.listen_host must be an IP address or 'localhost', got {host!r}"
+        ) from exc
+
+
 @dataclass(frozen=True)
 class AimeeNativePolicy:
     enabled: bool = True
@@ -242,6 +258,7 @@ class AimeeNativePolicy:
     native_budget_tokens: int = DEFAULT_NATIVE_BUDGET_TOKENS
     warm_on_cold: bool = True
     ingest_conversations: bool = True
+    listen_host: str = "127.0.0.1"
     listen_port: int | None = None
     profile_dir: str = str(DEFAULT_AIMEE_PROFILE_DIR)
 
@@ -264,6 +281,7 @@ class AimeeNativePolicy:
         )
         if native_budget_tokens < 256 or native_budget_tokens > 131072:
             raise ValueError("aimee_native.native_budget_tokens must be between 256 and 131072")
+        listen_host = _validate_listen_host(data.get("listen_host", "127.0.0.1"))
         listen_port = data.get("listen_port")
         if listen_port is not None:
             listen_port = int(listen_port)
@@ -277,6 +295,7 @@ class AimeeNativePolicy:
             native_budget_tokens=native_budget_tokens,
             warm_on_cold=bool(data.get("warm_on_cold", True)),
             ingest_conversations=bool(data.get("ingest_conversations", True)),
+            listen_host=listen_host,
             listen_port=listen_port,
             profile_dir=str(data.get("profile_dir") or DEFAULT_AIMEE_PROFILE_DIR),
         )
@@ -290,6 +309,7 @@ class AimeeNativePolicy:
             "native_budget_tokens": self.native_budget_tokens,
             "warm_on_cold": self.warm_on_cold,
             "ingest_conversations": self.ingest_conversations,
+            "listen_host": self.listen_host,
             "listen_port": self.listen_port,
             "profile_dir": self.profile_dir,
         }
@@ -701,6 +721,10 @@ def build_aimee_native_bridge_spec(
         raise ValueError(f"unsupported aimee-native adapter_id {adapter_id!r}")
 
     listen_port = policy.listen_port if policy.listen_port is not None else default_aimee_native_port(upstream_port)
+    listen_host = _validate_listen_host(policy.listen_host)
+    listen_addr = f"[{listen_host}]:{listen_port}" if ":" in listen_host else f"{listen_host}:{listen_port}"
+    probe_host = "127.0.0.1" if listen_host in ("0.0.0.0", "::", "localhost") else listen_host
+    probe_url_host = f"[{probe_host}]" if ":" in probe_host else probe_host
     upstream_url = f"http://127.0.0.1:{upstream_port}"
 
     if engine_id == "radiance":
@@ -729,7 +753,7 @@ def build_aimee_native_bridge_spec(
         "--model",
         adapter_id,
         "--listen",
-        f"127.0.0.1:{listen_port}",
+        listen_addr,
         "--store",
         policy.store,
         "--limit-tokens",
@@ -752,8 +776,8 @@ def build_aimee_native_bridge_spec(
         "binds_to": f"smoothllm-deploy@{deployment_id}.service",
         "after": [f"smoothllm-deploy@{deployment_id}.service"],
         "stop_before_engine": True,
-        "listen_url": f"http://127.0.0.1:{listen_port}",
-        "health_url": f"http://127.0.0.1:{listen_port}/health",
+        "listen_url": f"http://{probe_url_host}:{listen_port}",
+        "health_url": f"http://{probe_url_host}:{listen_port}/health",
         "profile_dir": policy.profile_dir,
         "embedded_socket": str(embedded_socket),
         "local_transport": "unix",

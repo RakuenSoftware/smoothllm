@@ -517,5 +517,77 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
             self.assertEqual(by_name["smoothinfer-direct"]["endpoint"], "http://127.0.0.1:8000/v1")
 
 
+    def test_vram_reserve_listen_host_default_agent_upgrade_and_hip_packaging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            cfg_path = t / "smoothinfer.json"
+            env_path = t / "default/smoothinfer"
+            an_env_path = t / "default/aimee-native-smoothinfer"
+
+            res = configure_smoothinfer(
+                {
+                    "model": "/opt/bench/models/NemoChonk-Nano-95B-A7B-Preview",
+                    "alias": "nemochonk-nano-95b",
+                    "host": "0.0.0.0",
+                    "port": 8000,
+                    "kv_dtype": "f16",
+                    "max_seq_len": 65536,
+                    "max_kv_slots": 3,
+                    "vram_reserve_mib": 1280,
+                    "aimee_native": {
+                        "enabled": True,
+                        "listen_host": "0.0.0.0",
+                        "ingest_conversations": True,
+                    },
+                },
+                restart=False,
+                dry_run=False,
+                config_path=cfg_path,
+                env_path=env_path,
+                aimee_native_env_path=an_env_path,
+                therock_root=t / "no-therock",
+            )
+            self.assertTrue(res["ok"])
+            self.assertIn('SI_VRAM_RESERVE_MIB="1280"', env_path.read_text(encoding="utf-8"))
+            an_txt = an_env_path.read_text(encoding="utf-8")
+            self.assertIn("--listen 0.0.0.0:8001", an_txt)
+            self.assertEqual(res["aimee_native_bridge"]["health_url"], "http://127.0.0.1:8001/health")
+
+            with self.assertRaises(ValueError):
+                configure_smoothinfer(
+                    {"model": "/m.gguf", "vram_reserve_mib": -1},
+                    restart=False,
+                    dry_run=True,
+                )
+            with self.assertRaises(ValueError):
+                configure_smoothinfer(
+                    {"model": "/m.gguf", "alias": "nemochonk-nano-95b", "aimee_native": {"listen_host": "bad host"}},
+                    restart=False,
+                    dry_run=True,
+                )
+
+            from smoothllm.aimee_embedded import RadianceEndpointInfo, sync_embedded_models_json
+
+            rad = RadianceEndpointInfo("127.0.0.1", 8000, "http://127.0.0.1:8000/v1", "nemochonk-nano-95b", ("nemochonk-nano-95b",), "live_v1_models")
+            si = RadianceEndpointInfo("127.0.0.1", 8001, "http://127.0.0.1:8001/v1", "nemochonk-nano-95b", ("nemochonk-nano-95b",), "live_aimee_native_smoothinfer")
+
+            models_stock = t / "models-stock.json"
+            models_stock.write_text(json.dumps({"default_agent": "smooth-radiance", "providers": [], "models": []}), encoding="utf-8")
+            sync_embedded_models_json(models_stock, rad, smoothinfer_endpoint=si, smoothinfer_direct_endpoint=rad, prefer_smoothinfer=True)
+            self.assertEqual(json.loads(models_stock.read_text(encoding="utf-8"))["default_agent"], "smoothinfer")
+
+            models_custom = t / "models-custom.json"
+            models_custom.write_text(json.dumps({"default_agent": "my-custom-agent", "providers": [], "models": []}), encoding="utf-8")
+            sync_embedded_models_json(models_custom, rad, smoothinfer_endpoint=si, smoothinfer_direct_endpoint=rad, prefer_smoothinfer=True)
+            self.assertEqual(json.loads(models_custom.read_text(encoding="utf-8"))["default_agent"], "my-custom-agent")
+
+        manifest = json.loads((REPO_ROOT / "packaging/backends/smoothinfer.json").read_text(encoding="utf-8"))
+        hip_pkg = next(p for p in manifest["packages"] if p["name"] == "smoothllm-backend-smoothinfer-hip")
+        self.assertIn("amdrocm-runtime10.2 | smoothllm-rocm-therock", hip_pkg["depends"])
+        rel_wf = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("build-smoothinfer-hip:", rel_wf)
+        self.assertIn("backend-debs-smoothinfer-hip", rel_wf)
+
+
 if __name__ == "__main__":
     unittest.main()
