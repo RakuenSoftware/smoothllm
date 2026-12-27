@@ -11,8 +11,8 @@ export interface AimeeNativeCheckboxProps {
 }
 
 const UNSUPPORTED_HELP =
-  "Aimee Native is currently supported for Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, and Qwen4 35B A3B; " +
-  "standard inference will run without native memory banks.";
+  "Aimee Native is currently supported for Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, Qwen4 35B A3B, " +
+  "Muse Glimmer 1.5 30B, and NemoChonk Nano 95B; standard inference will run without native memory banks.";
 
 /**
  * Single default-on "Enable Aimee Native" checkbox per ADR-0007 and M0-GUI-AUDIT §5.3.
@@ -106,6 +106,14 @@ export function AimeeNativeCheckbox({
                     onChange={(e) => onChange({ ...policy, warm_on_cold: e.target.checked })}
                   />
                   <span>Warm bank on cold start</span>
+                </label>
+                <label className="sg-actions">
+                  <input
+                    type="checkbox"
+                    checked={policy.ingest_conversations ?? true}
+                    onChange={(e) => onChange({ ...policy, ingest_conversations: e.target.checked })}
+                  />
+                  <span>Ingest :8001 conversations into Embedded Aimee (--ingest-conversations)</span>
                 </label>
               </div>
             </Field>

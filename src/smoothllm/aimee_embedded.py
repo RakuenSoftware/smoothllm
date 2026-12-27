@@ -589,6 +589,9 @@ def configure_embedded_aimee(
         probe_live=probe_live,
     )
     smoothinfer_endpoint = si_bridge_endpoint or si_direct_endpoint
+    # Background synthesis/extraction must target direct inference (:8000) rather than
+    # the :8001 aimee-native bridge so memory extraction never loops back into :8001 ingestion.
+    synthesis_smoothinfer_endpoint = si_direct_endpoint or si_bridge_endpoint
     yaml_path = aimee_home / "aimee.yaml"
     models_json_path = aimee_home / "models.json"
     provider_json_path = aimee_home / "smoothllm-provider.json"
@@ -629,13 +632,13 @@ def configure_embedded_aimee(
             else endpoint.default_model
         ),
         "SYNTHESIS_ENDPOINT": (
-            f"http://{smoothinfer_endpoint.host}:{smoothinfer_endpoint.port}"
-            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            f"http://{synthesis_smoothinfer_endpoint.host}:{synthesis_smoothinfer_endpoint.port}"
+            if (synthesis_smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
             else f"http://{endpoint.host}:{endpoint.port}"
         ),
         "SYNTHESIS_MODEL": (
-            smoothinfer_endpoint.default_model
-            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            synthesis_smoothinfer_endpoint.default_model
+            if (synthesis_smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
             else endpoint.default_model
         ),
     }
@@ -663,6 +666,19 @@ def configure_embedded_aimee(
         "trusted_proxy_secret_file": str(proxy_secret_path),
         "trusted_proxy_user_header": DEFAULT_AIMEE_PROXY_USER_HEADER,
         "memory_provision": "on",
+        "conversation_ingest": {
+            "enabled": True,
+            "bridge_port": (
+                si_bridge_endpoint.port
+                if si_bridge_endpoint is not None
+                else DEFAULT_AIMEE_NATIVE_SMOOTHINFER_PORT
+            ),
+            "synthesis_direct_port": (
+                synthesis_smoothinfer_endpoint.port
+                if (synthesis_smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+                else endpoint.port
+            ),
+        },
         "radiance": endpoint.to_dict(),
         "smoothinfer": (
             {
@@ -733,6 +749,7 @@ def configure_embedded_aimee(
         "provider_json": str(provider_json_path),
         "env_file": str(env_file),
         "trusted_proxy": proxy_secret_info,
+        "conversation_ingest": provider_doc["conversation_ingest"],
         "radiance": endpoint.to_dict(),
         "smoothinfer": (
             {

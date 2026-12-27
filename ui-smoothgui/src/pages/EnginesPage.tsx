@@ -119,6 +119,14 @@ export function EnginesPage({ mutationsEnabled }: { mutationsEnabled: boolean })
             <KeyValue label="Backends" value={state.data.smoothinfer.backends.join(", ") || "none"} />
             <KeyValue label="Zero-TCP Unix Socket" value={state.data.smoothinfer.unix_socket} mono />
             <KeyValue label="Active 3-Slot Native Banks" value={String(state.data.smoothinfer.live.native_bank_count)} />
+            <KeyValue
+              label="Conversation Ingest (:8001 -> Embedded Aimee)"
+              value={
+                state.data.smoothinfer.live.conversation_ingest?.enabled
+                  ? `Enabled (${state.data.smoothinfer.live.conversation_ingest.telemetry?.transcripts_ok ?? 0} transcripts / ${state.data.smoothinfer.live.conversation_ingest.telemetry?.memories_ok ?? 0} episodes)`
+                  : "Disabled"
+              }
+            />
             <KeyValue label="Universal Formats" value={state.data.smoothinfer.supported_formats.join(", ")} />
           </div>
         </Panel>

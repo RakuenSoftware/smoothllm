@@ -137,6 +137,7 @@ export interface AimeeNativePolicyInput {
   native_tools?: boolean;
   native_budget_tokens?: number;
   warm_on_cold?: boolean;
+  ingest_conversations?: boolean;
 }
 
 export interface ModelItem {
@@ -190,6 +191,20 @@ export interface SmoothinferStatusResponse {
     models: string[];
     native_banks: unknown[];
     native_bank_count: number;
+    conversation_ingest?: {
+      enabled: boolean;
+      bridge_port: number;
+      telemetry: {
+        turns_enqueued?: number;
+        transcripts_ok?: number;
+        transcripts_err?: number;
+        memories_ok?: number;
+        memories_err?: number;
+        skipped?: number;
+        dropped_queue_full?: number;
+        deduplicated?: number;
+      } | null;
+    };
   };
   service: { unit: string; enabled: boolean; active: boolean; enabled_state: string; active_state: string };
   aimee_native_service: { unit: string; enabled: boolean; active: boolean; enabled_state: string; active_state: string };

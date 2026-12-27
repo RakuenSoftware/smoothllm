@@ -253,9 +253,14 @@ def inspect_smoothinfer(
     port = int(cfg.get("port") or DEFAULT_SMOOTHINFER_PORT)
     base_url = f"http://127.0.0.1:{port}"
 
+    an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
+    bridge_port = int(an_cfg.get("listen_port") or default_aimee_native_port(port))
+    ingest_configured = bool(an_cfg.get("ingest_conversations", True))
+
     live_healthy = False
     live_models: list[str] = []
     native_banks: list[Any] = []
+    bridge_telemetry: dict[str, Any] | None = None
     if probe_live:
         live_healthy = _http_health_ok(f"{base_url}/health", timeout=1.5)
         if live_healthy:
@@ -271,6 +276,9 @@ def inspect_smoothinfer(
                 native_banks = banks_doc["banks"]
             elif isinstance(banks_doc, list):
                 native_banks = banks_doc
+        tel_doc = _http_get_json(f"http://127.0.0.1:{bridge_port}/v1/native/telemetry", timeout=1.0)
+        if isinstance(tel_doc, dict):
+            bridge_telemetry = tel_doc
 
     return {
         "schema_version": 1,
@@ -293,6 +301,20 @@ def inspect_smoothinfer(
             "models": live_models,
             "native_banks": native_banks,
             "native_bank_count": len(native_banks),
+            "conversation_ingest": {
+                "enabled": bool(
+                    bridge_telemetry.get("ingest_conversations_enabled")
+                    if isinstance(bridge_telemetry, dict) and "ingest_conversations_enabled" in bridge_telemetry
+                    else ingest_configured
+                ),
+                "bridge_port": bridge_port,
+                "telemetry": (
+                    bridge_telemetry.get("conversation_ingest")
+                    if isinstance(bridge_telemetry, dict)
+                    and isinstance(bridge_telemetry.get("conversation_ingest"), dict)
+                    else None
+                ),
+            },
         },
         "service": inspect_smoothinfer_service(unit=unit),
         "aimee_native_service": inspect_smoothinfer_service(unit=AIMEE_NATIVE_SMOOTHINFER_UNIT),
@@ -512,8 +534,10 @@ def configure_smoothinfer(
             aimee_native_bin=aimee_native_bin,
         )
         an_args_str = " ".join(shlex.quote(tok) for tok in bridge_spec["argv"][1:])
+        ingest_flag_val = "1" if an_policy.ingest_conversations else "0"
         rendered_an_env = (
             f'AIMEE_CLIENT_PROFILE_DIR="{an_policy.profile_dir}"\n'
+            f'AIMEE_NATIVE_INGEST_CONVERSATIONS="{ingest_flag_val}"\n'
             f'AIMEE_NATIVE_ARGS="{an_args_str}"\n'
         )
         merged["aimee_native"] = {

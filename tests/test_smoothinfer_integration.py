@@ -355,6 +355,9 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
                 self.assertIn("serve-smoothinfer", an_txt)
                 self.assertIn("--smoothinfer-url http://127.0.0.1:8000", an_txt)
                 self.assertIn(f"--listen 127.0.0.1:{bridge_port}", an_txt)
+                self.assertIn("--ingest-conversations", an_txt)
+                self.assertIn('AIMEE_NATIVE_INGEST_CONVERSATIONS="1"', an_txt)
+                self.assertTrue(res["aimee_native_bridge"]["ingest_conversations"])
 
                 # 2. Embedded Aimee auto-wires through the live 3-slot aimee-native bridge (:bridge_port)
                 emb_home = t / "aimee-home"
@@ -375,8 +378,13 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
                 emb_env_txt = emb_env.read_text(encoding="utf-8")
                 self.assertIn("AIMEE_DEFAULT_PROVIDER=smoothinfer", emb_env_txt)
                 self.assertIn(f"AIMEE_LOCAL_LLM_URL=http://127.0.0.1:{bridge_port}/v1", emb_env_txt)
+                # Loop prevention: background SYNTHESIS_ENDPOINT targets direct :8000, not :8001 bridge
+                self.assertIn("SYNTHESIS_ENDPOINT=http://127.0.0.1:8000", emb_env_txt)
                 pdoc = json.loads((emb_home / "smoothllm-provider.json").read_text(encoding="utf-8"))
                 self.assertTrue(pdoc["smoothinfer"]["via_aimee_native"])
+                self.assertTrue(pdoc["conversation_ingest"]["enabled"])
+                self.assertEqual(pdoc["conversation_ingest"]["bridge_port"], bridge_port)
+                self.assertEqual(pdoc["conversation_ingest"]["synthesis_direct_port"], 8000)
                 mdoc = json.loads((emb_home / "models.json").read_text(encoding="utf-8"))
                 self.assertEqual(mdoc["default_agent"], "smoothinfer")
 
@@ -413,6 +421,7 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
                 self.assertIn("Smoothinfer Native Runtime", eng_page)
                 self.assertIn("api.smoothinferService", eng_page)
                 self.assertIn("native_bank_count", eng_page)
+                self.assertIn("conversation_ingest", eng_page)
         finally:
             bridge_srv.shutdown()
             bridge_srv.server_close()
