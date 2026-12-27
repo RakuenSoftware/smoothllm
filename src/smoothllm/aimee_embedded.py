@@ -739,6 +739,21 @@ def configure_embedded_aimee(
     rendered_yaml = render_embedded_aimee_yaml(endpoint)
 
     existing_env = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else ""
+    existing_accounts_raw = ""
+    for line in existing_env.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("AIMEE_MEMORY_ACCOUNTS="):
+            existing_accounts_raw = stripped.split("=", 1)[1].strip()
+            break
+    memory_accounts: list[str] = []
+    for candidate in (
+        "aimee",
+        DEFAULT_AIMEE_PROXY_ADMIN_USER,
+        "smoothllm-aimee-native",
+        *(x.strip() for x in existing_accounts_raw.split(",")),
+    ):
+        if candidate and candidate not in memory_accounts:
+            memory_accounts.append(candidate)
     has_embedder = any(
         line.strip().startswith("EMBEDDER_URL=") and line.strip().split("=", 1)[1].strip()
         for line in existing_env.splitlines()
@@ -753,6 +768,7 @@ def configure_embedded_aimee(
         "AIMEE_WEB_TRUSTED_PROXY_USER_HEADER": DEFAULT_AIMEE_PROXY_USER_HEADER,
         "AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER": DEFAULT_AIMEE_PROXY_ADMIN_USER,
         "AIMEE_MEMORY_PROVISION": "on",
+        "AIMEE_MEMORY_ACCOUNTS": ",".join(memory_accounts),
         "AIMEE_EMBEDDED_SOCKET": str(aimee_home / "aimee-http.sock"),
         "AIMEE_EMBEDDED_AUTO_CONFIGURE": "off",
         "AIMEE_MEMORY_TYPED_FACTS": "on" if has_embedder else "off",
