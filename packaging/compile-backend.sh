@@ -253,10 +253,9 @@ case "${COMPONENT}" in
     manifest_path="${SRC_DIR}/distribution/launcher/Cargo.toml"
     CARGO_PROFILE_RELEASE_PANIC=abort cargo build --release --locked --manifest-path "${manifest_path}" --target-dir "${BUILD_DIR}"
     pkg="smoothllm-aimee-native"
-    mkdir -p "${PAYLOAD_DIR}/${pkg}/usr/bin" "${PAYLOAD_DIR}/${pkg}/usr/lib/systemd/system"
+    mkdir -p "${PAYLOAD_DIR}/${pkg}/usr/bin"
     install -m 0755 "${BUILD_DIR}/release/aimee-native" "${PAYLOAD_DIR}/${pkg}/usr/bin/aimee-native"
-    install -m 0644 "${REPO_ROOT}/packaging/systemd/smoothllm-aimee-native@.service" \
-      "${PAYLOAD_DIR}/${pkg}/usr/lib/systemd/system/smoothllm-aimee-native@.service"
+    # Note: smoothllm-aimee-native@.service is owned by smoothllm-tools to avoid dpkg file overlap.
     stage_licenses "${pkg}"
     ;;
 
