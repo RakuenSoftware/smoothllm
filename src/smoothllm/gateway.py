@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from smoothllm import __version__
+from smoothllm.aimee import default_aimee_native_port
 from smoothllm.auth import AuthManager
 from smoothllm.state import DEFAULT_STATE_DB_PATH, StateStore
 
@@ -37,7 +38,7 @@ DEFAULT_MAX_CONCURRENT = 32
 DEFAULT_MAX_QUEUE = 64
 DEFAULT_QUEUE_TIMEOUT_S = 15.0
 DEFAULT_UPSTREAM_TIMEOUT_S = 900.0
-DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
 DEFAULT_ROUTE_CACHE_TTL_S = 1.5
 DEFAULT_LISTEN_BACKLOG = 128
 FAST_JSON_SCAN_THRESHOLD_BYTES = 65536
@@ -107,30 +108,49 @@ class _NoDelayHTTPConnection(http.client.HTTPConnection):
                 pass
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """Zero-TCP-overhead AF_UNIX HTTP/1.1 connection for local Smoothinfer IPC."""
+
+    def __init__(self, socket_path: str, timeout: float = DEFAULT_UPSTREAM_TIMEOUT_S) -> None:
+        super().__init__("localhost", port=80, timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
 class _UpstreamPool:
-    """Thread-safe loopback HTTP/1.1 keep-alive connection pool keyed by target port."""
+    """Thread-safe loopback HTTP/1.1 keep-alive pool supporting TCP ports and Unix sockets."""
 
     def __init__(self, *, max_idle_per_port: int = 16, timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S) -> None:
         self._max_idle = max(1, int(max_idle_per_port))
         self._timeout_s = float(timeout_s)
         self._lock = threading.Lock()
-        self._idle: dict[int, deque[_NoDelayHTTPConnection]] = defaultdict(deque)
+        self._idle: dict[int | str, deque[http.client.HTTPConnection]] = defaultdict(deque)
 
-    def acquire(self, port: int) -> tuple[_NoDelayHTTPConnection, bool]:
-        """Return (conn, from_pool)."""
+    def _new_conn(self, target: int | str) -> http.client.HTTPConnection:
+        if isinstance(target, str):
+            return _UnixHTTPConnection(target, timeout=self._timeout_s)
+        return _NoDelayHTTPConnection("127.0.0.1", target, timeout=self._timeout_s)
+
+    def acquire(self, target: int | str) -> tuple[http.client.HTTPConnection, bool]:
+        """Return (conn, from_pool) for either a loopback TCP port or AF_UNIX socket path."""
         with self._lock:
-            bucket = self._idle.get(port)
+            bucket = self._idle.get(target)
             while bucket:
                 conn = bucket.pop()
                 if conn.sock is not None:
                     return conn, True
-        return _NoDelayHTTPConnection("127.0.0.1", port, timeout=self._timeout_s), False
+        return self._new_conn(target), False
 
-    def release(self, port: int, conn: _NoDelayHTTPConnection) -> None:
+    def release(self, target: int | str, conn: http.client.HTTPConnection) -> None:
         if conn.sock is None:
             return
         with self._lock:
-            bucket = self._idle[port]
+            bucket = self._idle[target]
             if len(bucket) < self._max_idle:
                 bucket.append(conn)
                 return
@@ -156,6 +176,9 @@ _AIMEE_FORWARD_HEADERS = (
     "X-Aimee-Project",
     "X-Aimee-Workspace",
     "X-Aimee-Cwd",
+    "X-Aimee-Session",
+    "Anthropic-Version",
+    "Anthropic-Beta",
 )
 _SAFE_HEADER_RE = re.compile(r"[\r\n\x00]")
 
@@ -186,20 +209,33 @@ def resolve_deployment_route(dep: dict[str, Any]) -> dict[str, Any]:
     """Compute direct and managed (aimee-native-aware) loopback target for a deployment."""
     cfg = dep.get("config") if isinstance(dep.get("config"), dict) else {}
     rt = dep.get("runtime") if isinstance(dep.get("runtime"), dict) else {}
-    port = int(cfg.get("listen_port") or 8081)
+    port = int(cfg.get("listen_port") or 8000)
     an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
     an_enabled = bool(an_cfg.get("enabled"))
-    an_port = int(an_cfg.get("listen_port") or (port + 100))
+    an_port = int(an_cfg.get("listen_port") or default_aimee_native_port(port))
     target_port = an_port if an_enabled else port
+    extra_opts = cfg.get("extra_options") if isinstance(cfg.get("extra_options"), dict) else {}
+    rendered = dep.get("rendered_spec") if isinstance(dep.get("rendered_spec"), dict) else {}
+    eff_cfg = rendered.get("effective_config") if isinstance(rendered.get("effective_config"), dict) else {}
+    raw_uds = cfg.get("unix_socket") or extra_opts.get("unix_socket") or eff_cfg.get("unix_socket")
+    target_uds = (
+        str(raw_uds).strip()
+        if (not an_enabled and isinstance(raw_uds, str) and raw_uds.strip())
+        else ""
+    )
+    replica_group = str(
+        cfg.get("replica_group") or extra_opts.get("replica_group") or eff_cfg.get("replica_group") or ""
+    ).strip()
     return {
         "deployment_id": str(dep["id"]),
         "alias": str(dep["alias"]),
-        "replica_group": str(cfg.get("replica_group") or "").strip(),
+        "replica_group": replica_group,
         "engine": str(dep["engine"]),
         "readiness": str(rt.get("readiness") or "stopped"),
         "aimee_native_enabled": an_enabled,
         "direct_port": port,
         "target_port": target_port,
+        "target_unix_socket": target_uds,
         "direct_endpoint": f"http://127.0.0.1:{port}/v1",
         "managed_endpoint": f"http://127.0.0.1:{target_port}/v1",
     }
@@ -485,26 +521,70 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        if path not in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings"):
+        if path not in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/messages"):
             self._send_openai_error(HTTPStatus.NOT_FOUND, f"Unknown gateway endpoint: {path}", code="not_found")
             return
 
         if not self._check_auth():
             return
 
-        try:
-            length = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            self._send_openai_error(HTTPStatus.BAD_REQUEST, "Invalid Content-Length header")
-            return
-        if length <= 0 or length > self.server.config.max_body_bytes:
-            self._send_openai_error(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE if length > self.server.config.max_body_bytes else HTTPStatus.BAD_REQUEST,
-                f"Request body must be between 1 and {self.server.config.max_body_bytes} bytes",
-            )
-            return
-
-        raw_body = self.rfile.read(length)
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        max_bytes = self.server.config.max_body_bytes
+        if "chunked" in te:
+            chunks: list[bytes] = []
+            total = 0
+            try:
+                while True:
+                    size_line = self.rfile.readline(64)
+                    if not size_line:
+                        self._send_openai_error(HTTPStatus.BAD_REQUEST, "Truncated chunked request body")
+                        return
+                    chunk_size = int(size_line.split(b";", 1)[0].strip(), 16)
+                    if chunk_size < 0:
+                        raise ValueError("negative chunk size")
+                    if chunk_size == 0:
+                        # Consume trailing headers / CRLF
+                        while True:
+                            trailer = self.rfile.readline(1024)
+                            if not trailer or trailer in (b"\r\n", b"\n"):
+                                break
+                        break
+                    total += chunk_size
+                    if total > max_bytes:
+                        self._send_openai_error(
+                            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                            f"Request body exceeds limit of {max_bytes} bytes",
+                        )
+                        return
+                    data = self.rfile.read(chunk_size)
+                    if len(data) != chunk_size:
+                        self._send_openai_error(HTTPStatus.BAD_REQUEST, "Truncated chunk payload")
+                        return
+                    chunks.append(data)
+                    crlf = self.rfile.read(2)
+                    if crlf != b"\r\n":
+                        self._send_openai_error(HTTPStatus.BAD_REQUEST, "Malformed chunk terminator")
+                        return
+            except ValueError:
+                self._send_openai_error(HTTPStatus.BAD_REQUEST, "Invalid chunked encoding size")
+                return
+            raw_body = b"".join(chunks)
+            if not raw_body:
+                self._send_openai_error(HTTPStatus.BAD_REQUEST, "Request body must not be empty")
+                return
+        else:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_openai_error(HTTPStatus.BAD_REQUEST, "Invalid Content-Length header")
+                return
+            if length <= 0 or length > max_bytes:
+                self._send_openai_error(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE if length > max_bytes else HTTPStatus.BAD_REQUEST,
+                    f"Request body must be between 1 and {max_bytes} bytes",
+                )
+                return
+            raw_body = self.rfile.read(length)
         model_name, req_stream, valid_obj = _extract_route_fields(raw_body)
         if not valid_obj:
             self._send_openai_error(HTTPStatus.BAD_REQUEST, "Request body must be a valid UTF-8 JSON object")
@@ -548,8 +628,11 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                 )
             return
 
-        conn: _NoDelayHTTPConnection | None = None
-        target_port = int(route["target_port"])
+        conn: http.client.HTTPConnection | None = None
+        target_uds = str(route.get("target_unix_socket") or "").strip()
+        target_key: int | str = (
+            target_uds if (target_uds and Path(target_uds).is_socket()) else int(route["target_port"])
+        )
         dep_id = str(route["deployment_id"])
         reusable = False
         self.server.acquire_deployment(dep_id)
@@ -566,7 +649,7 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                     fwd_headers[hdr_name] = val
 
             target_path = path + (f"?{parsed.query}" if parsed.query else "")
-            conn, from_pool = self.server.upstream_pool.acquire(target_port)
+            conn, from_pool = self.server.upstream_pool.acquire(target_key)
             try:
                 conn.request("POST", target_path, body=raw_body, headers=fwd_headers)
                 resp = conn.getresponse()
@@ -577,7 +660,7 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                     conn.close()
                 except OSError:
                     pass
-                conn = _NoDelayHTTPConnection("127.0.0.1", target_port, timeout=self.server.config.upstream_timeout_s)
+                conn = self.server.upstream_pool._new_conn(target_key)
                 conn.request("POST", target_path, body=raw_body, headers=fwd_headers)
                 resp = conn.getresponse()
 
@@ -609,7 +692,7 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.close_connection = client_wants_close
                 while True:
-                    chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(4096)
+                    chunk = resp.read1(16384) if hasattr(resp, "read1") else resp.read(8192)
                     if not chunk:
                         break
                     size_line = f"{len(chunk):x}\r\n".encode("ascii")
@@ -643,7 +726,7 @@ class _GatewayRequestHandler(BaseHTTPRequestHandler):
         finally:
             if conn is not None:
                 if reusable:
-                    self.server.upstream_pool.release(target_port, conn)
+                    self.server.upstream_pool.release(target_key, conn)
                 else:
                     try:
                         conn.close()

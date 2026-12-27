@@ -97,8 +97,16 @@ def _wait_and_connect_tcp(
 
 
 def _configure_stream_socket(sock: socket.socket, timeout_s: float | None) -> socket.socket:
-    """Apply the streaming I/O timeout to a connected socket."""
+    """Apply streaming timeout, TCP_NODELAY, and SO_KEEPALIVE to eliminate Nagle SSE stalls."""
     sock.settimeout(timeout_s)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        pass
     return sock
 
 

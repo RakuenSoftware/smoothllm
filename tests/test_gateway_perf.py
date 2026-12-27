@@ -246,5 +246,216 @@ class TestGatewayPerfOptimizations(unittest.TestCase):
                 up1.server_close()
 
 
+
+    def test_unix_socket_upstream_pool_and_anthropic_messages_route(self) -> None:
+        import socketserver
+        from http.server import BaseHTTPRequestHandler
+        from smoothllm.gateway import resolve_deployment_route
+
+        conn_count = 0
+        req_count = 0
+        seen_paths: list[str] = []
+
+        class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+            def process_request(self, request, client_address):  # type: ignore[override]
+                nonlocal conn_count
+                conn_count += 1
+                super().process_request(request, client_address)
+
+        class _UnixHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_POST(self) -> None:  # noqa: N802
+                nonlocal req_count
+                req_count += 1
+                seen_paths.append(self.path)
+                n = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(n)
+                body = (
+                    b'data: {"type":"content_block_delta","delta":{"text":"uds-ok"}}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            uds_path = t / "si.sock"
+            uds_srv = _UnixHTTPServer(str(uds_path), _UnixHandler)
+            threading.Thread(target=uds_srv.serve_forever, daemon=True).start()
+
+            db_path = t / "state.db"
+            store = StateStore(db_path)
+            auth = AuthManager(store)
+            raw_tok, _ = auth.create_api_token("uds-bench")
+
+            store.upsert_model(
+                {
+                    "id": "mdl-si",
+                    "name": "Smoothinfer UDS",
+                    "architecture": "qwen4exp",
+                    "local_path": "/tmp/qwen4.gguf",
+                    "size_bytes": 1024,
+                    "format": "gguf",
+                    "quantization": "q8_0",
+                }
+            )
+            store.save_deployment(
+                deployment_id="dep-si-uds",
+                alias="si-uds",
+                model_id="mdl-si",
+                engine="smoothinfer",
+                config={
+                    "listen_port": 19999,  # unreachable TCP port proves traffic goes over AF_UNIX
+                    "unix_socket": str(uds_path),
+                    "aimee_native": {"enabled": False},
+                },
+                device_pool=["0000:c3:00.0"],
+            )
+            store.update_deployment_runtime("dep-si-uds", readiness="ready")
+            # When aimee_native is enabled, resolve_deployment_route must NOT bypass via direct UDS
+            bypass_check = resolve_deployment_route(
+                {
+                    "id": "dep-an",
+                    "alias": "si-an",
+                    "engine": "smoothinfer",
+                    "config": {
+                        "listen_port": 8080,
+                        "unix_socket": str(uds_path),
+                        "aimee_native": {"enabled": True, "listen_port": 8180},
+                    },
+                    "runtime": {"readiness": "ready"},
+                }
+            )
+            self.assertEqual(bypass_check["target_unix_socket"], "")
+            self.assertEqual(bypass_check["target_port"], 8180)
+
+            gw = create_gateway_server(
+                GatewayConfig(host="127.0.0.1", port=0, state_db_path=db_path)
+            )
+            threading.Thread(target=gw.serve_forever, daemon=True).start()
+            gw_port = gw.server_address[1]
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                for ep in ("/v1/chat/completions", "/v1/messages", "/v1/messages"):
+                    payload = json.dumps(
+                        {"model": "si-uds", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+                    ).encode("utf-8")
+                    c.request(
+                        "POST",
+                        ep,
+                        body=payload,
+                        headers={
+                            "Authorization": f"Bearer {raw_tok}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    resp = c.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    data = resp.read()
+                    self.assertIn(b"uds-ok", data)
+                c.close()
+                self.assertEqual(req_count, 3)
+                self.assertEqual(conn_count, 1, "expected AF_UNIX keep-alive reuse across all 3 requests")
+                self.assertEqual(seen_paths, ["/v1/chat/completions", "/v1/messages", "/v1/messages"])
+            finally:
+                gw.shutdown()
+                gw.server_close()
+                uds_srv.shutdown()
+                uds_srv.server_close()
+
+
+    def test_chunked_request_body_forwarding_and_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "state.db"
+            store = StateStore(db)
+            auth = AuthManager(store)
+            raw_tok, _ = auth.create_api_token("chunk-client")
+            store.upsert_model({"id": "mdl-c", "name": "ChunkModel"})
+
+            up = _ReplicaUpstream("chunk-up")
+            threading.Thread(target=up.serve_forever, daemon=True).start()
+            store.save_deployment(
+                deployment_id="dep-c",
+                alias="chunk-alias",
+                model_id="mdl-c",
+                engine="smoothinfer",
+                config={"listen_port": up.server_address[1]},
+                device_pool=["0000:03:00.0"],
+            )
+            store.update_deployment_runtime("dep-c", readiness="ready")
+
+            gw = create_gateway_server(GatewayConfig(port=0, state_db_path=db, max_body_bytes=512))
+            threading.Thread(target=gw.serve_forever, daemon=True).start()
+            gw_port = gw.server_address[1]
+            try:
+                # 1. Valid multi-chunk JSON body succeeds
+                part1 = b'{"model":"chunk-alias","messages":'
+                part2 = b'[{"role":"user","content":"hello"}]}'
+                chunked = (
+                    f"{len(part1):x}\r\n".encode("ascii")
+                    + part1
+                    + b"\r\n"
+                    + f"{len(part2):x}\r\n".encode("ascii")
+                    + part2
+                    + b"\r\n0\r\n\r\n"
+                )
+                c = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                c.putrequest("POST", "/v1/chat/completions")
+                c.putheader("Authorization", f"Bearer {raw_tok}")
+                c.putheader("Content-Type", "application/json")
+                c.putheader("Transfer-Encoding", "chunked")
+                c.endheaders()
+                c.send(chunked)
+                resp = c.getresponse()
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["replica"], "chunk-up")
+                c.close()
+
+                # 2. Oversized chunked body rejected with 413
+                big = b"a" * 600
+                over_chunked = f"{len(big):x}\r\n".encode("ascii") + big + b"\r\n0\r\n\r\n"
+                c2 = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                c2.putrequest("POST", "/v1/chat/completions")
+                c2.putheader("Authorization", f"Bearer {raw_tok}")
+                c2.putheader("Content-Type", "application/json")
+                c2.putheader("Transfer-Encoding", "chunked")
+                c2.endheaders()
+                c2.send(over_chunked)
+                resp2 = c2.getresponse()
+                self.assertEqual(resp2.status, 413)
+                resp2.read()
+                c2.close()
+
+                # 3. Negative chunk size rejected with 400
+                c3 = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                c3.putrequest("POST", "/v1/chat/completions")
+                c3.putheader("Authorization", f"Bearer {raw_tok}")
+                c3.putheader("Content-Type", "application/json")
+                c3.putheader("Transfer-Encoding", "chunked")
+                c3.endheaders()
+                c3.send(b"-4\r\n0\r\n\r\n")
+                resp3 = c3.getresponse()
+                self.assertEqual(resp3.status, 400)
+                resp3.read()
+                c3.close()
+            finally:
+                gw.shutdown()
+                gw.server_close()
+                up.shutdown()
+                up.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

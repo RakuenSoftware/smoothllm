@@ -8,7 +8,12 @@ import time
 import unittest
 from unittest import mock
 
-from smoothllm.wake import WakeProxyConfig, build_magic_packet, create_wake_proxy
+from smoothllm.wake import (
+    WakeProxyConfig,
+    _configure_stream_socket,
+    build_magic_packet,
+    create_wake_proxy,
+)
 
 
 class TestWakeOnLAN(unittest.TestCase):
@@ -408,6 +413,24 @@ class TestWakeOnLAN(unittest.TestCase):
             server_sock.close()
             proxy_thread.join(timeout=2)
             srv_thread.join(timeout=2)
+
+
+    def test_configure_stream_socket_sets_tcp_nodelay_and_keepalive(self) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2.0) as cli:
+                peer, _ = srv.accept()
+                with peer:
+                    _configure_stream_socket(cli, 42.0)
+                    self.assertEqual(cli.gettimeout(), 42.0)
+                    self.assertEqual(cli.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
+                    self.assertNotEqual(cli.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), 0)
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from smoothllm.aimee import default_aimee_native_port
 from smoothllm.radiance import DEFAULT_RADIANCE_CONFIG_PATH, parse_radiance_yaml_all_models
 
 DEFAULT_AIMEE_HOME = Path("/var/lib/aimee")
@@ -38,6 +39,8 @@ DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF = Path("/etc/smoothllm/nginx-aimee-proxy-s
 DEFAULT_AIMEE_PROXY_USER_HEADER = "X-Aimee-Forwarded-User"
 DEFAULT_AIMEE_PROXY_ADMIN_USER = "admin"
 DEFAULT_RADIANCE_PORT = 8000
+DEFAULT_SMOOTHINFER_PORT = 8000
+DEFAULT_AIMEE_NATIVE_SMOOTHINFER_PORT = 8001
 DEFAULT_AIMEE_WEB_PORT = 8444
 DEFAULT_AIMEE_WEB_BASE_PATH = "/aimee-app"
 
@@ -130,6 +133,97 @@ def discover_smooth_radiance(
     )
 
 
+def discover_smoothinfer(
+    *,
+    config_path: Path = Path("/etc/smoothllm/smoothinfer.json"),
+    port: int | None = None,
+    probe_live: bool = True,
+    timeout: float = 2.0,
+) -> RadianceEndpointInfo | None:
+    """Discover local Smoothinfer endpoint from /etc/smoothllm/smoothinfer.json and/or live /v1/models."""
+    cfg_port = DEFAULT_SMOOTHINFER_PORT
+    cfg_model = ""
+    if config_path.is_file():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                if isinstance(loaded.get("port"), int) and 1 <= loaded["port"] <= 65535:
+                    cfg_port = loaded["port"]
+                cfg_model = str(loaded.get("alias") or "").strip()
+                if not cfg_model and loaded.get("model"):
+                    cfg_model = Path(str(loaded["model"])).stem
+        except (OSError, ValueError):
+            pass
+    eff_port = port if port is not None else cfg_port
+    base_url = f"http://127.0.0.1:{eff_port}/v1"
+    live_models = _probe_live_models(base_url, timeout=timeout) if probe_live else []
+    if live_models:
+        return RadianceEndpointInfo(
+            host="127.0.0.1",
+            port=eff_port,
+            base_url=base_url,
+            default_model=live_models[0],
+            models=tuple(live_models),
+            source="live_smoothinfer_v1_models",
+        )
+    if cfg_model:
+        return RadianceEndpointInfo(
+            host="127.0.0.1",
+            port=eff_port,
+            base_url=base_url,
+            default_model=cfg_model,
+            models=(cfg_model,),
+            source="smoothinfer_json",
+        )
+    return None
+
+
+def discover_aimee_native_smoothinfer(
+    *,
+    config_path: Path = Path("/etc/smoothllm/smoothinfer.json"),
+    port: int | None = None,
+    probe_live: bool = True,
+    timeout: float = 1.5,
+) -> RadianceEndpointInfo | None:
+    """Discover a live local aimee-native serve-smoothinfer 3-slot bridge (:8001 by default)."""
+    if not probe_live:
+        return None
+    bridge_port = DEFAULT_AIMEE_NATIVE_SMOOTHINFER_PORT
+    cfg_model = ""
+    if config_path.is_file():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                an_cfg = loaded.get("aimee_native") if isinstance(loaded.get("aimee_native"), dict) else {}
+                if isinstance(an_cfg.get("listen_port"), int) and 1 <= an_cfg["listen_port"] <= 65535:
+                    bridge_port = an_cfg["listen_port"]
+                elif isinstance(loaded.get("port"), int) and 1 <= loaded["port"] <= 65435:
+                    bridge_port = default_aimee_native_port(loaded["port"])
+                cfg_model = str(an_cfg.get("adapter_id") or loaded.get("alias") or "").strip()
+        except (OSError, ValueError):
+            pass
+    eff_port = port if port is not None else bridge_port
+    health_url = f"http://127.0.0.1:{eff_port}/health"
+    try:
+        req = urllib.request.Request(health_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if not (200 <= int(getattr(resp, "status", 200)) < 300):
+                return None
+    except (OSError, urllib.error.URLError):
+        return None
+    base_url = f"http://127.0.0.1:{eff_port}/v1"
+    live_models = _probe_live_models(base_url, timeout=timeout)
+    models = tuple(live_models) if live_models else ((cfg_model,) if cfg_model else ("default",))
+    return RadianceEndpointInfo(
+        host="127.0.0.1",
+        port=eff_port,
+        base_url=base_url,
+        default_model=models[0],
+        models=models,
+        source="live_aimee_native_smoothinfer",
+    )
+
+
 def render_embedded_aimee_yaml(endpoint: RadianceEndpointInfo) -> str:
     """Render minimal valid Aimee server YAML for embedded deployment.
 
@@ -166,8 +260,14 @@ _EMBEDDED_MODEL_ROLES = [
 ]
 
 
-def sync_embedded_models_json(models_path: Path, endpoint: RadianceEndpointInfo) -> bool:
-    """Idempotently register local smooth-radiance in $AIMEE_HOME/models.json.
+def sync_embedded_models_json(
+    models_path: Path,
+    endpoint: RadianceEndpointInfo,
+    *,
+    smoothinfer_endpoint: RadianceEndpointInfo | None = None,
+    smoothinfer_direct_endpoint: RadianceEndpointInfo | None = None,
+) -> bool:
+    """Idempotently register local smooth-radiance (and optional smoothinfer) in $AIMEE_HOME/models.json.
 
     Preserves any operator-added models, providers, and non-empty default_agent.
     """
@@ -235,8 +335,109 @@ def sync_embedded_models_json(models_path: Path, endpoint: RadianceEndpointInfo)
     if not updated_model:
         models.append(managed_model_defaults)
 
+    if smoothinfer_endpoint is not None:
+        si_provider = {
+            "name": "smoothinfer",
+            "provider": "openai",
+            "endpoint": smoothinfer_endpoint.base_url,
+            "auth_type": "none",
+        }
+        updated_si_prov = False
+        for idx, item in enumerate(providers):
+            if isinstance(item, dict) and item.get("name") == "smoothinfer":
+                providers[idx] = {**item, **si_provider}
+                updated_si_prov = True
+                break
+        if not updated_si_prov:
+            providers.append(si_provider)
+
+        si_model_defaults: dict[str, Any] = {
+            "name": "smoothinfer",
+            "registration": "smoothinfer",
+            "provider": "openai",
+            "auth_type": "none",
+            "endpoint": smoothinfer_endpoint.base_url,
+            "model": smoothinfer_endpoint.default_model,
+            "enabled": True,
+            "tools_enabled": True,
+            "max_tokens": 8192,
+            "max_turns": -1,
+            "max_parallel": 4,
+            "timeout_ms": DEFAULT_EMBEDDED_MODEL_TIMEOUT_MS,
+            "roles": list(_EMBEDDED_MODEL_ROLES),
+        }
+        updated_si_model = False
+        for idx, item in enumerate(models):
+            if isinstance(item, dict) and item.get("name") == "smoothinfer":
+                merged = {**si_model_defaults, **item}
+                merged["endpoint"] = smoothinfer_endpoint.base_url
+                merged["model"] = smoothinfer_endpoint.default_model
+                merged["provider"] = "openai"
+                merged["auth_type"] = "none"
+                merged["registration"] = "smoothinfer"
+                models[idx] = merged
+                updated_si_model = True
+                break
+        if not updated_si_model:
+            models.append(si_model_defaults)
+
+    if (
+        smoothinfer_direct_endpoint is not None
+        and (
+            smoothinfer_endpoint is None
+            or smoothinfer_direct_endpoint.base_url != smoothinfer_endpoint.base_url
+        )
+    ):
+        sid_provider = {
+            "name": "smoothinfer-direct",
+            "provider": "openai",
+            "endpoint": smoothinfer_direct_endpoint.base_url,
+            "auth_type": "none",
+        }
+        updated_sid_prov = False
+        for idx, item in enumerate(providers):
+            if isinstance(item, dict) and item.get("name") == "smoothinfer-direct":
+                providers[idx] = {**item, **sid_provider}
+                updated_sid_prov = True
+                break
+        if not updated_sid_prov:
+            providers.append(sid_provider)
+
+        sid_model_defaults: dict[str, Any] = {
+            "name": "smoothinfer-direct",
+            "registration": "smoothinfer-direct",
+            "provider": "openai",
+            "auth_type": "none",
+            "endpoint": smoothinfer_direct_endpoint.base_url,
+            "model": smoothinfer_direct_endpoint.default_model,
+            "enabled": True,
+            "tools_enabled": True,
+            "max_tokens": 8192,
+            "max_turns": -1,
+            "max_parallel": 4,
+            "timeout_ms": DEFAULT_EMBEDDED_MODEL_TIMEOUT_MS,
+            "roles": list(_EMBEDDED_MODEL_ROLES),
+        }
+        updated_sid_model = False
+        for idx, item in enumerate(models):
+            if isinstance(item, dict) and item.get("name") == "smoothinfer-direct":
+                merged = {**sid_model_defaults, **item}
+                merged["endpoint"] = smoothinfer_direct_endpoint.base_url
+                merged["model"] = smoothinfer_direct_endpoint.default_model
+                merged["provider"] = "openai"
+                merged["auth_type"] = "none"
+                merged["registration"] = "smoothinfer-direct"
+                models[idx] = merged
+                updated_sid_model = True
+                break
+        if not updated_sid_model:
+            models.append(sid_model_defaults)
+
     if not doc.get("default_agent"):
-        doc["default_agent"] = "smooth-radiance"
+        if smoothinfer_endpoint is not None and endpoint.source == "default_fallback":
+            doc["default_agent"] = "smoothinfer"
+        else:
+            doc["default_agent"] = "smooth-radiance"
     doc["providers"] = providers
     doc["models"] = models
 
@@ -367,17 +568,27 @@ def configure_embedded_aimee(
     aimee_home: Path = DEFAULT_AIMEE_HOME,
     env_file: Path = DEFAULT_AIMEE_ENV_FILE,
     radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH,
+    smoothinfer_config_path: Path = Path("/etc/smoothllm/smoothinfer.json"),
     proxy_secret_path: Path = DEFAULT_AIMEE_PROXY_SECRET_PATH,
     nginx_proxy_conf_path: Path = DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF,
     probe_live: bool = True,
     apply: bool = False,
     overwrite_yaml: bool = False,
 ) -> dict[str, Any]:
-    """Discover smooth-radiance and generate/apply embedded Aimee configuration."""
+    """Discover Smoothinfer (via aimee-native 3-slot bridge when active) and smooth-radiance for Embedded Aimee."""
     endpoint = discover_smooth_radiance(
         radiance_config_path=radiance_config_path,
         probe_live=probe_live,
     )
+    si_bridge_endpoint = discover_aimee_native_smoothinfer(
+        config_path=smoothinfer_config_path,
+        probe_live=probe_live,
+    )
+    si_direct_endpoint = discover_smoothinfer(
+        config_path=smoothinfer_config_path,
+        probe_live=probe_live,
+    )
+    smoothinfer_endpoint = si_bridge_endpoint or si_direct_endpoint
     yaml_path = aimee_home / "aimee.yaml"
     models_json_path = aimee_home / "models.json"
     provider_json_path = aimee_home / "smoothllm-provider.json"
@@ -402,12 +613,46 @@ def configure_embedded_aimee(
         "AIMEE_RESOURCE_BINARY": "/usr/bin/aimee-server",
         "AIMEE_MODULE_MANIFEST": "/opt/aimee/module-grants/embedded.modules",
         "AIMEE_MODULE_GRANT_SRC": "/opt/aimee/module-grants/embedded",
-        "AIMEE_DEFAULT_PROVIDER": "smooth-radiance",
-        "AIMEE_LOCAL_LLM_URL": endpoint.base_url,
-        "AIMEE_LOCAL_LLM_MODEL": endpoint.default_model,
-        "SYNTHESIS_ENDPOINT": f"http://{endpoint.host}:{endpoint.port}",
-        "SYNTHESIS_MODEL": endpoint.default_model,
+        "AIMEE_DEFAULT_PROVIDER": (
+            "smoothinfer"
+            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            else "smooth-radiance"
+        ),
+        "AIMEE_LOCAL_LLM_URL": (
+            smoothinfer_endpoint.base_url
+            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            else endpoint.base_url
+        ),
+        "AIMEE_LOCAL_LLM_MODEL": (
+            smoothinfer_endpoint.default_model
+            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            else endpoint.default_model
+        ),
+        "SYNTHESIS_ENDPOINT": (
+            f"http://{smoothinfer_endpoint.host}:{smoothinfer_endpoint.port}"
+            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            else f"http://{endpoint.host}:{endpoint.port}"
+        ),
+        "SYNTHESIS_MODEL": (
+            smoothinfer_endpoint.default_model
+            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            else endpoint.default_model
+        ),
     }
+    # Apply performance runtime defaults only when not overridden by the operator
+    default_runtime_tuning = {
+        "GOGC": "200",
+        "GOMEMLIMIT": "1GiB",
+        "MALLOC_ARENA_MAX": "2",
+    }
+    existing_keys = {
+        line.strip().split("=", 1)[0].strip()
+        for line in existing_env.splitlines()
+        if line.strip() and not line.strip().startswith("#") and "=" in line
+    }
+    for tkey, tval in default_runtime_tuning.items():
+        if tkey not in existing_keys:
+            managed_env[tkey] = tval
     merged_env = merge_env_file(existing_env, managed_env)
 
     provider_doc = {
@@ -419,6 +664,15 @@ def configure_embedded_aimee(
         "trusted_proxy_user_header": DEFAULT_AIMEE_PROXY_USER_HEADER,
         "memory_provision": "on",
         "radiance": endpoint.to_dict(),
+        "smoothinfer": (
+            {
+                **smoothinfer_endpoint.to_dict(),
+                "provider": "smoothinfer",
+                "via_aimee_native": si_bridge_endpoint is not None,
+            }
+            if smoothinfer_endpoint is not None
+            else None
+        ),
     }
 
     yaml_written = False
@@ -441,7 +695,12 @@ def configure_embedded_aimee(
         if should_write_yaml:
             yaml_path.write_text(rendered_yaml, encoding="utf-8")
             yaml_written = True
-        models_written = sync_embedded_models_json(models_json_path, endpoint)
+        models_written = sync_embedded_models_json(
+            models_json_path,
+            endpoint,
+            smoothinfer_endpoint=smoothinfer_endpoint,
+            smoothinfer_direct_endpoint=si_direct_endpoint if si_bridge_endpoint is not None else None,
+        )
         provider_json_path.write_text(json.dumps(provider_doc, indent=2) + "\n", encoding="utf-8")
         env_file.write_text(merged_env, encoding="utf-8")
         try:
@@ -459,6 +718,8 @@ def configure_embedded_aimee(
                 os.chmod(aims_root, 0o755)
         except (KeyError, PermissionError, OSError):
             pass
+        if os.geteuid() == 0:
+            ensure_embedded_postgres_tuning()
         _ensure_local_postgres_vault_credentials(aimee_home)
 
     return {
@@ -473,7 +734,109 @@ def configure_embedded_aimee(
         "env_file": str(env_file),
         "trusted_proxy": proxy_secret_info,
         "radiance": endpoint.to_dict(),
+        "smoothinfer": (
+            {
+                **smoothinfer_endpoint.to_dict(),
+                "provider": "smoothinfer",
+                "via_aimee_native": si_bridge_endpoint is not None,
+            }
+            if smoothinfer_endpoint is not None
+            else None
+        ),
     }
+
+
+
+DEFAULT_POSTGRES_CONF_ROOT = Path("/etc/postgresql")
+_EMBEDDED_POSTGRES_TUNING_CONF = """# Auto-configured by smoothllm-aimee-configure for Embedded Aimee (aims-db / Vault / sessions)
+# Optimized for NVMe/SSD OLTP + pgvector workloads without compromising crash durability.
+shared_buffers = 512MB
+effective_cache_size = 2GB
+work_mem = 16MB
+maintenance_work_mem = 128MB
+wal_buffers = 16MB
+checkpoint_completion_target = 0.9
+random_page_cost = 1.1
+effective_io_concurrency = 200
+jit = off
+synchronous_commit = on
+"""
+
+
+def ensure_embedded_postgres_tuning(
+    *,
+    pg_root: Path = DEFAULT_POSTGRES_CONF_ROOT,
+    reload_service: bool = True,
+) -> dict[str, Any]:
+    """Idempotently install NVMe/OLTP PostgreSQL tuning drop-ins for Embedded Aimee."""
+    written: list[str] = []
+    if not pg_root.is_dir():
+        return {"applied": False, "files": written}
+    for conf_dir in sorted(pg_root.glob("*/main/conf.d")):
+        if not conf_dir.is_dir() or conf_dir.is_symlink():
+            continue
+        target = conf_dir / "90-smoothllm-aimee.conf"
+        if target.is_symlink():
+            continue
+        existing = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+        if existing == _EMBEDDED_POSTGRES_TUNING_CONF:
+            continue
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix=".pg-smoothllm-", dir=str(conf_dir))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(_EMBEDDED_POSTGRES_TUNING_CONF)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(tmp_name, 0o644)
+                os.replace(tmp_name, target)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            written.append(str(target))
+        except OSError:
+            continue
+    if written and reload_service and os.geteuid() == 0 and shutil.which("systemctl"):
+        try:
+            subprocess.run(["systemctl", "reload-or-restart", "postgresql"], check=False, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {"applied": bool(written), "files": written}
+
+
+def _wait_for_local_postgres(*, timeout_s: float = 15.0, poll_interval_s: float = 0.25) -> bool:
+    """Wait briefly for local PostgreSQL to accept connections on boot before sealing Vault creds."""
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    while True:
+        try:
+            probe = subprocess.run(
+                ["su", "-", "postgres", "-c", "psql -tAc 'SELECT 1'"],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+            if probe.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(poll_interval_s, max(0.01, deadline - time.monotonic())))
+
+
+def _wait_for_socket(sock_path: Path, proc: subprocess.Popen[bytes], *, timeout_s: float = 10.0) -> bool:
+    """Wait until aimee-server binds its local UDS socket or exits early."""
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        if sock_path.exists():
+            return True
+        time.sleep(0.05)
+    return sock_path.exists()
 
 
 def _vault_has_postgres_credentials(aimee_home: Path) -> bool:
@@ -520,17 +883,8 @@ def _ensure_local_postgres_vault_credentials(
     if _vault_has_postgres_credentials(aimee_home):
         return False
 
-    # Verify local PostgreSQL is reachable before mutating roles or Vault.
-    try:
-        probe = subprocess.run(
-            ["su", "-", "postgres", "-c", "psql -tAc 'SELECT 1'"],
-            capture_output=True,
-            check=False,
-            timeout=10,
-        )
-        if probe.returncode != 0:
-            return False
-    except (OSError, subprocess.TimeoutExpired):
+    # Wait for local PostgreSQL readiness on boot before mutating roles or Vault.
+    if not _wait_for_local_postgres():
         return False
 
     runtime_pass = secrets.token_hex(24)
@@ -742,6 +1096,7 @@ def entrypoint_main(argv: list[str] | None = None) -> int:
     procs.append(srv_proc)
 
     if web_bin.is_file():
+        _wait_for_socket(sock_path, srv_proc, timeout_s=10.0)
         web_cmd = [
             str(web_bin),
             "-port",

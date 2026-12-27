@@ -1,0 +1,40 @@
+[Unit]
+Description=SmoothLLM Native Smoothinfer Heterogeneous Inference Server
+Documentation=https://github.com/RakuenSoftware/Smoothinfer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=smoothllm-admin
+Group=smoothllm-admin
+SupplementaryGroups=render video
+Environment=SMOOTHINFER_BACKENDS_DIR=/usr/lib/smoothllm/smoothinfer/backends
+Environment=MALLOC_ARENA_MAX=2
+Environment=OMP_PROC_BIND=spread
+Environment=OMP_PLACES=cores
+Environment=GPU_MAX_ALLOC_PERCENT=100
+Environment=GPU_MAX_HEAP_SIZE=100
+EnvironmentFile=/etc/default/smoothinfer
+ExecStart=/usr/bin/smoothinfer $SMOOTHINFER_ARGS
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+LimitMEMLOCK=infinity
+LimitNOFILE=65536
+OOMScoreAdjust=-300
+CPUWeight=300
+IOWeight=300
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/smoothllm /run/smoothllm
+StateDirectory=smoothllm
+StateDirectoryMode=0751
+RuntimeDirectory=smoothllm
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -399,6 +399,10 @@ def probe_gpus(root: Path = Path("/")) -> dict[str, Any]:
         _describe_device_node(Path(p))
         for p in sorted(glob.glob(str(root / "dev/dri/renderD*")))
     ]
+    accel_nodes = [
+        _describe_device_node(Path(p))
+        for p in sorted(glob.glob(str(root / "dev/accel/accel*")))
+    ]
     kfd_node = _describe_device_node(root / "dev/kfd")
     nvidiactl_node = _describe_device_node(root / "dev/nvidiactl")
 
@@ -407,6 +411,7 @@ def probe_gpus(root: Path = Path("/")) -> dict[str, Any]:
         "kfd": kfd_node,
         "nvidiactl": nvidiactl_node,
         "render_nodes": render_nodes,
+        "accel_nodes": accel_nodes,
     }
 
 

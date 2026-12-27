@@ -1,14 +1,28 @@
 {
   "idle_timeout_s": 900,
   "poll_interval_s": 30,
-  "max_load_per_core": 0.20,
+  "max_load_per_core": 0.2,
   "max_gpu_busy_percent": 5,
   "max_vram_used_ratio": 0.15,
   "ignore_vram_residency": true,
-  "watched_tcp_ports": [22, 8000, 8080, 11434],
+  "watched_tcp_ports": [
+    22,
+    8000,
+    8001,
+    8080,
+    11434
+  ],
   "require_wol_armed": true,
-  "sleep_command": ["systemctl", "suspend"],
-  "stop_services_before_sleep": ["aimee-native-radiance.service", "radiance.service"],
+  "sleep_command": [
+    "systemctl",
+    "suspend"
+  ],
+  "stop_services_before_sleep": [
+    "aimee-native-smoothinfer.service",
+    "aimee-native-radiance.service",
+    "smoothinfer.service",
+    "radiance.service"
+  ],
   "pre_sleep_settle_s": 3.0,
   "post_resume_settle_s": 1.0,
   "pre_warm_paths": []

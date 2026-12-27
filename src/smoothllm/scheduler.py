@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from smoothllm.aimee import default_aimee_native_port
 from smoothllm.adapters.base import (
     DeploymentIntent,
     EngineRegistry,
@@ -360,7 +361,7 @@ def compute_sleep_inhibition(
             an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
             if an_cfg.get("enabled"):
                 try:
-                    watched_ports.add(int(an_cfg.get("listen_port") or (int(cfg.get("listen_port") or 8081) + 100)))
+                    watched_ports.add(int(an_cfg.get("listen_port") or default_aimee_native_port(int(cfg.get("listen_port") or 8000))))
                 except (TypeError, ValueError):
                     pass
             if bridge_unit:
@@ -371,7 +372,7 @@ def compute_sleep_inhibition(
                 if bridge_unit:
                     restore_bridges.append(bridge_unit)
                     try:
-                        eng_port = int(cfg.get("listen_port") or 8081)
+                        eng_port = int(cfg.get("listen_port") or 8000)
                     except (TypeError, ValueError):
                         eng_port = 8081
                     restore_dependencies[bridge_unit] = {
@@ -751,10 +752,10 @@ class DeploymentScheduler:
         adapter = self.registry.get(dep["engine"])
         cfg = dep.get("config") or {}
         rt = dep.get("runtime") or {}
-        port = int(cfg.get("listen_port") or 8081)
+        port = int(cfg.get("listen_port") or 8000)
         an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
         an_enabled = bool(an_cfg.get("enabled"))
-        an_port = int(an_cfg.get("listen_port") or (port + 100))
+        an_port = int(an_cfg.get("listen_port") or default_aimee_native_port(port))
         instance = RuntimeInstance(
             deployment_id=deployment_id,
             systemd_unit=rt.get("systemd_unit") or f"smoothllm-deploy@{deployment_id}.service",

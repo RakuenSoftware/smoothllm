@@ -58,6 +58,14 @@ def _detect_format_and_files(target: Path) -> tuple[str, list[Path], dict[str, A
             return "rad", files, {"format": "rad"}
         if suffix == ".safetensors":
             return "safetensors", files, {"format": "safetensors"}
+        if suffix == ".basalt":
+            return "basalt", files, {"format": "basalt"}
+        if suffix == ".strata":
+            return "strata", files, {"format": "strata"}
+        if suffix == ".onnx":
+            return "onnx", files, {"format": "onnx"}
+        if suffix in (".pt", ".pth", ".bin"):
+            return "pytorch", files, {"format": "pytorch"}
         return suffix.lstrip(".") or "unknown", files, {}
 
     if target.is_dir():
@@ -78,6 +86,10 @@ def _detect_format_and_files(target: Path) -> tuple[str, list[Path], dict[str, A
         ggufs = [p for p in files if p.suffix.lower() == ".gguf"]
         rads = [p for p in files if p.suffix.lower() == ".rad"]
         sts = [p for p in files if p.suffix.lower() == ".safetensors"]
+        basalts = [p for p in files if p.suffix.lower() == ".basalt"]
+        stratas = [p for p in files if p.suffix.lower() == ".strata"]
+        onnxs = [p for p in files if p.suffix.lower() == ".onnx"]
+        pts = [p for p in files if p.suffix.lower() in (".pt", ".pth") or p.name.startswith("pytorch_model") and p.suffix.lower() == ".bin"]
         if ggufs:
             try:
                 meta.update(read_gguf_metadata(ggufs[0]))
@@ -88,8 +100,16 @@ def _detect_format_and_files(target: Path) -> tuple[str, list[Path], dict[str, A
             return "gguf", files, meta
         if rads:
             return "rad", files, {**meta, "format": "rad"}
+        if basalts:
+            return "basalt", files, {**meta, "format": "basalt"}
+        if stratas:
+            return "strata", files, {**meta, "format": "strata"}
         if sts:
             return "safetensors", files, {**meta, "format": "safetensors"}
+        if onnxs:
+            return "onnx", files, {**meta, "format": "onnx"}
+        if pts:
+            return "pytorch", files, {**meta, "format": "pytorch"}
         return "directory", files, meta
 
     raise FileNotFoundError(f"local model path does not exist: {target}")

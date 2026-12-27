@@ -58,6 +58,17 @@ if [[ "${SMOOTHLLM_INCLUDE_LLAMACPP:-1}" == "1" ]]; then
   PACKAGES+=("smoothllm-backend-llamacpp")
 fi
 
+# Heterogeneous multi-vendor / NPU engine: Smoothinfer (opt-out with SMOOTHLLM_INCLUDE_SMOOTHINFER=0)
+if [[ "${SMOOTHLLM_INCLUDE_SMOOTHINFER:-1}" == "1" ]]; then
+  PACKAGES+=(
+    "smoothllm-backend-smoothinfer"
+    "smoothllm-backend-smoothinfer-vulkan"
+  )
+  if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
+    PACKAGES+=("smoothllm-backend-smoothinfer-hip")
+  fi
+fi
+
 # First-class Aimee & aimee-native appliance defaults (ADR-0003 / ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)
 if [[ "${SMOOTHLLM_INCLUDE_AIMEE:-1}" == "1" ]]; then
   PACKAGES+=(

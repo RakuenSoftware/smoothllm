@@ -55,6 +55,7 @@
     diag: null,
     topo: null,
     network: null,
+    smoothinfer: null,
     radiance: null,
     power: null,
     tuples: null,
@@ -324,6 +325,8 @@
         kvList([
           ["Radiance Service", `${radSvc.active_state || "unknown"} (${radSvc.enabled_state || "unknown"})`, true],
           ["Sleep Daemon", `${sleepDaemon.active_state || "unknown"} (${sleepDaemon.enabled_state || "unknown"})`, true],
+          ["Smoothinfer Runtime", state.smoothinfer?.installed ? `${state.smoothinfer.version || "installed"} (${(state.smoothinfer.backends || []).join(", ")})` : "not installed", true],
+          ["Smoothinfer Service", state.smoothinfer?.service?.active ? "active" : (state.smoothinfer?.service?.active_state || "inactive"), true],
           ["Pre-Sleep Stop List", (pwrCfg.stop_services_before_sleep || []).join(", ") || "none", true],
           ["Sleep Eligible Now", pwr.sleep_eligibility?.eligible ? "Yes" : `No (${(pwr.sleep_eligibility?.blockers || []).length} blocker(s))`],
         ]),
@@ -1009,11 +1012,12 @@
 
   async function loadAll() {
     try {
-      const [health, diag, topo, network, radiance, power, tuples, rec, rb, rbPlan, profs, benches] = await Promise.all([
+      const [health, diag, topo, network, smoothinfer, radiance, power, tuples, rec, rb, rbPlan, profs, benches] = await Promise.all([
         apiGet("/api/v1/health"),
         apiGet("/api/v1/diagnostics"),
         apiGet("/api/v1/topology"),
         apiGet("/api/v1/network"),
+        apiGet("/api/v1/smoothinfer?probe_live=0"),
         apiGet("/api/v1/radiance"),
         apiGet("/api/v1/power"),
         apiGet("/api/v1/tuples"),
@@ -1023,7 +1027,7 @@
         apiGet("/api/v1/profiles"),
         apiGet("/api/v1/benchmarks"),
       ]);
-      Object.assign(state, { health, diag, topo, network, radiance, power, tuples, rec, rb, rbPlan, profs, benches });
+      Object.assign(state, { health, diag, topo, network, smoothinfer, radiance, power, tuples, rec, rb, rbPlan, profs, benches });
 
       topbarHost.innerHTML = `<span class="status-dot ok"></span><strong>${esc(diag.os?.pretty_name || "SmoothLLM")}</strong><span>· ${esc(diag.kernel?.release || "")}</span>`;
       sidebarFooter.textContent = `v${health.version} · ${health.mutations_enabled ? "writable" : "read-only"}`;

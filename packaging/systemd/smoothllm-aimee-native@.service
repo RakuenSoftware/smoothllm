@@ -19,12 +19,17 @@ Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
 KillSignal=SIGTERM
+LimitNOFILE=65536
+LimitMEMLOCK=infinity
+OOMScoreAdjust=-200
+CPUWeight=200
+Nice=-5
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/
-ReadWritePaths=/var/lib/smoothllm/aimee-native
+ReadWritePaths=/var/lib/smoothllm/aimee-native /run/smoothllm
 
 [Install]
 WantedBy=multi-user.target

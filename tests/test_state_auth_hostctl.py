@@ -77,6 +77,29 @@ class TestStateStore(unittest.TestCase):
         self.assertEqual(self.store.journal_mode(), "wal")
         self.assertEqual(self.store.schema_version(), 2)
 
+    def test_persistent_connection_pragmas_close_and_inode_reopen(self) -> None:
+        with self.store._tx() as c1:
+            id1 = id(c1)
+            sync_mode = c1.execute("PRAGMA synchronous;").fetchone()[0]
+            temp_store = c1.execute("PRAGMA temp_store;").fetchone()[0]
+            mmap_size = c1.execute("PRAGMA mmap_size;").fetchone()[0]
+        with self.store._tx() as c2:
+            id2 = id(c2)
+        self.assertEqual(id1, id2, "expected persistent SQLite connection reuse")
+        self.assertEqual(sync_mode, 1)  # NORMAL
+        self.assertEqual(temp_store, 2)  # MEMORY
+        self.assertGreaterEqual(mmap_size, 64 * 1024 * 1024)
+
+        self.store.close()
+        self.assertIsNone(self.store._conn)
+        with self.store._tx() as c3:
+            self.assertIsNotNone(c3)
+            # Simulate atomic file replacement changing inode
+            self.store._conn_inode = -1
+        with self.store._tx() as c4:
+            self.assertNotEqual(id(c3), id(c4))
+        self.store.close()
+
     def test_models_artifacts_deployments_and_rollback(self) -> None:
         mdl = self.store.upsert_model(
             {
@@ -519,7 +542,7 @@ class TestHostCtl(unittest.TestCase):
 
 class TestAimeeCore(unittest.TestCase):
     def test_all_six_canonical_models_match_default_on(self) -> None:
-        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 6)
+        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 8)
         cases = [
             ("gemma4-e2b", {"architecture": "gemma4", "num_hidden_layers": 35, "hidden_size": 1536}),
             ("gemma4-e4b", {"architecture": "gemma4", "num_hidden_layers": 42, "hidden_size": 2560}),
@@ -527,6 +550,8 @@ class TestAimeeCore(unittest.TestCase):
             ("gemma4-26b", {"architecture": "gemma4", "num_local_experts": 16}),
             ("qwen3-8-27b", {"architecture": "qwen3_8", "num_hidden_layers": 64, "hidden_size": 5120, "has_gated_deltanet": True}),
             ("qwen4-35b-a3b", {"architecture": "qwen4exp", "num_local_experts": 128, "has_gated_deltanet": True}),
+            ("muse-glimmer-1.5-30b", {"architecture": "muse_glimmer", "num_local_experts": 64}),
+            ("nemochonk-nano-95b", {"architecture": "nemochonk", "num_local_experts": 128, "has_gated_deltanet": True}),
         ]
         for expected_id, meta in cases:
             m = match_aimee_native_model(meta, aimee_native_installed=True, engine_id="radiance")
