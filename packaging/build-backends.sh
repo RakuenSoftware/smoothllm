@@ -445,6 +445,20 @@ for path, data, pkgs_to_build in selected:
                 encoding="utf-8",
             )
             shutil.copy2(path, manifest_dir / f"{name}.json")
+            # Re-establish hardlinks among identical Go multicall module binaries after copytree
+            mod_dir = stage / "usr/libexec/aimee-modules"
+            if mod_dir.is_dir():
+                seen_hashes: dict[bytes, Path] = {}
+                import hashlib
+                for mf in sorted(mod_dir.glob("aimee-module-*")):
+                    if not mf.is_file() or mf.is_symlink():
+                        continue
+                    digest = hashlib.sha256(mf.read_bytes()).digest()
+                    if digest in seen_hashes:
+                        mf.unlink()
+                        os.link(seen_hashes[digest], mf)
+                    else:
+                        seen_hashes[digest] = mf
             out_deb = out_dir / f"{name}_{version}_{arch}.deb"
             subprocess.run(
                 ["dpkg-deb", "--root-owner-group", "--build", str(stage), str(out_deb)],

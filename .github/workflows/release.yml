@@ -1,15 +1,19 @@
 # Build SmoothLLM's channel packages (packaging/), SmoothLLM tools/UI/config
-# Debian packages (debian/), and hybrid BIOS+UEFI installer ISO (iso/).
+# Debian packages (debian/), native backend/Aimee packages (aimee-embedded,
+# aimee-native, Smoothinfer), and hybrid BIOS+UEFI installer ISO (iso/).
 #
 # - On every push to main (including merged PRs) and on v* tags: builds and
 #   verifies the GPU channel packages, builds SmoothGUI (smoothllm-ui), builds
-#   the SmoothLLM Debian Trixie packages and hybrid BIOS+UEFI installer ISO,
-#   and publishes all .deb files, the .iso, SHA256SUMS, and provenance
+#   the SmoothLLM Debian Trixie packages alongside smoothllm-aimee-cli,
+#   smoothllm-aimee-server (single-binary aimee-embedded + local UDS),
+#   smoothllm-aimee-native, and smoothllm-backend-smoothinfer (+ vulkan, xdna,
+#   intel-npu), bundles them into the hybrid BIOS+UEFI installer ISO, and
+#   publishes every .deb, the .iso, SHA256SUMS, and Sigstore provenance
 #   attestations to a GitHub Release for smoothapt ingestion into `smoothllm`.
 # - On PRs touching packaging/ or this workflow (and weekly schedule): builds
 #   and checks the vendor channel packages against live repositories.
-# - On workflow_dispatch: runs the full build (channel .debs, SmoothLLM .debs,
-#   ISO, SHA256SUMS) as workflow artifacts without publishing a release.
+# - On workflow_dispatch: runs the full build as workflow artifacts without
+#   publishing a release.
 name: release
 
 on:
@@ -160,16 +164,228 @@ jobs:
           path: release-debs/*.deb
           retention-days: 1
 
+  build-aimee:
+    name: Build smoothllm-aimee-cli & smoothllm-aimee-server (aimee-embedded v1.3.1)
+    needs: [build]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install C, Go 1.26.12, and Node 22 build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git curl ca-certificates python3 dpkg-dev \
+            libpq-dev libp11-kit-dev libsqlite3-dev libssl-dev libzstd-dev zlib1g-dev \
+            libcrypt-dev libpam0g-dev libcurl4-openssl-dev xz-utils
+          curl -fsSL https://go.dev/dl/go1.26.12.linux-amd64.tar.gz | tar -C /usr/local -xz
+          curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz | tar -C /usr/local --strip-components=1 -xJ
+
+      - name: Compile and package smoothllm-aimee-cli & smoothllm-aimee-server
+        run: |
+          export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"
+          ./packaging/compile-backend.sh \
+            --component aimee \
+            --version "${{ needs.build.outputs.version }}" \
+            --out-dir packaging/out/backends
+          ls -lh packaging/out/backends/*.deb
+
+      - name: Upload Aimee .deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-aimee
+          path: packaging/out/backends/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  build-aimee-native:
+    name: Build smoothllm-aimee-native (amd64)
+    needs: [build]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.98.1 toolchain and build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl git ca-certificates python3 dpkg-dev pkg-config libssl-dev
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.98.1
+
+      - name: Compile and package smoothllm-aimee-native
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          ./packaging/compile-backend.sh \
+            --component aimee-native \
+            --version "${{ needs.build.outputs.version }}" \
+            --out-dir packaging/out/backends
+          ls -lh packaging/out/backends/*.deb
+
+      - name: Upload aimee-native .deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-aimee-native
+          path: packaging/out/backends/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  build-smoothinfer:
+    name: Build smoothllm-backend-smoothinfer (CPU + Vulkan + XDNA + Intel NPU)
+    needs: [build]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Smoothinfer build dependencies and SmoothKernel UAPI headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git curl ca-certificates python3 dpkg-dev \
+            libvulkan-dev glslc libzstd-dev zlib1g-dev libdrm-dev pkg-config
+          # Extract <drm/amdxdna_accel.h> and <drm/ivpu_accel.h> from pinned SmoothKernel linux-libc-dev
+          # so libsi_xdna.so and libsi_intel_npu.so compile natively on Debian Trixie.
+          python3 - <<'PY'
+          import json, os, subprocess, tempfile, urllib.request
+          from pathlib import Path
+          tag = Path("iso/smoothkernel-version").read_text().strip()
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/RakuenSoftware/smoothkernel/releases/tags/{tag}",
+              headers={"Accept": "application/vnd.github+json", "User-Agent": "smoothllm-ci"},
+          )
+          tok = os.environ.get("GH_TOKEN", "")
+          if tok:
+              req.add_header("Authorization", f"Bearer {tok}")
+          rel = json.loads(urllib.request.urlopen(req, timeout=60).read())
+          asset = next(
+              (a for a in rel.get("assets", []) if a["name"].startswith("linux-libc-dev_") and a["name"].endswith("_amd64.deb")),
+              None,
+          )
+          if asset is None:
+              raise SystemExit(f"linux-libc-dev amd64 asset not found in smoothkernel {tag}")
+          with tempfile.TemporaryDirectory() as tmp:
+              deb_p = Path(tmp) / asset["name"]
+              dl = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "smoothllm-ci"})
+              deb_p.write_bytes(urllib.request.urlopen(dl, timeout=180).read())
+              ext = Path(tmp) / "extract"
+              subprocess.run(["dpkg-deb", "-x", str(deb_p), str(ext)], check=True)
+              for hdr in ("amdxdna_accel.h", "ivpu_accel.h"):
+                  matches = list(ext.rglob(hdr))
+                  if matches:
+                      dst = Path("/usr/include/drm") / hdr
+                      dst.parent.mkdir(parents=True, exist_ok=True)
+                      dst.write_bytes(matches[0].read_bytes())
+                      print(f"Installed UAPI header: {dst}")
+          PY
+
+      - name: Compile and package Smoothinfer (base + Vulkan + XDNA + Intel NPU)
+        run: |
+          si_backends="cpu,vulkan"
+          [[ -f /usr/include/drm/amdxdna_accel.h ]] && si_backends="${si_backends},xdna"
+          [[ -f /usr/include/drm/ivpu_accel.h ]] && si_backends="${si_backends},intel_npu"
+          echo "Building Smoothinfer with backends: ${si_backends}"
+          ./packaging/compile-backend.sh \
+            --component smoothinfer \
+            --version "${{ needs.build.outputs.version }}" \
+            --gpu-backends "${si_backends}" \
+            --out-dir packaging/out/backends
+          ls -lh packaging/out/backends/*.deb
+
+      - name: Upload Smoothinfer .deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-smoothinfer
+          path: packaging/out/backends/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble-iso-debs:
+    name: Assemble & verify offline ISO .deb bundle (core + Aimee + Smoothinfer)
+    needs: [build-debs, build-aimee, build-aimee-native, build-smoothinfer]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download SmoothLLM core .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: smoothllm-release-debs
+          path: iso-debs
+
+      - name: Download Aimee embedded .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-aimee
+          path: iso-debs
+
+      - name: Download aimee-native .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-aimee-native
+          path: iso-debs
+
+      - name: Download Smoothinfer .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-smoothinfer
+          path: iso-debs
+
+      - name: Verify zero dpkg file overlaps across ISO package set
+        run: |
+          ls -lh iso-debs/*.deb
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          owners = {}
+          overlaps = []
+          for deb in sorted(Path("iso-debs").glob("*.deb")):
+              pkg = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Package"], text=True).strip()
+              contents = subprocess.check_output(["dpkg-deb", "--contents", str(deb)], text=True)
+              for line in contents.splitlines():
+                  if not line or line.startswith("d"):
+                      continue
+                  parts = line.split()
+                  if len(parts) < 6:
+                      continue
+                  fpath = "/" + parts[5].lstrip("./")
+                  if fpath in owners and owners[fpath] != pkg:
+                      overlaps.append((fpath, owners[fpath], pkg))
+                  else:
+                      owners[fpath] = pkg
+          if overlaps:
+              for fpath, a, b in overlaps[:20]:
+                  print(f"OVERLAP: {fpath} owned by both {a} and {b}")
+              raise SystemExit(f"Found {len(overlaps)} dpkg file overlaps")
+          print(f"OK: verified {len(owners)} packaged paths across {len(list(Path('iso-debs').glob('*.deb')))} .deb files with zero overlaps")
+          PY
+
+      - name: Upload unified ISO .deb bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoothllm-iso-debs
+          path: iso-debs/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
   build-iso:
     name: Build hybrid BIOS+UEFI Installer ISO (smoothiso)
-    needs: [build, build-debs]
+    needs: [build, assemble-iso-debs]
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     uses: RakuenSoftware/smoothiso/.github/workflows/build-product-iso.yml@main
     with:
       product_id: smoothllm
       version: ${{ needs.build.outputs.version }}
       arch: amd64
-      debs_artifact: smoothllm-release-debs
+      debs_artifact: smoothllm-iso-debs
       iso_artifact_name: smoothllm-release-iso
       use_shared_builder: true
 
@@ -214,8 +430,8 @@ jobs:
           push-to-registry: true
 
   publish:
-    name: Attest & publish release (.deb + .iso + container)
-    needs: [build, build-debs, build-iso, build-docker]
+    name: Attest & publish release (.deb + backends + .iso + container)
+    needs: [build, build-debs, build-aimee, build-aimee-native, build-smoothinfer, build-iso, build-docker]
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
@@ -229,6 +445,24 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: channel-packages
+          path: release-assets
+
+      - name: Download Aimee embedded .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-aimee
+          path: release-assets
+
+      - name: Download aimee-native .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-aimee-native
+          path: release-assets
+
+      - name: Download Smoothinfer .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-smoothinfer
           path: release-assets
 
       - name: Download ISO artifact

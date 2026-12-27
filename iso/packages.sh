@@ -63,6 +63,8 @@ if [[ "${SMOOTHLLM_INCLUDE_SMOOTHINFER:-1}" == "1" ]]; then
   PACKAGES+=(
     "smoothllm-backend-smoothinfer"
     "smoothllm-backend-smoothinfer-vulkan"
+    "smoothllm-backend-smoothinfer-xdna"
+    "smoothllm-backend-smoothinfer-intel-npu"
   )
   if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
     PACKAGES+=("smoothllm-backend-smoothinfer-hip")

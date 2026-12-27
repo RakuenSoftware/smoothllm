@@ -58,9 +58,7 @@
       "binaries": [
         "/usr/bin/aimee-embedded",
         "/usr/bin/aimee-server",
-        "/usr/bin/aimee-runtime-web",
-        "/usr/bin/aimee-embedded-configure",
-        "/usr/bin/aimee-embedded-install"
+        "/usr/bin/aimee-runtime-web"
       ],
       "systemd_units": [
         "smoothllm-aimee-server.service"
@@ -78,7 +76,12 @@
         "/usr/share/doc/smoothllm-aimee-server/THIRD_PARTY_NOTICES.md"
       ],
       "embedded_socket": "/var/lib/aimee/aimee-http.sock",
-      "local_transport": "unix"
+      "local_transport": "unix",
+      "helper_scripts": [
+        "/usr/bin/aimee-embedded-entrypoint",
+        "/usr/bin/aimee-embedded-configure",
+        "/usr/bin/aimee-embedded-install"
+      ]
     }
   ],
   "smoke_checks": [
