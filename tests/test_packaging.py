@@ -305,7 +305,7 @@ class TestPackaging(unittest.TestCase):
                 self.assertEqual(plan["upstream_commit"], "a2013a488b9c14cb589e733ce26e019deecbaa09")
             if comp == "aimee-native":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee-native")
-                self.assertEqual(plan["upstream_commit"], "a2e924afe6dbd03d4628af9d10e7399acfd51fdc")
+                self.assertEqual(plan["upstream_commit"], "7a374e80542decbacb96c4886d3768ca54fcdaa4")
             if comp == "smoothinfer":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/Smoothinfer")
                 self.assertEqual(plan["upstream_commit"], "b4d18a765ea4e6768cbf734a9c60ac02c9dda789")

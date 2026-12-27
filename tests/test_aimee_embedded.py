@@ -103,11 +103,19 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn("AIMEE_DEFAULT_PROVIDER=smooth-radiance", env_text)
             self.assertIn(f"AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE={proxy_secret}", env_text)
             self.assertIn("AIMEE_MEMORY_PROVISION=on", env_text)
+            self.assertIn("AIMEE_MEMORY_ACCOUNTS=aimee,admin,smoothllm-aimee-native", env_text)
             self.assertIn("AIMEE_MEMORY_TYPED_FACTS=off", env_text)
             self.assertIn("SYNTHESIS_ENDPOINT=http://127.0.0.1:8000", env_text)
             self.assertIn("SYNTHESIS_MODEL=qwen4-35b-a3b", env_text)
 
-            # Custom operator aimee.yaml (without managed header) and extra models are preserved
+            # Custom operator aimee.yaml (without managed header), extra AIMEE_MEMORY_ACCOUNTS, and extra models are preserved
+            env_file.write_text(
+                env_file.read_text(encoding="utf-8").replace(
+                    "AIMEE_MEMORY_ACCOUNTS=aimee,admin,smoothllm-aimee-native",
+                    "AIMEE_MEMORY_ACCOUNTS=alice,aimee",
+                ),
+                encoding="utf-8",
+            )
             (aimee_home / "aimee.yaml").write_text("# custom operator config\naimee:\n  api:\n    http_port: 8740\n", encoding="utf-8")
             models_doc["default_agent"] = "custom-op"
             models_doc["models"].append({"name": "custom-op", "model": "my-model", "endpoint": "https://example.invalid/v1"})
@@ -127,6 +135,7 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             models_doc2 = json.loads((aimee_home / "models.json").read_text(encoding="utf-8"))
             self.assertEqual(models_doc2["default_agent"], "custom-op")
             self.assertEqual({m["name"] for m in models_doc2["models"]}, {"smooth-radiance", "custom-op"})
+            self.assertIn("AIMEE_MEMORY_ACCOUNTS=aimee,admin,smoothllm-aimee-native,alice", env_file.read_text(encoding="utf-8"))
 
     def test_systemd_unit_and_packaging_no_dpkg_overlap(self) -> None:
         unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-server.service").read_text(encoding="utf-8")
@@ -136,6 +145,7 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
         self.assertIn("AIMEE_MODULES_DIR=/usr/libexec/aimee-modules", unit)
         self.assertIn("AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE=/etc/smoothllm/aimee-proxy.secret", unit)
         self.assertIn("AIMEE_MEMORY_PROVISION=on", unit)
+        self.assertIn("AIMEE_MEMORY_ACCOUNTS=aimee,admin,smoothllm-aimee-native", unit)
         self.assertIn("RuntimeDirectoryMode=0755", unit)
 
         compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
