@@ -8,7 +8,6 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BACKENDS_DIR="${SCRIPT_DIR}/backends"
 WORK_DIR="${WORK_DIR:-/tmp/smoothllm-backend-build}"
 OUT_DIR="${SCRIPT_DIR}/out/backends"
