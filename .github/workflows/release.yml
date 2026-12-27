@@ -326,6 +326,41 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-smoothinfer-hip:
+    name: Build smoothllm-backend-smoothinfer-hip (ROCm 10.2 multi-ISA)
+    needs: [build]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ROCm 10.2 HIP compiler and build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends             build-essential cmake ninja-build git curl ca-certificates gnupg python3 dpkg-dev             libzstd-dev zlib1g-dev pkg-config
+          mkdir -p /usr/share/keyrings
+          curl -fsSL https://stable.repo.amd.com/rocm/gpg/packages.gpg             | gpg --dearmor --output /usr/share/keyrings/amd-rocm-archive-keyring.gpg
+          cp packaging/apt/smoothllm-rocm.sources /etc/apt/sources.list.d/smoothllm-rocm.sources
+          cp packaging/apt/90-smoothllm-pins.pref /etc/apt/preferences.d/90-smoothllm-pins.pref
+          apt-get update
+          apt-get install -y --no-install-recommends amdrocm-runtime-dev10.2 amdrocm-llvm10.2
+
+      - name: Compile and package smoothllm-backend-smoothinfer-hip
+        run: |
+          export PATH="/opt/rocm/core-10.2/bin:/opt/rocm/core-10.2/llvm/bin:$PATH"
+          ./packaging/compile-backend.sh             --component smoothinfer             --version "${{ needs.build.outputs.smoothinfer_version }}"             --gpu-backends hip             --out-dir packaging/out/backends-hip
+          ls -lh packaging/out/backends-hip/smoothllm-backend-smoothinfer-hip_*.deb
+
+      - name: Upload Smoothinfer HIP plugin .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-debs-smoothinfer-hip
+          path: packaging/out/backends-hip/smoothllm-backend-smoothinfer-hip_*.deb
+          if-no-files-found: error
+          retention-days: 1
+
   assemble-iso-debs:
     name: Assemble & verify offline ISO .deb bundle (core + Aimee + Smoothinfer)
     needs: [build-debs, build-aimee, build-aimee-native, build-smoothinfer]
@@ -448,7 +483,7 @@ jobs:
 
   publish:
     name: Attest & publish release (.deb + backends + .iso + container)
-    needs: [build, build-debs, build-aimee, build-aimee-native, build-smoothinfer, build-iso, build-docker]
+    needs: [build, build-debs, build-aimee, build-aimee-native, build-smoothinfer, build-smoothinfer-hip, build-iso, build-docker]
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
@@ -480,6 +515,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: backend-debs-smoothinfer
+          path: release-assets
+
+      - name: Download Smoothinfer HIP plugin .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-debs-smoothinfer-hip
           path: release-assets
 
       - name: Download ISO artifact

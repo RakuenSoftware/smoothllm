@@ -452,11 +452,14 @@ def sync_embedded_models_json(
         if not updated_sid_model:
             models.append(sid_model_defaults)
 
-    if not doc.get("default_agent"):
+    current_default = str(doc.get("default_agent") or "").strip()
+    if not current_default:
         if smoothinfer_endpoint is not None and (prefer_smoothinfer or endpoint.source == "default_fallback"):
             doc["default_agent"] = "smoothinfer"
         else:
             doc["default_agent"] = "smooth-radiance"
+    elif current_default == "smooth-radiance" and smoothinfer_endpoint is not None and prefer_smoothinfer:
+        doc["default_agent"] = "smoothinfer"
     doc["providers"] = providers
     doc["models"] = models
 

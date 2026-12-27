@@ -551,24 +551,37 @@ PYEOF
       -DCMAKE_BUILD_TYPE=Release
       -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG"
       -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG"
-      -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
       -DSI_BUILD_TESTS=OFF
     )
+    if [[ ",${GPU_BACKENDS}," != *",hip,"* ]]; then
+      SI_CMAKE_ARGS+=(-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)
+    fi
     if [[ ",${GPU_BACKENDS}," == *",vulkan,"* ]]; then
       SI_CMAKE_ARGS+=(-DSI_WITH_VULKAN=ON)
     else
       SI_CMAKE_ARGS+=(-DSI_WITH_VULKAN=OFF)
     fi
-    if [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && [[ -d "${THEROCK_ROOT}" || -n "$(command -v hipcc || true)" ]]; then
+    SI_ROCM_DIR=""
+    for cand in "${THEROCK_ROOT}" "/opt/rocm/core-10.2" "/opt/rocm"; do
+      if [[ -n "${cand}" && -d "${cand}" && -x "${cand}/bin/hipcc" ]]; then
+        SI_ROCM_DIR="${cand}"
+        break
+      fi
+    done
+    if [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && [[ -n "${SI_ROCM_DIR}" || -n "$(command -v hipcc || true)" ]]; then
       SI_HIP="${SI_HIP_TARGETS:-gfx906;gfx1100;gfx1103;gfx1151;gfx1201}"
       SI_CMAKE_ARGS+=(-DSI_WITH_HIP=ON -DSI_HIP_TARGETS="${SI_HIP}")
-      if [[ -d "${THEROCK_ROOT}" ]]; then
+      if [[ -n "${SI_ROCM_DIR}" ]]; then
+        export ROCM_PATH="${SI_ROCM_DIR}"
+        export PATH="${SI_ROCM_DIR}/bin:${SI_ROCM_DIR}/llvm/bin:${PATH}"
         SI_CMAKE_ARGS+=(
-          -DCMAKE_PREFIX_PATH="${THEROCK_ROOT}"
-          -DROCM_PATH="${THEROCK_ROOT}"
-          -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--disable-new-dtags -Wl,-rpath,${THEROCK_ROOT}/lib"
+          -DCMAKE_PREFIX_PATH="${SI_ROCM_DIR}"
+          -DROCM_PATH="${SI_ROCM_DIR}"
+          -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--disable-new-dtags -Wl,-rpath,/opt/rocm/core-10.2/lib:/opt/rocm/lib:${THEROCK_ROOT}/lib"
         )
-        export ROCM_PATH="${THEROCK_ROOT}"
+        if [[ -x "${SI_ROCM_DIR}/llvm/bin/clang++" ]]; then
+          SI_CMAKE_ARGS+=(-DCMAKE_HIP_COMPILER="${SI_ROCM_DIR}/llvm/bin/clang++")
+        fi
       fi
     else
       SI_CMAKE_ARGS+=(-DSI_WITH_HIP=OFF)

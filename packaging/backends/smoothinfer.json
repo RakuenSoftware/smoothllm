@@ -91,9 +91,9 @@
       "backend": "hip",
       "depends": [
         "smoothllm-backend-smoothinfer (= ${binary:Version})",
-        "smoothllm-rocm-therock"
+        "amdrocm-runtime10.2 | smoothllm-rocm-therock"
       ],
-      "runtime_family": "therock",
+      "runtime_family": "rocm",
       "plugins": [
         "libsi_hip.so"
       ]
