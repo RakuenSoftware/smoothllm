@@ -47,11 +47,11 @@ Both `7.4-rc6` variants booted cleanly on `.252` with zero regressions, `kernel.
 
 ## SmoothLLM inference kernel config fragment
 
-SmoothLLM ships [`packaging/kernel/smoothllm-inference.fragment`](../packaging/kernel/smoothllm-inference.fragment) (installed to `/usr/share/smoothllm/kernel/smoothllm-inference.fragment`) for SmoothKernel `KERNEL_CONFIG_FRAGMENT=` builds targeting `aimee`, `aimee-native`, and `Smoothinfer`:
+SmoothLLM ships [`packaging/kernel/smoothllm-inference.fragment`](../packaging/kernel/smoothllm-inference.fragment) (installed to `/usr/share/smoothllm/kernel/smoothllm-inference.fragment`) for SmoothKernel `KERNEL_CONFIG_FRAGMENT=` builds targeting `aimee`, `aimee-native`, and `Smoothinfer`.
 
-- **NPU compute acceleration:** `CONFIG_DRM_ACCEL=y`, `CONFIG_DRM_ACCEL_AMDXDNA=m`, `CONFIG_DRM_ACCEL_IVPU=m` — required for Smoothinfer `--npu-hybrid` zero-copy DMA-BUF prefill on AMD Phoenix/Strix XDNA and Intel NPU hosts (paired with `packaging/udev/70-smoothllm-compute.rules`).
-- **Opt-in shmem/tmpfs hugepages:** `CONFIG_TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE=y`, `CONFIG_TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE=y`, and `CONFIG_HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON=y` — improves TLB efficiency for PostgreSQL `shared_buffers`, `aims-db`, and inference shared memory without blanket compaction stalls.
-- **Asserted invariants:** locks `PCI_P2PDMA`, `DMABUF_MOVE_NOTIFY`, `HSA_AMD{,_SVM,_P2P}`, `DRM_AMDGPU_USERPTR`, `SCHED_BORE`, `PREEMPT_DYNAMIC`, `HZ_1000`, `RCU_NOCB_CPU`, `IO_URING`, `BLK_WBT_MQ`, `LRU_GEN`, `TCP_CONG_BBR`, `NET_SCH_FQ`, and `NET_RX_BUSY_POLL`.
+- **NPU compute drivers:** Enables `CONFIG_DRM_ACCEL=y`, `CONFIG_DRM_ACCEL_AMDXDNA=m`, and `CONFIG_DRM_ACCEL_IVPU=m`. Smoothinfer `--npu-hybrid` needs these drivers for DMA-BUF prefill on AMD XDNA and Intel NPU hosts, paired with `packaging/udev/70-smoothllm-compute.rules`.
+- **Opt-in shmem and tmpfs hugepages:** Enables `CONFIG_TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE=y`, `CONFIG_TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE=y`, and `CONFIG_HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON=y`. Shared memory callers such as PostgreSQL `shared_buffers` and `aims-db` get large pages on request without forcing system-wide compaction.
+- **Locked kernel invariants:** Pins `PCI_P2PDMA`, `DMABUF_MOVE_NOTIFY`, `HSA_AMD{,_SVM,_P2P}`, `DRM_AMDGPU_USERPTR`, `SCHED_BORE`, `PREEMPT_DYNAMIC`, `HZ_1000`, `RCU_NOCB_CPU`, `IO_URING`, `BLK_WBT_MQ`, `LRU_GEN`, `TCP_CONG_BBR`, `NET_SCH_FQ`, and `NET_RX_BUSY_POLL`.
 
 ## Refreshing this snapshot
 
