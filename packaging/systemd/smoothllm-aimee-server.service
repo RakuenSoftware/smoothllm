@@ -1,5 +1,5 @@
 [Unit]
-Description=SmoothLLM Local Aimee Embedded Server (mTLS Authority :8743 & Embedded Dashboard /aimee-app)
+Description=SmoothLLM Local Aimee Embedded Server (Local UDS aimee-http.sock, mTLS :8743 & Dashboard /aimee-app)
 Documentation=https://github.com/RakuenSoftware/aimee
 After=network-online.target postgresql.service radiance.service smoothinfer.service smoothllm-gateway.service
 Wants=network-online.target postgresql.service smoothinfer.service radiance.service
@@ -24,6 +24,8 @@ Environment=AIMEE_WEB_BASE_PATH=/aimee-app
 Environment=AIMEE_WEB_TRUSTED_PROXY_SECRET_FILE=/etc/smoothllm/aimee-proxy.secret
 Environment=AIMEE_WEB_TRUSTED_PROXY_USER_HEADER=X-Aimee-Forwarded-User
 Environment=AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER=admin
+Environment=AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock
+Environment=AIMEE_EMBEDDED_AUTO_CONFIGURE=off
 Environment=AIMEE_MEMORY_PROVISION=on
 Environment=AIMEE_MEMORY_TYPED_FACTS=off
 Environment=MALLOC_ARENA_MAX=2
@@ -32,6 +34,8 @@ Environment=GOMEMLIMIT=1GiB
 EnvironmentFile=-/etc/default/smoothllm-aimee-server
 ExecStartPre=-/usr/bin/smoothllm-aimee-configure --apply
 ExecStart=/usr/bin/aimee-embedded-entrypoint
+# Wait up to 30s for local UDS aimee-http.sock (returns immediately once bound) so dependent aimee-native bridges start with zero race.
+ExecStartPost=-/bin/sh -c 'i=0; while [ "$i" -lt 120 ]; do [ -S /var/lib/aimee/aimee-http.sock ] && exit 0; i=$((i + 1)); sleep 0.25; done; exit 0'
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

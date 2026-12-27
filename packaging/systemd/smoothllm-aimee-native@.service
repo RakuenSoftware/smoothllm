@@ -1,7 +1,8 @@
 [Unit]
 Description=SmoothLLM Aimee Native Memory & Tool Bank Bridge (%i)
 Documentation=https://github.com/RakuenSoftware/smoothllm
-After=network-online.target smoothllm-deploy@%i.service
+After=network-online.target smoothllm-deploy@%i.service smoothllm-aimee-server.service
+Wants=smoothllm-aimee-server.service
 BindsTo=smoothllm-deploy@%i.service
 PartOf=smoothllm-deploy@%i.service
 
@@ -9,12 +10,15 @@ PartOf=smoothllm-deploy@%i.service
 Type=simple
 User=smoothllm-aimee-native
 Group=smoothllm-aimee-native
+SupplementaryGroups=aimee
+Environment=AIMEE_HOME=/var/lib/aimee
+Environment=AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock
 EnvironmentFile=/etc/smoothllm/aimee-native/%i.env
-# Fail-closed authority: reads owner-only (0600, non-symlink) mTLS profile files
-# under /var/lib/smoothllm/aimee-client/ owned exclusively by smoothllm-aimee-native.
+# Direct local UDS authority (/var/lib/aimee/aimee-http.sock via group aimee SO_PEERCRED)
+# with fail-closed remote mTLS fallback (/var/lib/smoothllm/aimee-client, mode 0600).
 # /var/lib/smoothllm/aimee-native (0750) and slots/ (0770, group smoothllm-admin)
 # are provisioned by smoothllm-tools.postinst and must not be reset to 0700 here.
-ExecStart=/usr/bin/aimee-native $AIMEE_NATIVE_ARGS
+ExecStart=/usr/bin/aimee-native --root /var/lib/smoothllm/aimee-native $AIMEE_NATIVE_ARGS
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
@@ -29,7 +33,7 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/
-ReadWritePaths=/var/lib/smoothllm/aimee-native /run/smoothllm
+ReadWritePaths=/var/lib/smoothllm/aimee-native /run/smoothllm -/var/lib/aimee
 
 [Install]
 WantedBy=multi-user.target

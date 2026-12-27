@@ -2,6 +2,7 @@
 Description=SmoothLLM Aimee Native 3-Slot Memory & Tool Bank Bridge (Smoothinfer)
 Documentation=https://github.com/RakuenSoftware/aimee-native
 After=network-online.target smoothinfer.service smoothllm-aimee-server.service
+Wants=smoothllm-aimee-server.service
 BindsTo=smoothinfer.service
 PartOf=smoothinfer.service
 
@@ -9,11 +10,14 @@ PartOf=smoothinfer.service
 Type=simple
 User=smoothllm-aimee-native
 Group=smoothllm-aimee-native
+SupplementaryGroups=aimee
+Environment=AIMEE_HOME=/var/lib/aimee
+Environment=AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock
 Environment=AIMEE_CLIENT_PROFILE_DIR=/var/lib/smoothllm/aimee-client
 Environment=AIMEE_NATIVE_INGEST_CONVERSATIONS=1
 Environment="AIMEE_NATIVE_ARGS=serve-smoothinfer --listen 127.0.0.1:8001 --smoothinfer-url http://127.0.0.1:8000 --store all --limit-tokens 6144 --native-budget-tokens 16384 --native-tools --ingest-conversations"
 EnvironmentFile=-/etc/default/aimee-native-smoothinfer
-ExecStart=/usr/bin/aimee-native $AIMEE_NATIVE_ARGS
+ExecStart=/usr/bin/aimee-native --root /var/lib/smoothllm/aimee-native $AIMEE_NATIVE_ARGS
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
@@ -28,7 +32,7 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/
-ReadWritePaths=/var/lib/smoothllm/aimee-native /run/smoothllm
+ReadWritePaths=/var/lib/smoothllm/aimee-native /run/smoothllm -/var/lib/aimee
 
 [Install]
 WantedBy=multi-user.target

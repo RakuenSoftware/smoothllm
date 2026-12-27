@@ -95,6 +95,7 @@ expected_aimee_models = {
     "qwen4-35b-a3b",
     "muse-glimmer-1.5-30b",
     "nemochonk-nano-95b",
+    "inkling-2-mini",
 }
 
 seen_packages: dict[str, str] = {}

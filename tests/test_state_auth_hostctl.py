@@ -542,7 +542,7 @@ class TestHostCtl(unittest.TestCase):
 
 class TestAimeeCore(unittest.TestCase):
     def test_all_six_canonical_models_match_default_on(self) -> None:
-        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 8)
+        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 9)
         cases = [
             ("gemma4-e2b", {"architecture": "gemma4", "num_hidden_layers": 35, "hidden_size": 1536}),
             ("gemma4-e4b", {"architecture": "gemma4", "num_hidden_layers": 42, "hidden_size": 2560}),

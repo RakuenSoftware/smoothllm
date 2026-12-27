@@ -9,6 +9,12 @@ Type=simple
 User=smoothllm-admin
 Group=smoothllm-admin
 SupplementaryGroups=render video
+Environment=XDG_CACHE_HOME=/var/lib/smoothllm/cache
+Environment=MESA_SHADER_CACHE_DIR=/var/lib/smoothllm/cache/mesa
+Environment=MESA_SHADER_CACHE_MAX_SIZE=2G
+Environment=AMD_COMGR_CACHE_DIR=/var/lib/smoothllm/cache/comgr
+Environment=CUDA_CACHE_PATH=/var/lib/smoothllm/cache/cuda
+Environment=CUDA_CACHE_MAXSIZE=2147483648
 EnvironmentFile=/etc/smoothllm/deployments/%i.env
 # Unit-scoped runtime paths (e.g. /opt/smoothllm/therock for experimental
 # heterogeneous AMD) are injected strictly inside %i.env, never globally.

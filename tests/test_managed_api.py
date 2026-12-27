@@ -177,7 +177,7 @@ class TestManagedInferenceAPI(unittest.TestCase):
                 code, _, raw = self._req(f"{base}/api/v1/aimee", headers={"Cookie": cookie_pair})
                 self.assertEqual(code, 200)
                 aimee_data = json.loads(raw)
-                self.assertEqual(len(aimee_data["supported_models"]), 8)
+                self.assertEqual(len(aimee_data["supported_models"]), 9)
 
                 # Reject secret in Aimee enrollment
                 code, _, _ = self._req(

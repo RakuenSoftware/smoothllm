@@ -19,10 +19,14 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_AIMEE_CLI_BIN = Path("/usr/bin/aimee")
+DEFAULT_AIMEE_EMBEDDED_BIN = Path("/usr/bin/aimee-embedded")
 DEFAULT_AIMEE_NATIVE_BIN = Path("/usr/bin/aimee-native")
 DEFAULT_AIMEE_EMBEDDED_INSTALLER = Path("/usr/bin/aimee-embedded-install")
+DEFAULT_AIMEE_HOME_DIR = Path("/var/lib/aimee")
+DEFAULT_AIMEE_EMBEDDED_SOCKET = DEFAULT_AIMEE_HOME_DIR / "aimee-http.sock"
 DEFAULT_AIMEE_PROFILE_DIR = Path("/var/lib/smoothllm/aimee-client")
-DEFAULT_AIMEE_SLOTS_ROOT = Path("/var/lib/smoothllm/aimee-native/slots")
+DEFAULT_AIMEE_NATIVE_ROOT = Path("/var/lib/smoothllm/aimee-native")
+DEFAULT_AIMEE_SLOTS_ROOT = DEFAULT_AIMEE_NATIVE_ROOT / "slots"
 DEFAULT_INFERENCE_PORT = 8000
 DEFAULT_AIMEE_NATIVE_PORT = 8001
 DEFAULT_AIMEE_WEB_PORT = 8444
@@ -176,6 +180,20 @@ SUPPORTED_AIMEE_MODELS: tuple[SupportedAimeeModel, ...] = (
         expected_num_layers=(40, 56),
         is_moe=True,
     ),
+    SupportedAimeeModel(
+        adapter_id="inkling-2-mini",
+        display_name="Inkling 2 Mini",
+        family="inkling2",
+        architecture_summary="Hybrid Attention (Inkling2)",
+        is_hybrid_deltanet=False,
+        recommended_prefix_cache_mib=1024,
+        checkpoint_slots=0,
+        estimated_slot_snapshot_bytes=256 * 1024 * 1024,
+        default_qualification_tier="upstream_supported",
+        expected_hidden_sizes=(2048, 2560),
+        expected_num_layers=(24, 32),
+        is_moe=False,
+    ),
 )
 
 SUPPORTED_MODELS_BY_ID: dict[str, SupportedAimeeModel] = {
@@ -184,7 +202,7 @@ SUPPORTED_MODELS_BY_ID: dict[str, SupportedAimeeModel] = {
 
 UNSUPPORTED_MODEL_EXPLANATION = (
     "Aimee Native is currently supported for Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, "
-    "Qwen4 35B A3B, Muse Glimmer 1.5 30B, and NemoChonk Nano 95B; "
+    "Qwen4 35B A3B, Muse Glimmer 1.5 30B, NemoChonk Nano 95B, and Inkling 2 Mini; "
     "standard inference will run without native memory banks."
 )
 
@@ -368,6 +386,10 @@ def match_aimee_native_model(
         elif "nemochonk" in arch or "nemochonk" in family_hint:
             matched = SUPPORTED_MODELS_BY_ID["nemochonk-nano-95b"]
 
+        # Inkling 2 Mini (Inkling2) topology matching
+        elif "inkling" in arch or "inkling" in family_hint:
+            matched = SUPPORTED_MODELS_BY_ID["inkling-2-mini"]
+
     if matched is None:
         return AimeeNativeMatch(
             supported=False,
@@ -474,6 +496,70 @@ def verify_mtls_profile_dir(profile_dir: Path = DEFAULT_AIMEE_PROFILE_DIR) -> di
     }
 
 
+def verify_embedded_uds_socket(
+    socket_path: Path = DEFAULT_AIMEE_EMBEDDED_SOCKET,
+) -> dict[str, Any]:
+    """Verify co-located aimee-embedded local Unix socket readiness (kernel SO_PEERCRED)."""
+    issues: list[str] = []
+    parent = socket_path.parent
+    parent_mode: str | None = None
+    if parent.is_symlink():
+        issues.append(f"embedded socket parent directory must not be a symlink: {parent}")
+    elif parent.exists():
+        try:
+            pst = os.lstat(parent)
+            pmode = stat.S_IMODE(pst.st_mode)
+            parent_mode = oct(pmode)
+            if (pmode & 0o010) == 0:
+                issues.append(
+                    f"{parent} lacks group traverse bit ({parent_mode}); expected 0710 for local UDS"
+                )
+        except PermissionError:
+            issues.append(f"permission denied inspecting {parent}")
+
+    try:
+        lst = os.lstat(socket_path)
+    except FileNotFoundError:
+        issues.append(f"embedded UDS socket not present: {socket_path}")
+        return {
+            "socket_path": str(socket_path),
+            "ready": False,
+            "exists": False,
+            "is_socket": False,
+            "mode": None,
+            "parent_mode": parent_mode,
+            "issues": issues,
+        }
+    except PermissionError:
+        issues.append(f"permission denied inspecting {socket_path}")
+        return {
+            "socket_path": str(socket_path),
+            "ready": False,
+            "exists": None,
+            "is_socket": None,
+            "mode": None,
+            "parent_mode": parent_mode,
+            "issues": issues,
+        }
+
+    is_link = stat.S_ISLNK(lst.st_mode)
+    is_sock = stat.S_ISSOCK(lst.st_mode)
+    mode_oct = stat.S_IMODE(lst.st_mode)
+    if is_link or not is_sock:
+        issues.append(f"{socket_path} must be a non-symlink Unix domain socket")
+    elif (mode_oct & 0o007) != 0:
+        issues.append(f"{socket_path} is world-accessible ({oct(mode_oct)}); expected 0660")
+    return {
+        "socket_path": str(socket_path),
+        "ready": len(issues) == 0,
+        "exists": True,
+        "is_socket": is_sock,
+        "mode": oct(mode_oct),
+        "parent_mode": parent_mode,
+        "issues": issues,
+    }
+
+
 def _probe_binary_version(binary: Path) -> str | None:
     if not binary.is_file():
         return None
@@ -511,8 +597,10 @@ def inspect_aimee_status(
     *,
     enrollment: dict[str, Any],
     aimee_cli_bin: Path = DEFAULT_AIMEE_CLI_BIN,
+    aimee_embedded_bin: Path = DEFAULT_AIMEE_EMBEDDED_BIN,
     aimee_native_bin: Path = DEFAULT_AIMEE_NATIVE_BIN,
     aimee_embedded_installer: Path = DEFAULT_AIMEE_EMBEDDED_INSTALLER,
+    embedded_socket_path: Path = DEFAULT_AIMEE_EMBEDDED_SOCKET,
     mtls_override: dict[str, Any] | None = None,
     aims_memory_bundle_dir: Path = Path("/opt/aimee/memory"),
     aims_memory_runtime_dir: Path = Path("/opt/aims-memory/server"),
@@ -521,16 +609,34 @@ def inspect_aimee_status(
     """Return full status for SmoothGUI /aimee page without exposing secrets."""
     profile_dir = Path(str(enrollment.get("profile_dir") or DEFAULT_AIMEE_PROFILE_DIR))
     mtls = mtls_override if isinstance(mtls_override, dict) else verify_mtls_profile_dir(profile_dir)
+    embedded_uds = verify_embedded_uds_socket(embedded_socket_path)
     server_state = _probe_systemd_active(AIMEE_SERVER_UNIT)
     mem_bundle = (aims_memory_bundle_dir / "provision/prepare.py").is_file()
     mem_provisioned = (aims_memory_runtime_dir / "bin/launch-resource").is_file()
     sso_configured = trusted_proxy_secret_path.is_file() and not trusted_proxy_secret_path.is_symlink()
+    mode = str(enrollment.get("mode") or "local").strip()
+    local_uds_ready = bool(embedded_uds["ready"])
+    if mode == "remote" and mtls["enrolled"]:
+        transport = "mtls"
+    elif local_uds_ready:
+        transport = "unix"
+    elif mtls["enrolled"]:
+        transport = "mtls"
+    else:
+        transport = "unconfigured"
+    authority_ready = local_uds_ready or bool(mtls["enrolled"])
     return {
         "schema_version": 1,
+        "transport": transport,
         "cli": {
             "installed": aimee_cli_bin.is_file(),
             "binary_path": str(aimee_cli_bin),
             "version": _probe_binary_version(aimee_cli_bin),
+        },
+        "embedded_binary": {
+            "installed": aimee_embedded_bin.is_file(),
+            "binary_path": str(aimee_embedded_bin),
+            "version": _probe_binary_version(aimee_embedded_bin),
         },
         "native_launcher": {
             "installed": aimee_native_bin.is_file(),
@@ -541,11 +647,13 @@ def inspect_aimee_status(
             "installed": aimee_embedded_installer.is_file(),
             "binary_path": str(aimee_embedded_installer),
         },
+        "embedded_uds": embedded_uds,
         "local_server": {
             "unit": AIMEE_SERVER_UNIT,
             "active_state": server_state,
             "active": server_state == "active",
             "deployment_profile": "embedded",
+            "embedded_socket": str(embedded_socket_path),
             "mtls_port": 8743,
             "web_port": DEFAULT_AIMEE_WEB_PORT,
             "web_base_path": DEFAULT_AIMEE_WEB_BASE_PATH,
@@ -565,8 +673,8 @@ def inspect_aimee_status(
         "mtls_profile": mtls,
         "fail_closed_warning": (
             None
-            if mtls["enrolled"]
-            else "Aimee mTLS profile is not enrolled; aimee-native bridges will fail closed with HTTP 503."
+            if authority_ready
+            else "Neither local aimee-embedded UDS (/var/lib/aimee/aimee-http.sock) nor an Aimee mTLS profile is ready; aimee-native bridges will fail closed with HTTP 503."
         ),
         "supported_models": [m.to_dict() for m in SUPPORTED_AIMEE_MODELS],
     }
@@ -586,6 +694,7 @@ def build_aimee_native_bridge_spec(
     policy: AimeeNativePolicy,
     aimee_native_bin: Path = DEFAULT_AIMEE_NATIVE_BIN,
     slot_save_dir: Path | None = None,
+    embedded_socket: Path = DEFAULT_AIMEE_EMBEDDED_SOCKET,
 ) -> dict[str, Any]:
     """Render safe argv and systemd binding for smoothllm-aimee-native@<id>.service."""
     if adapter_id not in SUPPORTED_MODELS_BY_ID:
@@ -646,8 +755,12 @@ def build_aimee_native_bridge_spec(
         "listen_url": f"http://127.0.0.1:{listen_port}",
         "health_url": f"http://127.0.0.1:{listen_port}/health",
         "profile_dir": policy.profile_dir,
+        "embedded_socket": str(embedded_socket),
+        "local_transport": "unix",
         "argv": argv,
         "env": {
+            "AIMEE_HOME": str(embedded_socket.parent),
+            "AIMEE_EMBEDDED_SOCKET": str(embedded_socket),
             "AIMEE_CLIENT_PROFILE_DIR": policy.profile_dir,
             "AIMEE_NATIVE_INGEST_CONVERSATIONS": "1" if policy.ingest_conversations else "0",
         },

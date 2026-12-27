@@ -377,5 +377,80 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn(hdr, _AIMEE_FORWARD_HEADERS)
 
 
+    def test_embedded_uds_native_auto_config_preserves_remote_mtls_and_wires_local_unix(self) -> None:
+        from smoothllm.aimee_embedded import (
+            ensure_aimee_native_embedded_uds_config,
+            resolve_aimee_server_binary,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            native_root = t / "aimee-native"
+            profile_dir = t / "aimee-client"
+            sock = t / "aimee/aimee-http.sock"
+
+            # 1. Local appliance default writes unix:<sock> config.json cleanly
+            r1 = ensure_aimee_native_embedded_uds_config(
+                native_root=native_root,
+                socket_path=sock,
+                profile_dir=profile_dir,
+            )
+            self.assertTrue(r1["configured"])
+            self.assertTrue(r1["changed"])
+            self.assertEqual(r1["transport"], "unix")
+            cfg_doc = json.loads((native_root / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg_doc["endpoint"], f"unix:{sock}")
+            self.assertIsNone(cfg_doc["client_identity"])
+
+            # Idempotent second call reports changed=False
+            r2 = ensure_aimee_native_embedded_uds_config(
+                native_root=native_root,
+                socket_path=sock,
+                profile_dir=profile_dir,
+            )
+            self.assertFalse(r2["changed"])
+
+            # 2. Explicit remote mTLS enrollment is never clobbered
+            profile_dir.mkdir(parents=True)
+            (profile_dir / "remote.conf").write_text("https://aimee.example.internal:8743\ntok\n", encoding="utf-8")
+            r3 = ensure_aimee_native_embedded_uds_config(
+                native_root=native_root,
+                socket_path=sock,
+                profile_dir=profile_dir,
+            )
+            self.assertFalse(r3["configured"])
+            self.assertEqual(r3["transport"], "mtls")
+
+            # 3. Single-binary aimee-embedded takes precedence over legacy aimee-server
+            emb_bin = t / "bin/aimee-embedded"
+            srv_bin = t / "bin/aimee-server"
+            emb_bin.parent.mkdir(parents=True)
+            srv_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertEqual(resolve_aimee_server_binary(embedded_bin=emb_bin, server_bin=srv_bin), srv_bin)
+            emb_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertEqual(resolve_aimee_server_binary(embedded_bin=emb_bin, server_bin=srv_bin), emb_bin)
+
+        # 4. Postinst, systemd units, and ISO hooks enforce 0710 / group aimee / local UDS
+        postinst = (REPO_ROOT / "debian/smoothllm-tools.postinst").read_text(encoding="utf-8")
+        self.assertIn("install -d -m 0710 -o aimee -g aimee /var/lib/aimee", postinst)
+        self.assertIn("usermod -aG aimee smoothllm-aimee-native", postinst)
+
+        an_si = (REPO_ROOT / "packaging/systemd/aimee-native-smoothinfer.service").read_text(encoding="utf-8")
+        self.assertIn("SupplementaryGroups=aimee", an_si)
+        self.assertIn("Environment=AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock", an_si)
+        self.assertIn("--root /var/lib/smoothllm/aimee-native", an_si)
+        self.assertIn("-/var/lib/aimee", an_si)
+
+        an_tpl = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-native@.service").read_text(encoding="utf-8")
+        self.assertIn("SupplementaryGroups=aimee", an_tpl)
+        self.assertIn("Environment=AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock", an_tpl)
+        self.assertIn("--root /var/lib/smoothllm/aimee-native", an_tpl)
+
+        srv_unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-server.service").read_text(encoding="utf-8")
+        self.assertIn("AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock", srv_unit)
+        self.assertIn("AIMEE_EMBEDDED_AUTO_CONFIGURE=off", srv_unit)
+        self.assertIn("ExecStartPost=", srv_unit)
+
+
 if __name__ == "__main__":
     unittest.main()

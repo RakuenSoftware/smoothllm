@@ -44,11 +44,11 @@ Manifests in `packaging/backends/*.json` pin exact upstream commits and split GP
 
 | Component | Pinned tag / commit | Packages | License |
 |---|---|---|---|
-| `smoothinfer` | `v0.1.0-f93a75d` (`f93a75d`) | `smoothllm-backend-smoothinfer`, `-vulkan`, `-hip`, `-cuda`, `-xdna`, `-xpu`, `-intel-npu` | `Apache-2.0` |
+| `smoothinfer` | `v0.1.0-b4d18a7` (`b4d18a7`) | `smoothllm-backend-smoothinfer`, `-vulkan`, `-hip`, `-cuda`, `-xdna`, `-xpu`, `-intel-npu` | `Apache-2.0` |
 | `radiance` | `v2.11.0.53-e125ba6` (`e125ba6`) | `smooth-radiance` + per-arch GPU packages (8 packages) | `Apache-2.0` |
 | `llamacpp` | `v1.2.0` (`7b923e6`) | `smoothllm-backend-llamacpp` + CPU/Vulkan/HIP/CUDA splits (5 packages) | `MIT` |
-| `aimee` | `v1.3.0-c3686eaf4` (`c3686eaf4`) | `smoothllm-aimee-cli`, `smoothllm-aimee-server` | `AGPL-3.0-only` |
-| `aimee-native` | `v0.3.5-3c27be2` (`3c27be2`) | `smoothllm-aimee-native` (`serve-smoothinfer`, `serve-radiance`, `serve-llamacpp`, `--ingest-conversations`) | `AGPL-3.0-only` |
+| `aimee` | `v1.3.1` (`a2013a488`) | `smoothllm-aimee-cli`, `smoothllm-aimee-server` (single-binary `/usr/bin/aimee-embedded`, zero-HTTPS local UDS) | `AGPL-3.0-only` |
+| `aimee-native` | `v0.3.7-a2e924a` (`a2e924a`) | `smoothllm-aimee-native` (9 models, local UDS auto-connect, `TCP_NODELAY` bridge, `--ingest-conversations`) | `AGPL-3.0-only` |
 | `therock` | `1a6e9b33` | `smoothllm-rocm-therock` + per-arch targets under `/opt/smoothllm/therock` (8 packages) | `MIT AND Apache-2.0 WITH LLVM-exception` |
 
 ## Operator usage

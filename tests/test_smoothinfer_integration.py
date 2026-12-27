@@ -291,6 +291,8 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
         post_install = (REPO_ROOT / "iso/post-install.sh").read_text(encoding="utf-8")
         self.assertIn("smoothllm-backend-smoothinfer", post_install)
         self.assertIn("smoothinfer.service", post_install)
+        self.assertIn("aimee-native-smoothinfer.service", post_install)
+        self.assertIn("aimee-embedded", post_install)
 
         dep_page = (REPO_ROOT / "ui-smoothgui/src/pages/DeploymentsPage.tsx").read_text(encoding="utf-8")
         self.assertIn('value="smoothinfer"', dep_page)
@@ -357,6 +359,7 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
                 self.assertIn(f"--listen 127.0.0.1:{bridge_port}", an_txt)
                 self.assertIn("--ingest-conversations", an_txt)
                 self.assertIn('AIMEE_NATIVE_INGEST_CONVERSATIONS="1"', an_txt)
+                self.assertIn('AIMEE_EMBEDDED_SOCKET="/var/lib/aimee/aimee-http.sock"', an_txt)
                 self.assertTrue(res["aimee_native_bridge"]["ingest_conversations"])
 
                 # 2. Embedded Aimee auto-wires through the live 3-slot aimee-native bridge (:bridge_port)
@@ -426,6 +429,92 @@ class TestFirstClassSmoothinferIntegration(unittest.TestCase):
             bridge_srv.shutdown()
             bridge_srv.server_close()
             th.join(timeout=2)
+
+
+    def test_startup_and_run_ordered_bridge_restart_offline_8001_discovery_and_shader_caches(self) -> None:
+        from smoothllm.aimee_embedded import configure_embedded_aimee, discover_aimee_native_smoothinfer
+        from smoothllm.smoothinfer import build_smoothinfer_service_argv_and_env
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            cfg_path = t / "smoothinfer.json"
+            env_path = t / "default/smoothinfer"
+            an_env_path = t / "default/aimee-native-smoothinfer"
+
+            # 1. Persistent shader caches are always emitted for smoothinfer under ProtectHome=yes
+            _, si_env = build_smoothinfer_service_argv_and_env(
+                {"model": "/var/lib/smoothllm/models/inkling-2-mini.gguf", "alias": "inkling-2-mini"}
+            )
+            self.assertEqual(si_env["XDG_CACHE_HOME"], "/var/lib/smoothllm/cache")
+            self.assertEqual(si_env["MESA_SHADER_CACHE_DIR"], "/var/lib/smoothllm/cache/mesa")
+            self.assertEqual(si_env["AMD_COMGR_CACHE_DIR"], "/var/lib/smoothllm/cache/comgr")
+            self.assertEqual(si_env["CUDA_CACHE_PATH"], "/var/lib/smoothllm/cache/cuda")
+
+            # 2. Configure Smoothinfer with Inkling 2 Mini (9th canonical model)
+            res = configure_smoothinfer(
+                {
+                    "model": "/var/lib/smoothllm/models/inkling-2-mini.gguf",
+                    "alias": "inkling-2-mini",
+                    "port": 8000,
+                },
+                restart=False,
+                dry_run=False,
+                config_path=cfg_path,
+                env_path=env_path,
+                aimee_native_env_path=an_env_path,
+            )
+            self.assertTrue(an_env_path.is_file())
+            self.assertEqual(res["config"]["aimee_native"]["adapter_id"], "inkling-2-mini")
+            self.assertEqual(res["config"]["aimee_native"]["listen_port"], 8001)
+
+            # 3. Restarting smoothinfer with bridge env present stops, restarts smoothinfer, AND starts bridge
+            dry_restart = control_smoothinfer_service(
+                "restart", dry_run=True, aimee_native_env_path=an_env_path
+            )
+            self.assertEqual(
+                dry_restart["commands"],
+                [
+                    ["systemctl", "stop", AIMEE_NATIVE_SMOOTHINFER_UNIT],
+                    ["systemctl", "restart", SMOOTHINFER_SERVICE_UNIT],
+                    ["systemctl", "start", AIMEE_NATIVE_SMOOTHINFER_UNIT],
+                ],
+            )
+
+            # 4. Boot-order-safe offline discovery wires Embedded Aimee to :8001 even before bridge starts
+            offline_bridge = discover_aimee_native_smoothinfer(config_path=cfg_path, probe_live=False)
+            self.assertIsNotNone(offline_bridge)
+            assert offline_bridge is not None
+            self.assertEqual(offline_bridge.port, 8001)
+            self.assertEqual(offline_bridge.source, "smoothinfer_json_aimee_native")
+
+            emb_home = t / "var-lib-aimee"
+            emb_env = t / "default/smoothllm-aimee-server"
+            emb_res = configure_embedded_aimee(
+                aimee_home=emb_home,
+                env_file=emb_env,
+                radiance_config_path=t / "missing-radiance.yaml",
+                smoothinfer_config_path=cfg_path,
+                proxy_secret_path=t / "proxy.secret",
+                nginx_proxy_conf_path=t / "nginx-secret.conf",
+                native_root=t / "var-lib-smoothllm-aimee-native",
+                probe_live=False,
+                apply=True,
+            )
+            self.assertEqual(emb_res["smoothinfer"]["port"], 8001)
+            self.assertTrue(emb_res["aimee_native_uds"]["configured"])
+            self.assertEqual(
+                emb_res["aimee_native_uds"]["endpoint"],
+                f"unix:{emb_home / 'aimee-http.sock'}",
+            )
+            emb_env_txt = emb_env.read_text(encoding="utf-8")
+            self.assertIn("AIMEE_DEFAULT_PROVIDER=smoothinfer", emb_env_txt)
+            self.assertIn("AIMEE_LOCAL_LLM_URL=http://127.0.0.1:8001/v1", emb_env_txt)
+            self.assertIn("SYNTHESIS_ENDPOINT=http://127.0.0.1:8000", emb_env_txt)
+            mdoc = json.loads((emb_home / "models.json").read_text(encoding="utf-8"))
+            self.assertEqual(mdoc["default_agent"], "smoothinfer")
+            by_name = {m["name"]: m for m in mdoc["models"]}
+            self.assertEqual(by_name["smoothinfer"]["endpoint"], "http://127.0.0.1:8001/v1")
+            self.assertEqual(by_name["smoothinfer-direct"]["endpoint"], "http://127.0.0.1:8000/v1")
 
 
 if __name__ == "__main__":

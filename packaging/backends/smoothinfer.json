@@ -2,10 +2,12 @@
   "schema_version": 1,
   "component": "smoothinfer",
   "upstream_repo": "https://github.com/RakuenSoftware/Smoothinfer",
-  "upstream_tag": "v0.1.0-f93a75d",
-  "upstream_commit": "f93a75dbedfca95c7b6d01a28e00cb2c6a591c6c",
+  "upstream_tag": "v0.1.0-b4d18a7",
+  "upstream_commit": "b4d18a765ea4e6768cbf734a9c60ac02c9dda789",
   "license": "Apache-2.0",
-  "license_files": ["NOTICE"],
+  "license_files": [
+    "NOTICE"
+  ],
   "architecture": "amd64",
   "build_system": "cmake",
   "cmake_flags": [
@@ -48,7 +50,11 @@
     "apu_hybrid",
     "universal_7_formats",
     "mtp_qwen4",
-    "gemma4_assistant"
+    "gemma4_assistant",
+    "dflash2_cuda_graph",
+    "hip_verify_graph",
+    "inkling2",
+    "vk_pipeline_cache"
   ],
   "install_prefix": "/usr/lib/smoothllm/smoothinfer/backends",
   "packages": [
@@ -56,62 +62,101 @@
       "name": "smoothllm-backend-smoothinfer",
       "role": "base",
       "description": "Pinned RakuenSoftware Smoothinfer heterogeneous C++23 LLM engine (CPU SIMD AVX2/AVX-512/AVX-VNNI, 7 universal model formats, UDS + OpenAI/Anthropic/Aimee HTTP server, true 3-slot native banks)",
-      "depends": ["libc6", "libstdc++6", "libzstd1", "zlib1g"],
-      "binaries": ["/usr/bin/smoothinfer"]
+      "depends": [
+        "libc6",
+        "libstdc++6",
+        "libzstd1",
+        "zlib1g"
+      ],
+      "binaries": [
+        "/usr/bin/smoothinfer"
+      ]
     },
     {
       "name": "smoothllm-backend-smoothinfer-vulkan",
       "role": "gpu-plugin",
       "backend": "vulkan",
-      "depends": ["smoothllm-backend-smoothinfer (= ${binary:Version})", "libvulkan1", "mesa-vulkan-drivers"],
-      "plugins": ["libsi_vulkan.so"]
+      "depends": [
+        "smoothllm-backend-smoothinfer (= ${binary:Version})",
+        "libvulkan1",
+        "mesa-vulkan-drivers"
+      ],
+      "plugins": [
+        "libsi_vulkan.so"
+      ]
     },
     {
       "name": "smoothllm-backend-smoothinfer-hip",
       "role": "gpu-plugin",
       "backend": "hip",
-      "depends": ["smoothllm-backend-smoothinfer (= ${binary:Version})", "smoothllm-rocm-therock"],
+      "depends": [
+        "smoothllm-backend-smoothinfer (= ${binary:Version})",
+        "smoothllm-rocm-therock"
+      ],
       "runtime_family": "therock",
-      "plugins": ["libsi_hip.so"]
+      "plugins": [
+        "libsi_hip.so"
+      ]
     },
     {
       "name": "smoothllm-backend-smoothinfer-cuda",
       "role": "gpu-plugin",
       "backend": "cuda",
-      "depends": ["smoothllm-backend-smoothinfer (= ${binary:Version})", "cuda-cudart-13-5"],
+      "depends": [
+        "smoothllm-backend-smoothinfer (= ${binary:Version})",
+        "cuda-cudart-13-5"
+      ],
       "runtime_family": "cuda-13.5",
-      "plugins": ["libsi_cuda.so"]
+      "plugins": [
+        "libsi_cuda.so"
+      ]
     },
     {
       "name": "smoothllm-backend-smoothinfer-xdna",
       "role": "gpu-plugin",
       "backend": "xdna",
-      "depends": ["smoothllm-backend-smoothinfer (= ${binary:Version})"],
+      "depends": [
+        "smoothllm-backend-smoothinfer (= ${binary:Version})"
+      ],
       "runtime_family": "amdxdna",
-      "plugins": ["libsi_xdna.so"]
+      "plugins": [
+        "libsi_xdna.so"
+      ]
     },
     {
       "name": "smoothllm-backend-smoothinfer-xpu",
       "role": "gpu-plugin",
       "backend": "xpu",
-      "depends": ["smoothllm-backend-smoothinfer (= ${binary:Version})"],
+      "depends": [
+        "smoothllm-backend-smoothinfer (= ${binary:Version})"
+      ],
       "runtime_family": "intel-sycl",
       "tier": "experimental",
-      "plugins": ["libsi_xpu.so"]
+      "plugins": [
+        "libsi_xpu.so"
+      ]
     },
     {
       "name": "smoothllm-backend-smoothinfer-intel-npu",
       "role": "gpu-plugin",
       "backend": "intel_npu",
-      "depends": ["smoothllm-backend-smoothinfer (= ${binary:Version})"],
+      "depends": [
+        "smoothllm-backend-smoothinfer (= ${binary:Version})"
+      ],
       "runtime_family": "intel-vpu",
       "tier": "experimental",
-      "plugins": ["libsi_intel_npu.so"]
+      "plugins": [
+        "libsi_intel_npu.so"
+      ]
     }
   ],
   "smoke_checks": [
     "smoothinfer --version",
     "smoothinfer --devices --no-probe --json"
   ],
-  "global_env_forbidden": ["LD_LIBRARY_PATH", "LD_PRELOAD", "HSA_OVERRIDE_GFX_VERSION"]
+  "global_env_forbidden": [
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "HSA_OVERRIDE_GFX_VERSION"
+  ]
 }

@@ -12,7 +12,7 @@ export interface AimeeNativeCheckboxProps {
 
 const UNSUPPORTED_HELP =
   "Aimee Native is currently supported for Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, Qwen4 35B A3B, " +
-  "Muse Glimmer 1.5 30B, and NemoChonk Nano 95B; standard inference will run without native memory banks.";
+  "Muse Glimmer 1.5 30B, NemoChonk Nano 95B, and Inkling 2 Mini; standard inference will run without native memory banks.";
 
 /**
  * Single default-on "Enable Aimee Native" checkbox per ADR-0007 and M0-GUI-AUDIT §5.3.

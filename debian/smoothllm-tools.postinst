@@ -27,7 +27,12 @@ if [ "$1" = "configure" ]; then
         adduser --system --ingroup aimee --home /var/lib/aimee \
             --no-create-home --shell /usr/sbin/nologin aimee >/dev/null 2>&1 || true
     fi
-    install -d -m 0700 -o aimee -g aimee /var/lib/aimee
+    # 0710 traverse-only for group aimee lets smoothllm-aimee-native and local
+    # operators connect to /var/lib/aimee/aimee-http.sock (0660) over direct UDS
+    # while keeping private 0600/0700 server files unreadable.
+    install -d -m 0710 -o aimee -g aimee /var/lib/aimee
+    usermod -aG aimee smoothllm-aimee-native >/dev/null 2>&1 || true
+    usermod -aG aimee smoothllm-admin >/dev/null 2>&1 || true
 
     # 0751 allows smoothllm-aimee-native to traverse into its 0700 subdirectories
     # without listing /var/lib/smoothllm or reading smoothllm-admin's state.db.
@@ -36,6 +41,10 @@ if [ "$1" = "configure" ]; then
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/artifacts
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/logs
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/benchmarks
+    install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/cache
+    install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/cache/mesa
+    install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/cache/comgr
+    install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /var/lib/smoothllm/cache/cuda
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /etc/smoothllm/deployments
     install -d -m 0750 -o smoothllm-admin -g smoothllm-admin /etc/smoothllm/aimee-native
     install -d -m 0700 -o smoothllm-aimee-native -g smoothllm-aimee-native /var/lib/smoothllm/aimee-client

@@ -2,12 +2,15 @@
   "schema_version": 1,
   "component": "aimee",
   "upstream_repo": "https://github.com/RakuenSoftware/aimee",
-  "upstream_tag": "v1.3.0-c3686eaf4",
-  "upstream_commit": "c3686eaf4c9fc2645a8c2c48c7da5ffc52d54524",
+  "upstream_tag": "v1.3.1",
+  "upstream_commit": "a2013a488b9c14cb589e733ce26e019deecbaa09",
   "license": "AGPL-3.0-only",
   "agpl_isolated_packages": true,
-  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee/tree/c3686eaf4c9fc2645a8c2c48c7da5ffc52d54524",
-  "license_files": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee/tree/a2013a488b9c14cb589e733ce26e019deecbaa09",
+  "license_files": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "architecture": "amd64",
   "build_system": "make+cmake+go+npm",
   "optimization_flags": {
@@ -21,8 +24,14 @@
       "role": "cli",
       "license": "AGPL-3.0-only",
       "description": "Pinned Aimee thin C CLI (/usr/bin/aimee, zero DB linkage, LTO -O2) for enrollment, MCP, and hooks",
-      "depends": ["libc6", "libssl3t64", "libcurl4t64"],
-      "binaries": ["/usr/bin/aimee"],
+      "depends": [
+        "libc6",
+        "libssl3t64",
+        "libcurl4t64"
+      ],
+      "binaries": [
+        "/usr/bin/aimee"
+      ],
       "doc_files": [
         "/usr/share/doc/smoothllm-aimee-cli/copyright",
         "/usr/share/doc/smoothllm-aimee-cli/LICENSE",
@@ -33,27 +42,56 @@
       "name": "smoothllm-aimee-server",
       "role": "server",
       "license": "AGPL-3.0-only",
-      "description": "First-class embedded Aimee Server appliance integration (:8743 mTLS API, loopback :8444 /aimee-app embedded dashboard with host SSO, aims-db + Aimee native memory, Go modules, PostgreSQL 18 / pgvector)",
-      "depends": ["libc6", "libssl3t64", "libzstd1", "libsqlite3-0", "libcrypt1", "libpam0g", "python3", "binutils", "postgresql", "smoothllm-aimee-cli (= ${binary:Version})"],
-      "binaries": ["/usr/bin/aimee-server", "/usr/bin/aimee-runtime-web"],
-      "systemd_units": ["smoothllm-aimee-server.service"],
+      "description": "First-class embedded Aimee Server appliance integration (single native /usr/bin/aimee-embedded server + thin-client binary, zero-HTTPS local UDS /var/lib/aimee/aimee-http.sock, :8743 mTLS API, loopback :8444 /aimee-app embedded dashboard with host SSO, aims-db + Aimee native memory, Go modules, PostgreSQL 18 / pgvector)",
+      "depends": [
+        "libc6",
+        "libssl3t64",
+        "libzstd1",
+        "libsqlite3-0",
+        "libcrypt1",
+        "libpam0g",
+        "python3",
+        "binutils",
+        "postgresql",
+        "smoothllm-aimee-cli (= ${binary:Version})"
+      ],
+      "binaries": [
+        "/usr/bin/aimee-embedded",
+        "/usr/bin/aimee-server",
+        "/usr/bin/aimee-runtime-web",
+        "/usr/bin/aimee-embedded-configure",
+        "/usr/bin/aimee-embedded-install"
+      ],
+      "systemd_units": [
+        "smoothllm-aimee-server.service"
+      ],
       "deployment_profile": "embedded",
       "web_base_path": "/aimee-app",
       "installer": "/usr/bin/aimee-embedded-install",
-      "ports": {"mtls_api": 8743, "web_ui": 8444},
+      "ports": {
+        "mtls_api": 8743,
+        "web_ui": 8444
+      },
       "doc_files": [
         "/usr/share/doc/smoothllm-aimee-server/copyright",
         "/usr/share/doc/smoothllm-aimee-server/LICENSE",
         "/usr/share/doc/smoothllm-aimee-server/THIRD_PARTY_NOTICES.md"
-      ]
+      ],
+      "embedded_socket": "/var/lib/aimee/aimee-http.sock",
+      "local_transport": "unix"
     }
   ],
   "smoke_checks": [
-    "aimee --version"
+    "aimee --version",
+    "aimee-embedded --version"
   ],
   "security_invariants": {
     "mtls_profile_dir": "/var/lib/smoothllm/aimee-client",
     "mtls_file_mode": "0600",
-    "store_secrets_in_smoothllm_sqlite": false
+    "store_secrets_in_smoothllm_sqlite": false,
+    "embedded_socket": "/var/lib/aimee/aimee-http.sock",
+    "embedded_home_mode": "0710",
+    "embedded_socket_mode": "0660",
+    "local_transport": "unix"
   }
 }
