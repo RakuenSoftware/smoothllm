@@ -34,9 +34,11 @@ describe("AimeeNativeCheckbox (ADR-0007)", () => {
     "gemma4-26b",
     "qwen3-8-27b",
     "qwen4-35b-a3b",
+    "muse-glimmer-1.5-30b",
+    "nemochonk-nano-95b",
   ];
 
-  it("defaults to checked ON for all 6 canonical supported models with Advanced disclosure", async () => {
+  it("defaults to checked ON for all 8 canonical supported models with Advanced disclosure", async () => {
     const { AimeeNativeCheckbox } = await vite.ssrLoadModule("/src/components/AimeeNativeCheckbox.tsx");
     for (const adapterId of SUPPORTED_MODELS) {
       const tier = adapterId === "qwen4-35b-a3b" ? "physically_qualified" : "software_verified";
@@ -55,6 +57,7 @@ describe("AimeeNativeCheckbox (ADR-0007)", () => {
       assert.ok(html.includes(tier), `qualification tier badge missing for ${adapterId}`);
       assert.ok(html.includes("Advanced Aimee Native options"), "Advanced disclosure missing");
       assert.ok(html.includes("Memory Store (--store)"), "Advanced store option missing");
+      assert.ok(html.includes("--ingest-conversations"), "Advanced :8001 conversation ingest option missing");
     }
   });
 
@@ -85,7 +88,7 @@ describe("AimeeNativeCheckbox (ADR-0007)", () => {
     assert.match(html, /disabled=""/, "checkbox must be disabled on unsupported models");
     assert.doesNotMatch(html, /checked=""/, "checkbox must not be checked on unsupported models");
     assert.ok(
-      html.includes("Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, and Qwen4 35B A3B"),
+      html.includes("Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, Qwen4 35B A3B, Muse Glimmer 1.5 30B, and NemoChonk Nano 95B"),
       "plain-language unsupported explanation missing"
     );
   });
