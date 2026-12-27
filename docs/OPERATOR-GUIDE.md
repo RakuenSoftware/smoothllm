@@ -48,17 +48,21 @@ flowchart LR
     Op["Browser / smoothllm-ctl"] --> NG["nginx TLS (:443)"]
     NG --> AD["smoothllm-admin (:8420, unprivileged + SQLite WAL)"]
     AD -->|"SO_PEERCRED /run/smoothllm/hostctl.sock"| HC["smoothllm-hostctl (root, allowlisted host ops)"]
-    Client["OpenAI / Aimee Client"] --> NG
+    Client["OpenAI / Anthropic / Aimee Client"] --> NG
     NG -->|"/v1/ unbuffered"| GW["smoothllm-gateway (:8421, unprivileged)"]
-    GW --> AN["aimee-native bridge"]
-    AN --> Eng["smooth-radiance / llama.cpp / Strata"]
+    GW --> AN["aimee-native (:8001, 3-slot banks + async ingest)"]
+    GW -->|"AF_UNIX / direct :8000"| Eng["Smoothinfer (:8000) / smooth-radiance / llama.cpp"]
+    AN --> Eng
+    AN -. "mTLS :8743 recall + ingest" .-> AE["Embedded Aimee (:8743 / /aimee-app)"]
 ```
 
 | Service | User | Default Address / Socket | Responsibility |
 |---|---|---|---|
 | `smoothllm-hostctl.service` | `root` (group `smoothllm-admin`) | `/run/smoothllm/hostctl.sock` (`0660`, `SO_PEERCRED`) | Strictly allowlisted `systemctl`, `tuned-adm`, `ethtool`, `systemd-networkd`, AMD DPM sysfs, `apt-get`, and Aimee mTLS enrollment |
 | `smoothllm-admin.service` | `smoothllm-admin` (unprivileged) | `127.0.0.1:8420` | Versioned `/api/v1/*` management API, SQLite WAL state (`/var/lib/smoothllm/state.db`), engine adapters, scheduler, model library, SSE events, SmoothGUI static assets |
-| `smoothllm-gateway.service` | `smoothllm-admin` (unprivileged) | `127.0.0.1:8421` (proxied at `https://<host>/v1/`) | Dedicated unbuffered OpenAI-compatible streaming proxy with Bearer token auth, stable model aliases, backpressure (`429`/`503`), and `aimee-native` bridge routing |
+| `smoothllm-gateway.service` | `smoothllm-admin` (unprivileged) | `127.0.0.1:8421` (proxied at `https://<host>/v1/`) | Dedicated unbuffered OpenAI (`/v1/*`) and Anthropic (`/v1/messages`) streaming proxy with Bearer token auth, `AF_UNIX` pooling to Smoothinfer, backpressure (`429`/`503`), and `aimee-native` (`:8001`) routing |
+| `smoothinfer.service` | `smoothllm-admin` | `127.0.0.1:8000` + `/run/smoothllm/smoothinfer.sock` | First-class Smoothinfer heterogeneous inference runtime configured via `/etc/smoothllm/smoothinfer.json` and `/etc/default/smoothinfer` |
+| `aimee-native-smoothinfer.service` | `smoothllm-aimee-native` | `127.0.0.1:8001` | Bound 3-slot Aimee Native bridge (`serve-smoothinfer --ingest-conversations`) feeding completed `:8001` conversations into Embedded Aimee; stops before `smoothinfer.service` |
 
 ### 3.1 Provisioning SmoothGUI browser accounts and API tokens
 
@@ -81,9 +85,10 @@ To enable mutating API/GUI actions, ensure `SMOOTHLLM_ADMIN_EXTRA_ARGS=--allow-m
 
 Every managed workflow is available in SmoothGUI (`https://<host>/`) and via `smoothllm-ctl`:
 
-- **Models (`/models`):** Search Hugging Face Hub (`Discover on Hugging Face`), import local files/directories/sharded GGUFs without copying weights, preview disk space, launch resumable/cancellable async downloads, prepare cached Radiance (`.rad`) or Strata artifacts, and reclaim unreferenced derived artifacts.
-- **Deployments (`/deployments`):** Create, edit, clone, and roll back managed deployments across **llama.cpp**, **smooth-radiance**, and **Strata** with one-click presets (`Balanced`, `Quality`, `Speed`, `Long Context`, `High Concurrency`), non-mutating dry-run resource and effective-config diff previews, non-destructive adoption of legacy `/etc/smoothllm/radiance.yaml`, and live redacted journal logs. All three adapters expose `ram_banks` in `extra_options` (default **16**, range **1 to 64**) and emit unit-scoped `SMOOTHLLM_RAM_BANKS`, `SMOOTHLLM_RAM_WORKERS`, `OMP_PROC_BIND=spread`, and `OMP_PLACES=cores`.
-- **First-class Aimee & default-on `aimee-native` (`/aimee`):** All 6 canonical models (`gemma4-e2b`, `gemma4-e4b`, `gemma4-12b`, `gemma4-26b`, `qwen3-8-27b`, `qwen4-35b-a3b`) automatically enable **`Enable Aimee Native`** by default across `smooth-radiance` (`serve-radiance`, validated on `.252` with `--limit-tokens 2048`), `llama.cpp` (`serve-llamacpp` + `--slot-save-path`), and Strata (`serve-strata`). Manage local Aimee Server (`:8743` mTLS / `:8443` UI) or enroll against a remote Aimee Server using a single-use invitation without storing any private keys or tokens in SQLite ([ADR-0007](adr/0007-aimee-and-aimee-native-integration.md)).
+- **Smoothinfer (`/engines` and `/api/v1/smoothinfer*`):** Inspect installed backend plugins (`hip`, `cuda`, `vulkan`, `xdna`, `xpu`, `intel_npu`), probe heterogeneous GPU/NPU topology, write `/etc/smoothllm/smoothinfer.json`, `/etc/default/smoothinfer`, and the bound `/etc/default/aimee-native-smoothinfer` atomically, and control `smoothinfer.service` (draining `aimee-native-smoothinfer.service` first on stop or restart).
+- **Models (`/models`):** Search Hugging Face Hub (`Discover on Hugging Face`), import local checkpoints across all 7 Smoothinfer formats (`gguf`, `safetensors`, `rad`, `basalt`, `strata`, `onnx`, `pytorch`) without copying or converting weights, preview disk space, launch resumable/cancellable async downloads, and reclaim unreferenced derived artifacts.
+- **Deployments (`/deployments`):** Create, edit, clone, and roll back managed deployments across **Smoothinfer**, **smooth-radiance**, and **llama.cpp** with one-click presets (`Balanced`, `Quality`, `Speed`, `Long Context`, `High Concurrency`), non-mutating dry-run resource and effective-config diff previews, non-destructive adoption of legacy `/etc/smoothllm/radiance.yaml`, and live redacted journal logs. Direct inference defaults to port `:8000`; `aimee-native` defaults to `:8001`. All three adapters expose `ram_banks` in `extra_options` (default **16**, range **1 to 64**) and emit unit-scoped `SMOOTHLLM_RAM_BANKS`, `SMOOTHLLM_RAM_WORKERS`, `OMP_PROC_BIND=spread`, and `OMP_PLACES=cores`.
+- **First-class Aimee, `:8001` conversation ingestion, and Embedded DB defaults (`/aimee`):** All 8 canonical models (`gemma4-e2b`, `gemma4-e4b`, `gemma4-12b`, `gemma4-26b`, `qwen3-8-27b`, `qwen4-35b-a3b`, `muse-glimmer-1.5-30b`, `nemochonk-nano-95b`) enable **`Enable Aimee Native`** and **`--ingest-conversations`** by default across `Smoothinfer` (`serve-smoothinfer`), `smooth-radiance` (`serve-radiance`), and `llama.cpp` (`serve-llamacpp` + `--slot-save-path`). Completed `:8001` turns post asynchronously to Embedded Aimee (`POST /v1/sessions/record_transcript` and `POST /v1/memory/store`), while `SYNTHESIS_ENDPOINT` points directly to `:8000` to avoid recursive extraction loops. Callers can correlate sessions with `X-Aimee-Session` or `X-SmoothLLM-Session`, or opt out per request with `X-Aimee-Ingest: off`, `X-SmoothLLM-Skip-Ingest: 1`, or `X-Aimee-Internal: 1`. `smoothllm-aimee-configure` manages local Embedded Aimee (`:8743` mTLS / `/aimee-app`) and writes `/etc/postgresql/*/main/conf.d/90-smoothllm-aimee.conf` for NVMe OLTP and pgvector workloads ([ADR-0007](adr/0007-aimee-and-aimee-native-integration.md)).
 - **Scheduling & Power (`/scheduling`, `/system/power`):** Per-device PCI BDF VRAM reservations, priority queues, mutual-exclusion groups, IANA-timezone schedule windows, and unified sleep inhibition (`/run/smoothllm/sleep-inhibit.json`) with bounded pre-sleep drain and upstream-readiness-gated post-wake restoration ([ADR-0004](adr/0004-scheduling-resource-planning-and-power.md)).
 - **Operation Center:** Persisted across browser reloads with live SSE log streaming (`?stream=1`), cancellation, and one-click retry on failed/cancelled jobs.
 
@@ -93,6 +98,9 @@ Headless CLI examples:
 export SMOOTHLLM_ADMIN_TOKEN="smllm_..."
 smoothllm-ctl health
 smoothllm-ctl engines
+smoothllm-ctl smoothinfer status
+smoothllm-ctl smoothinfer devices
+smoothllm-ctl smoothinfer service restart
 smoothllm-ctl models discover "gemma4 gguf"
 smoothllm-ctl models list
 smoothllm-ctl deployments list
@@ -110,11 +118,11 @@ The zero-Node recovery UI is preserved at `/usr/share/smoothllm/ui-fallback` and
 
 ## 4. Native engine & Aimee Debian packaging (ADR-0003)
 
-Validate all 6 pinned component manifests (`llamacpp`, `radiance`, `strata`, `aimee`, `aimee-native`, `therock-gfx906`) and inspect deterministic build plans:
+Validate all 6 pinned component manifests (`smoothinfer`, `radiance`, `llamacpp`, `aimee`, `aimee-native`, `therock`) and inspect deterministic build plans:
 
 ```bash
-./packaging/build-backends.sh --validate-only
-./packaging/compile-backend.sh --component llamacpp --plan-only
+./packaging/build-backends.sh --verify-only
+./packaging/compile-backend.sh --component smoothinfer --plan-only
 ./packaging/compile-backend.sh --component aimee-native --plan-only
 ```
 

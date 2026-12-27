@@ -24,7 +24,7 @@ flowchart LR
     S5 --> P4 --> Host
 ```
 
-Channel packages are built by [`packaging/build.sh`](../packaging/build.sh), verified by [`packaging/check-channels.sh`](../packaging/check-channels.sh), and published through [`.github/workflows/release.yml`](../.github/workflows/release.yml) into `smoothapt`'s `smoothllm` suite (`RakuenSoftware/smoothapt` PR #12 and PR #13). That suite also publishes `smooth-radiance` (`RakuenSoftware/smooth-radiance`) and SmoothLLM's default TheRock ROCm packages (`smoothllm-rocm-therock*`); `smoothllm-rocm-repo` remains for the legacy qualified ROCm 10.2 lane.
+Channel packages are built by [`packaging/build.sh`](../packaging/build.sh), verified by [`packaging/check-channels.sh`](../packaging/check-channels.sh), and published through [`.github/workflows/release.yml`](../.github/workflows/release.yml) into `smoothapt`'s `smoothllm` suite (`RakuenSoftware/smoothapt` PR #12 and PR #13). That suite also publishes `Smoothinfer` (`smoothllm-backend-smoothinfer*`), `smooth-radiance`, `llama.cpp`, `aimee`, `aimee-native`, and SmoothLLM's default TheRock ROCm packages (`smoothllm-rocm-therock*`). `smoothllm-rocm-repo` remains for the legacy qualified ROCm 10.2 lane.
 
 ## Channel packages
 
@@ -37,6 +37,19 @@ Channel packages are built by [`packaging/build.sh`](../packaging/build.sh), ver
 ## Why the NVIDIA pin blocks 55 overlapping packages
 
 NVIDIA's Debian 13 repository ships 55 package names that also exist in Debian main, including **`dkms` and `dh-dkms`**. Installing NVIDIA's `cuda-keyring` directly causes APT to replace Debian's `dkms` (`3.2.2`) with NVIDIA's `dkms` (`3.4.5`), which then builds every kernel module on the host, including OpenZFS. Holding NVIDIA's origin at priority `100` keeps Debian's `dkms` intact.
+
+## Pinned backend packages (`smoothapt` `public/smoothllm`)
+
+Manifests in `packaging/backends/*.json` pin exact upstream commits and split GPU/NPU plugins so each host installs only the backends it has hardware for:
+
+| Component | Pinned tag / commit | Packages | License |
+|---|---|---|---|
+| `smoothinfer` | `v0.1.0-f93a75d` (`f93a75d`) | `smoothllm-backend-smoothinfer`, `-vulkan`, `-hip`, `-cuda`, `-xdna`, `-xpu`, `-intel-npu` | `Apache-2.0` |
+| `radiance` | `v2.11.0.53-e125ba6` (`e125ba6`) | `smooth-radiance` + per-arch GPU packages (8 packages) | `Apache-2.0` |
+| `llamacpp` | `v1.2.0` (`7b923e6`) | `smoothllm-backend-llamacpp` + CPU/Vulkan/HIP/CUDA splits (5 packages) | `MIT` |
+| `aimee` | `v1.3.0-c3686eaf4` (`c3686eaf4`) | `smoothllm-aimee-cli`, `smoothllm-aimee-server` | `AGPL-3.0-only` |
+| `aimee-native` | `v0.3.5-3c27be2` (`3c27be2`) | `smoothllm-aimee-native` (`serve-smoothinfer`, `serve-radiance`, `serve-llamacpp`, `--ingest-conversations`) | `AGPL-3.0-only` |
+| `therock` | `1a6e9b33` | `smoothllm-rocm-therock` + per-arch targets under `/opt/smoothllm/therock` (8 packages) | `MIT AND Apache-2.0 WITH LLVM-exception` |
 
 ## Operator usage
 
