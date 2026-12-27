@@ -4,11 +4,16 @@
 
 ui_status "Configuring system" "Configuring SmoothLLM admin, hostctl, nginx SSE, and TuneD." 4 6
 
-mkdir -p "$TARGET/var/lib/smoothllm/benchmarks"
+mkdir -p "$TARGET/var/lib/smoothllm/benchmarks" \
+    "$TARGET/var/lib/smoothllm/cache/mesa" \
+    "$TARGET/var/lib/smoothllm/cache/comgr" \
+    "$TARGET/var/lib/smoothllm/cache/cuda"
 # 0751 preserves traversal for smoothllm-aimee-native into its 0700 subdirectories
 # without allowing directory listing or reading state.db (matches smoothllm-tools.postinst).
 chmod 0751 "$TARGET/var/lib/smoothllm"
-chmod 0750 "$TARGET/var/lib/smoothllm/benchmarks"
+chmod 0750 "$TARGET/var/lib/smoothllm/benchmarks" "$TARGET/var/lib/smoothllm/cache" \
+    "$TARGET/var/lib/smoothllm/cache/mesa" "$TARGET/var/lib/smoothllm/cache/comgr" \
+    "$TARGET/var/lib/smoothllm/cache/cuda"
 
 cat > "$TARGET/etc/default/smoothllm-admin" <<'ENV'
 SMOOTHLLM_ADMIN_HOST=127.0.0.1

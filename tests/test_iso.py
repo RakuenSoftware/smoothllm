@@ -107,7 +107,7 @@ class TestIsoWrapper(unittest.TestCase):
         self.assertIn('PRODUCT_ID="smoothllm"', product_env)
         self.assertIn('WEB_API_PORT="8420"', product_env)
         self.assertIn('WEB_UI_ROOT="/usr/share/smoothllm/ui"', product_env)
-        self.assertIn('ADMIN_EXTRA_GROUPS="render,video"', product_env)
+        self.assertIn('ADMIN_EXTRA_GROUPS="render,video,aimee"', product_env)
         self.assertIn("sudo", product_env)
 
         build_iso = (REPO_ROOT / "iso/build-iso.sh").read_text(encoding="utf-8")

@@ -40,7 +40,7 @@ NVIDIA's Debian 13 repository ships 55 package names that also exist in Debian m
 
 ## Pinned backend packages (`smoothapt` `public/smoothllm`)
 
-Manifests in `packaging/backends/*.json` pin exact upstream commits and split GPU/NPU plugins so each host installs only the backends it has hardware for:
+Manifests in `packaging/backends/*.json` pin exact upstream commits and split GPU/NPU plugins so each host installs only the backends it has hardware for. `.github/workflows/release.yml` builds `smoothllm-aimee-cli`, `smoothllm-aimee-server`, `smoothllm-aimee-native`, and `smoothllm-backend-smoothinfer` (CPU, Vulkan, XDNA, Intel NPU) on every `main` release, checks for zero dpkg file overlaps, bundles them into the offline SmoothLLM installer ISO, and publishes Sigstore-attested `.deb` and `.iso` assets for `smoothapt` (`public/smoothllm`):
 
 | Component | Pinned tag / commit | Packages | License |
 |---|---|---|---|

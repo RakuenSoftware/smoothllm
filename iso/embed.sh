@@ -52,6 +52,13 @@ install -m 0644 "${REPO_ROOT}/packaging/udev/70-smoothllm-compute.rules" \
   "${TARGET_ROOT}/etc/udev/rules.d/70-smoothllm-compute.rules"
 install -m 0644 "${REPO_ROOT}/packaging/udev/71-smoothllm-wol.rules" \
   "${TARGET_ROOT}/etc/udev/rules.d/71-smoothllm-wol.rules"
+install -m 0644 "${REPO_ROOT}/packaging/udev/72-smoothllm-nvme.rules" \
+  "${TARGET_ROOT}/etc/udev/rules.d/72-smoothllm-nvme.rules"
+install -d -m 0755 "${TARGET_ROOT}/etc/sysctl.d" "${TARGET_ROOT}/etc/profile.d"
+install -m 0644 "${REPO_ROOT}/packaging/sysctl/98-smoothllm-inference.conf" \
+  "${TARGET_ROOT}/etc/sysctl.d/98-smoothllm-inference.conf"
+install -m 0644 "${REPO_ROOT}/packaging/profile.d/smoothllm-aimee.sh" \
+  "${TARGET_ROOT}/etc/profile.d/smoothllm-aimee.sh"
 install -m 0644 "${REPO_ROOT}/packaging/power/power.json" \
   "${TARGET_ROOT}/etc/smoothllm/power.json"
 
@@ -81,6 +88,8 @@ for unit in \
   smoothllm-admin.service \
   smoothllm-gateway.service \
   smoothllm-deploy@.service \
+  smoothinfer.service \
+  aimee-native-smoothinfer.service \
   smoothllm-aimee-native@.service \
   smoothllm-aimee-server.service \
   smoothllm-sleepd.service; do
@@ -156,3 +165,11 @@ export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 -m smoothllm.ctl_cli "$@"
 EOF
 chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-ctl"
+
+cat > "${TARGET_ROOT}/usr/local/bin/smoothllm-aimee-configure" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONPATH="/usr/lib/smoothllm${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m smoothllm.aimee_embedded "$@"
+EOF
+chmod 0755 "${TARGET_ROOT}/usr/local/bin/smoothllm-aimee-configure"

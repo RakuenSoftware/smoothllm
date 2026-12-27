@@ -280,13 +280,26 @@ case "${COMPONENT}" in
     )
 
     # 2. Build LTO -O2 C CLI, server, forwarder, and Release thin-client shared library
+    AIMEE_MEM_IMG_DIR="${BUILD_DIR}/aims-memory-image"
+    rm -rf "${AIMEE_MEM_IMG_DIR}"
     (
       cd "${SRC_DIR}"
+      mkdir -p src/vendor
       sh scripts/fetch-treesitter.sh
+      if [[ -f scripts/provide_ouroboros_ring.py ]]; then
+        OURO_RING_CFLAGS='-fPIC' python3 -I scripts/provide_ouroboros_ring.py src/build/deps/ouroboros-ring
+      fi
       memory_make=""
       if [[ -f scripts/check_memory_bundle.py ]]; then
         python3 -I scripts/check_memory_bundle.py --platform linux-amd64 --unpack "${AIMEE_MEM_DIR}"
         memory_make="-f Makefile -f ${AIMEE_MEM_DIR}/link/overlay-link.mk AIMS_VENDOR=${AIMEE_MEM_DIR}"
+        # Assemble runtime memory bundle layout matching upstream Dockerfile.server
+        # (includes contract files required by prepare.py; excludes build-only .a archives).
+        install -d "${AIMEE_MEM_IMG_DIR}/source/src/modules" "${AIMEE_MEM_IMG_DIR}/source/tests/baselines/modules"
+        cp -a "${AIMEE_MEM_DIR}/bin" "${AIMEE_MEM_DIR}/provision" "${AIMEE_MEM_IMG_DIR}/"
+        cp -a "${AIMEE_MEM_DIR}/MANIFEST.json" "${AIMEE_MEM_IMG_DIR}/MANIFEST.json"
+        cp -a "src/modules/process-contracts.json" "${AIMEE_MEM_IMG_DIR}/source/src/modules/"
+        cp -a "tests/baselines/modules/canonical-inventory.yaml" "${AIMEE_MEM_IMG_DIR}/source/tests/baselines/modules/"
       fi
       # shellcheck disable=SC2086
       make -C src ${memory_make} ../aimee-embedded ../aimee ../aimee-forwarder -j"${JOBS}" \
@@ -328,18 +341,19 @@ case "${COMPONENT}" in
     done
     if [[ -f "${SRC_DIR}/install-embedded.sh" ]]; then
       mkdir -p "${AIMEE_MODRT_DIR}/bin"
+      install -m 0755 "${AIMEE_MOD_DIR}/aimee-module" "${AIMEE_MODRT_DIR}/bin/.aimee-module-go"
       while IFS= read -r module_id; do
         [[ -n "${module_id}" ]] || continue
         case "${module_id}" in
           roundtable|kb-synthesis|control-web|kb|workflows) continue ;;
         esac
         if [[ "${module_id}" == "config" ]]; then
-          mod_bin="${AIMEE_MOD_DIR}/aimee-module-config"
+          install -m 0755 "${AIMEE_MOD_DIR}/aimee-module-config" "${AIMEE_MODRT_DIR}/bin/aimee-module-${module_id}"
         else
-          mod_bin="${AIMEE_MOD_DIR}/aimee-module"
+          ln "${AIMEE_MODRT_DIR}/bin/.aimee-module-go" "${AIMEE_MODRT_DIR}/bin/aimee-module-${module_id}"
         fi
-        install -m 0755 "${mod_bin}" "${AIMEE_MODRT_DIR}/bin/aimee-module-${module_id}"
       done < "${AIMEE_MODRT_DIR}/go.modules"
+      rm -f "${AIMEE_MODRT_DIR}/bin/.aimee-module-go"
       # Stage single-binary aimee-embedded (server + thin client with local UDS) into
       # AIMEE_THIN_DIR so install-embedded.sh installs /usr/bin/aimee-embedded and symlinks
       # /usr/bin/aimee-server -> aimee-embedded.
@@ -349,16 +363,32 @@ case "${COMPONENT}" in
       elif [[ -x "${SRC_DIR}/aimee-server" ]]; then
         install -m 0755 "${SRC_DIR}/aimee-server" "${AIMEE_THIN_DIR}/aimee-server"
       fi
+      mem_bundle_stage="${AIMEE_MEM_IMG_DIR}"
+      [[ -d "${mem_bundle_stage}" ]] || mem_bundle_stage="${AIMEE_MEM_DIR}"
       bash "${SRC_DIR}/install-embedded.sh" install \
         --smoothllm \
         --from-source "${SRC_DIR}" \
         --build-dir "${AIMEE_THIN_DIR}" \
         --module-bundle "${AIMEE_MODRT_DIR}" \
-        --memory-bundle "${AIMEE_MEM_DIR}" \
+        --memory-bundle "${mem_bundle_stage}" \
         --runtime-web-bin "${AIMEE_MOD_DIR}/aimee-runtime-web" \
         --spa "${SRC_DIR}/frontend/dist/index.html" \
         --stage-dir "${PAYLOAD_DIR}/smoothllm-aimee-server" \
         --no-systemd
+      # Deduplicate installed Go module binaries via hardlinks inside the .deb payload
+      # (install-embedded.sh uses `install` which copies each module independently).
+      if [[ -d "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/aimee-modules" ]]; then
+        first_go_mod=""
+        for mbin in "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/libexec/aimee-modules"/aimee-module-*; do
+          [[ -f "${mbin}" ]] || continue
+          [[ "$(basename "${mbin}")" == "aimee-module-config" ]] && continue
+          if [[ -z "${first_go_mod}" ]]; then
+            first_go_mod="${mbin}"
+          elif cmp -s "${first_go_mod}" "${mbin}"; then
+            ln -f "${first_go_mod}" "${mbin}"
+          fi
+        done
+      fi
       # Stage SPA under /usr/share/smoothllm/aimee-runtime-web/index.html as well
       mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web"
       install -m 0644 "${SRC_DIR}/frontend/dist/index.html" \

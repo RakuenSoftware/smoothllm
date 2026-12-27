@@ -479,5 +479,31 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("aimee-native-smoothinfer.service", firstboot)
 
 
+    def test_release_workflow_packages_aimee_native_smoothinfer_for_smoothapt_and_iso(self) -> None:
+        rel_yml = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        for needle in (
+            "build-aimee:",
+            "build-aimee-native:",
+            "build-smoothinfer:",
+            "assemble-iso-debs:",
+            "debs_artifact: smoothllm-iso-debs",
+            "name: backend-debs-aimee",
+            "name: backend-debs-aimee-native",
+            "name: backend-debs-smoothinfer",
+            "actions/attest-build-provenance@v2",
+            "softprops/action-gh-release@v2",
+        ):
+            self.assertIn(needle, rel_yml)
+        prod_env = (REPO_ROOT / "iso/product.env").read_text(encoding="utf-8")
+        self.assertIn("postgresql", prod_env)
+        self.assertIn('ADMIN_EXTRA_GROUPS="render,video,aimee"', prod_env)
+        aimee_manifest = json.loads((REPO_ROOT / "packaging/backends/aimee.json").read_text(encoding="utf-8"))
+        srv_pkg = next(p for p in aimee_manifest["packages"] if p["name"] == "smoothllm-aimee-server")
+        self.assertEqual(
+            srv_pkg["binaries"],
+            ["/usr/bin/aimee-embedded", "/usr/bin/aimee-server", "/usr/bin/aimee-runtime-web"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
