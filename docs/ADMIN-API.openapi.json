@@ -1461,6 +1461,157 @@
           }
         }
       }
+    },
+    "/api/v1/smoothinfer": {
+      "get": {
+        "summary": "Smoothinfer runtime installation, config, live models, 3-slot banks, :8001 conversation ingest telemetry, and systemd service status",
+        "parameters": [
+          {
+            "name": "probe_live",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ],
+              "default": "1"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Smoothinfer runtime and service status"
+          }
+        }
+      }
+    },
+    "/api/v1/smoothinfer/devices": {
+      "get": {
+        "summary": "Probe Smoothinfer heterogeneous GPU and NPU device topology",
+        "parameters": [
+          {
+            "name": "reprobe",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ],
+              "default": "0"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detected Smoothinfer devices and topology"
+          }
+        }
+      }
+    },
+    "/api/v1/smoothinfer/configure": {
+      "post": {
+        "summary": "Validate and persist /etc/smoothllm/smoothinfer.json, /etc/default/smoothinfer, and bound /etc/default/aimee-native-smoothinfer (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "alias": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "unix_socket": {
+                    "type": "string"
+                  },
+                  "kv_dtype": {
+                    "type": "string"
+                  },
+                  "aimee_native": {
+                    "type": "object"
+                  },
+                  "restart": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Smoothinfer configuration updated or dry-run preview"
+          },
+          "400": {
+            "description": "Validation error or invalid payload"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
+        }
+      }
+    },
+    "/api/v1/smoothinfer/service": {
+      "post": {
+        "summary": "Control smoothinfer.service via systemctl, stopping aimee-native-smoothinfer.service first on stop or restart (requires --allow-mutations)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart",
+                      "enable",
+                      "disable"
+                    ]
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Service control result"
+          },
+          "400": {
+            "description": "Invalid action"
+          },
+          "403": {
+            "description": "Mutations disabled or invalid token"
+          }
+        }
+      }
     }
   }
 }
