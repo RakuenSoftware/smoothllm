@@ -253,7 +253,7 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("-DGGML_CUDA_FA_ALL_QUANTS=ON", compile_sh)
 
         aimee_unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-native@.service").read_text(encoding="utf-8")
-        self.assertIn("ExecStart=/usr/bin/aimee-native $AIMEE_NATIVE_ARGS", aimee_unit)
+        self.assertIn("ExecStart=/usr/bin/aimee-native --root /var/lib/smoothllm/aimee-native $AIMEE_NATIVE_ARGS", aimee_unit)
         self.assertNotIn("${AIMEE_NATIVE_ARGS}", aimee_unit)
         self.assertNotIn("StateDirectoryMode=0700", aimee_unit)
 
@@ -302,13 +302,13 @@ class TestPackaging(unittest.TestCase):
                 self.assertEqual(plan["upstream_commit"], "e125ba63c258f7bf8fbc2889cc50468dbc8c5357")
             if comp == "aimee":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee")
-                self.assertEqual(plan["upstream_commit"], "c3686eaf4c9fc2645a8c2c48c7da5ffc52d54524")
+                self.assertEqual(plan["upstream_commit"], "a2013a488b9c14cb589e733ce26e019deecbaa09")
             if comp == "aimee-native":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee-native")
-                self.assertEqual(plan["upstream_commit"], "3c27be25b170ded03bf4c0d38e57148490fbed57")
+                self.assertEqual(plan["upstream_commit"], "a2e924afe6dbd03d4628af9d10e7399acfd51fdc")
             if comp == "smoothinfer":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/Smoothinfer")
-                self.assertEqual(plan["upstream_commit"], "f93a75dbedfca95c7b6d01a28e00cb2c6a591c6c")
+                self.assertEqual(plan["upstream_commit"], "b4d18a765ea4e6768cbf734a9c60ac02c9dda789")
                 self.assertIn("smoothllm-backend-smoothinfer-hip", plan["packages"])
                 self.assertIn("smoothllm-backend-smoothinfer-xdna", plan["packages"])
 
@@ -355,10 +355,15 @@ class TestPackaging(unittest.TestCase):
         self.assertEqual(srv_pkg["web_base_path"], "/aimee-app")
         self.assertEqual(srv_pkg["ports"]["web_ui"], 8444)
         self.assertEqual(srv_pkg["installer"], "/usr/bin/aimee-embedded-install")
+        self.assertIn("/usr/bin/aimee-embedded", srv_pkg["binaries"])
+        self.assertEqual(srv_pkg["embedded_socket"], "/var/lib/aimee/aimee-http.sock")
+        self.assertEqual(srv_pkg["local_transport"], "unix")
 
         compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
         self.assertIn("install-embedded.sh", compile_sh)
         self.assertIn("--smoothllm", compile_sh)
+        self.assertIn("../aimee-embedded", compile_sh)
+        self.assertIn('rm -f "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee"', compile_sh)
         subprocess.run(["bash", "-n", str(REPO_ROOT / "packaging/compile-backend.sh")], check=True)
 
 
@@ -446,6 +451,32 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON", compile_sh)
         self.assertIn("-DSI_WITH_HIP=ON", compile_sh)
         self.assertIn("-DSI_WITH_XDNA=ON", compile_sh)
+
+
+    def test_embedded_uds_profile_dropin_and_persistent_gpu_caches_wired(self) -> None:
+        prof = (REPO_ROOT / "packaging/profile.d/smoothllm-aimee.sh").read_text(encoding="utf-8")
+        self.assertIn("AIMEE_EMBEDDED_SOCKET=/var/lib/aimee/aimee-http.sock", prof)
+        self.assertIn('AIMEE_API_ENDPOINT="unix:${AIMEE_EMBEDDED_SOCKET}"', prof)
+        install_list = (REPO_ROOT / "debian/smoothllm-tools.install").read_text(encoding="utf-8")
+        self.assertIn("packaging/profile.d/smoothllm-aimee.sh etc/profile.d", install_list)
+        postinst = (REPO_ROOT / "debian/smoothllm-tools.postinst").read_text(encoding="utf-8")
+        for cache_dir in (
+            "/var/lib/smoothllm/cache",
+            "/var/lib/smoothllm/cache/mesa",
+            "/var/lib/smoothllm/cache/comgr",
+            "/var/lib/smoothllm/cache/cuda",
+        ):
+            self.assertIn(cache_dir, postinst)
+        for unit in (
+            "packaging/systemd/smoothinfer.service",
+            "packaging/systemd/smoothllm-deploy@.service",
+        ):
+            u_txt = (REPO_ROOT / unit).read_text(encoding="utf-8")
+            self.assertIn("MESA_SHADER_CACHE_DIR=/var/lib/smoothllm/cache/mesa", u_txt)
+            self.assertIn("CUDA_CACHE_PATH=/var/lib/smoothllm/cache/cuda", u_txt)
+        firstboot = (REPO_ROOT / "iso/hooks/firstboot.sh").read_text(encoding="utf-8")
+        self.assertIn("/usr/bin/aimee-embedded", firstboot)
+        self.assertIn("aimee-native-smoothinfer.service", firstboot)
 
 
 if __name__ == "__main__":

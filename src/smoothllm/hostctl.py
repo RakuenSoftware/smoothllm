@@ -30,7 +30,11 @@ from smoothllm.adapters.radiance import DEFAULT_RADIANCE_TUNE_DIR, plan_rad_tune
 from smoothllm.aimee import (
     DEFAULT_AIMEE_CLI_BIN,
     DEFAULT_AIMEE_EMBEDDED_INSTALLER,
+    DEFAULT_AIMEE_EMBEDDED_SOCKET,
+    DEFAULT_AIMEE_NATIVE_BIN,
+    DEFAULT_AIMEE_NATIVE_ROOT,
     DEFAULT_AIMEE_PROFILE_DIR,
+    verify_embedded_uds_socket,
     verify_mtls_profile_dir,
 )
 from smoothllm.gpu_power import (
@@ -704,17 +708,43 @@ class HostCtlDispatcher:
                     if fpath.is_file() and not fpath.is_symlink():
                         os.chmod(fpath, 0o600)
                         _chown_if_exists(fpath, "smoothllm-aimee-native", "smoothllm-aimee-native")
+            if rc == 0:
+                if mode == "local":
+                    try:
+                        from smoothllm.aimee_embedded import ensure_aimee_native_embedded_uds_config
+
+                        ensure_aimee_native_embedded_uds_config(
+                            native_root=DEFAULT_AIMEE_NATIVE_ROOT,
+                            socket_path=DEFAULT_AIMEE_EMBEDDED_SOCKET,
+                            profile_dir=target,
+                        )
+                    except Exception:
+                        pass
+                elif mode == "remote" and DEFAULT_AIMEE_NATIVE_BIN.is_file():
+                    _run_exec(
+                        [
+                            str(DEFAULT_AIMEE_NATIVE_BIN),
+                            "--root",
+                            str(DEFAULT_AIMEE_NATIVE_ROOT),
+                            "connect-aimee",
+                            "--aimee-home",
+                            str(target),
+                        ],
+                        timeout=20.0,
+                    )
             mtls = verify_mtls_profile_dir(target)
+            embedded_uds = verify_embedded_uds_socket(DEFAULT_AIMEE_EMBEDDED_SOCKET) if mode == "local" else None
             return {
                 "ok": rc == 0,
                 "returncode": rc,
                 "stdout": out,
                 "stderr": err,
                 "mode": mode,
-                "endpoint": endpoint_url,
+                "endpoint": f"unix:{DEFAULT_AIMEE_EMBEDDED_SOCKET}" if (mode == "local" and embedded_uds and embedded_uds["ready"]) else endpoint_url,
                 "profile_dir": str(target),
                 "installer_used": use_embedded_installer,
                 "mtls_profile": mtls,
+                "embedded_uds": embedded_uds,
             }
 
         if action == "aimee_embedded_install":

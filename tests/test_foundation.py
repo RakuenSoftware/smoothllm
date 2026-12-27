@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import stat
 import tempfile
 import threading
@@ -250,7 +251,7 @@ class TestHostCtl(unittest.TestCase):
 
 class TestAimeeAndInventoryBridge(unittest.TestCase):
     def test_supported_models_match_and_mtls_verification(self) -> None:
-        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 8)
+        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 9)
         qwen4 = match_aimee_native_model(
             {"architecture": "qwen4exp_fp8", "num_local_experts": 128, "has_gated_deltanet": True},
             aimee_native_installed=True,
@@ -314,8 +315,40 @@ class TestAimeeAndInventoryBridge(unittest.TestCase):
             bad = verify_mtls_profile_dir(pdir)
             self.assertFalse(bad["secure"])
 
-            st = inspect_aimee_status(enrollment={"profile_dir": str(pdir), "mode": "local"})
+            inkling = match_aimee_native_model(
+                {"architecture": "inkling2", "general.name": "Inkling-2-Mini"},
+                aimee_native_installed=True,
+                engine_id="smoothinfer",
+            )
+            self.assertTrue(inkling.supported)
+            self.assertEqual(inkling.adapter_id, "inkling-2-mini")
+
+            missing_sock = Path(tmp) / "no-aimee-home" / "aimee-http.sock"
+            st = inspect_aimee_status(
+                enrollment={"profile_dir": str(pdir), "mode": "local"},
+                embedded_socket_path=missing_sock,
+            )
+            self.assertEqual(st["transport"], "unconfigured")
             self.assertIsNotNone(st["fail_closed_warning"])
+
+            # Local embedded UDS socket clears fail_closed_warning with zero mTLS required
+            uds_dir = Path(tmp) / "embedded-home"
+            uds_dir.mkdir(mode=0o710)
+            os.chmod(uds_dir, 0o710)
+            uds_sock = uds_dir / "aimee-http.sock"
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                s.bind(str(uds_sock))
+                os.chmod(uds_sock, 0o660)
+                st_uds = inspect_aimee_status(
+                    enrollment={"profile_dir": str(pdir), "mode": "local"},
+                    embedded_socket_path=uds_sock,
+                )
+                self.assertEqual(st_uds["transport"], "unix")
+                self.assertTrue(st_uds["embedded_uds"]["ready"])
+                self.assertIsNone(st_uds["fail_closed_warning"])
+            finally:
+                s.close()
 
     def test_inventory_snapshot_preserves_unknown_vram_as_none(self) -> None:
         snap = InventorySnapshot(

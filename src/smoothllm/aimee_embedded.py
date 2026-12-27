@@ -27,10 +27,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from smoothllm.aimee import default_aimee_native_port
+from smoothllm.aimee import (
+    DEFAULT_AIMEE_EMBEDDED_BIN,
+    DEFAULT_AIMEE_NATIVE_ROOT,
+    DEFAULT_AIMEE_PROFILE_DIR,
+    default_aimee_native_port,
+)
 from smoothllm.radiance import DEFAULT_RADIANCE_CONFIG_PATH, parse_radiance_yaml_all_models
 
 DEFAULT_AIMEE_HOME = Path("/var/lib/aimee")
+DEFAULT_AIMEE_HTTP_SOCKET = DEFAULT_AIMEE_HOME / "aimee-http.sock"
 DEFAULT_AIMEE_ENV_FILE = Path("/etc/default/smoothllm-aimee-server")
 DEFAULT_AIMEE_SPA_PATH = Path("/usr/share/smoothllm/aimee-runtime-web/index.html")
 DEFAULT_AIMEE_MODULES_DIR = Path("/usr/libexec/aimee-modules")
@@ -185,43 +191,55 @@ def discover_aimee_native_smoothinfer(
     probe_live: bool = True,
     timeout: float = 1.5,
 ) -> RadianceEndpointInfo | None:
-    """Discover a live local aimee-native serve-smoothinfer 3-slot bridge (:8001 by default)."""
-    if not probe_live:
-        return None
+    """Discover a live or configured local aimee-native serve-smoothinfer 3-slot bridge (:8001 by default)."""
     bridge_port = DEFAULT_AIMEE_NATIVE_SMOOTHINFER_PORT
     cfg_model = ""
+    cfg_enabled = False
     if config_path.is_file():
         try:
             loaded = json.loads(config_path.read_text(encoding="utf-8", errors="replace"))
             if isinstance(loaded, dict):
                 an_cfg = loaded.get("aimee_native") if isinstance(loaded.get("aimee_native"), dict) else {}
+                cfg_enabled = bool(an_cfg.get("enabled", False))
                 if isinstance(an_cfg.get("listen_port"), int) and 1 <= an_cfg["listen_port"] <= 65535:
                     bridge_port = an_cfg["listen_port"]
                 elif isinstance(loaded.get("port"), int) and 1 <= loaded["port"] <= 65435:
                     bridge_port = default_aimee_native_port(loaded["port"])
                 cfg_model = str(an_cfg.get("adapter_id") or loaded.get("alias") or "").strip()
+                if not cfg_model and loaded.get("model"):
+                    cfg_model = Path(str(loaded["model"])).stem
         except (OSError, ValueError):
             pass
     eff_port = port if port is not None else bridge_port
-    health_url = f"http://127.0.0.1:{eff_port}/health"
-    try:
-        req = urllib.request.Request(health_url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if not (200 <= int(getattr(resp, "status", 200)) < 300):
-                return None
-    except (OSError, urllib.error.URLError):
-        return None
     base_url = f"http://127.0.0.1:{eff_port}/v1"
-    live_models = _probe_live_models(base_url, timeout=timeout)
-    models = tuple(live_models) if live_models else ((cfg_model,) if cfg_model else ("default",))
-    return RadianceEndpointInfo(
-        host="127.0.0.1",
-        port=eff_port,
-        base_url=base_url,
-        default_model=models[0],
-        models=models,
-        source="live_aimee_native_smoothinfer",
-    )
+    if probe_live:
+        health_url = f"http://127.0.0.1:{eff_port}/health"
+        try:
+            req = urllib.request.Request(health_url, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if 200 <= int(getattr(resp, "status", 200)) < 300:
+                    live_models = _probe_live_models(base_url, timeout=timeout)
+                    models = tuple(live_models) if live_models else ((cfg_model,) if cfg_model else ("default",))
+                    return RadianceEndpointInfo(
+                        host="127.0.0.1",
+                        port=eff_port,
+                        base_url=base_url,
+                        default_model=models[0],
+                        models=models,
+                        source="live_aimee_native_smoothinfer",
+                    )
+        except (OSError, urllib.error.URLError):
+            pass
+    if cfg_enabled and cfg_model:
+        return RadianceEndpointInfo(
+            host="127.0.0.1",
+            port=eff_port,
+            base_url=base_url,
+            default_model=cfg_model,
+            models=(cfg_model,),
+            source="smoothinfer_json_aimee_native",
+        )
+    return None
 
 
 def render_embedded_aimee_yaml(endpoint: RadianceEndpointInfo) -> str:
@@ -266,6 +284,7 @@ def sync_embedded_models_json(
     *,
     smoothinfer_endpoint: RadianceEndpointInfo | None = None,
     smoothinfer_direct_endpoint: RadianceEndpointInfo | None = None,
+    prefer_smoothinfer: bool = False,
 ) -> bool:
     """Idempotently register local smooth-radiance (and optional smoothinfer) in $AIMEE_HOME/models.json.
 
@@ -434,7 +453,7 @@ def sync_embedded_models_json(
             models.append(sid_model_defaults)
 
     if not doc.get("default_agent"):
-        if smoothinfer_endpoint is not None and endpoint.source == "default_fallback":
+        if smoothinfer_endpoint is not None and (prefer_smoothinfer or endpoint.source == "default_fallback"):
             doc["default_agent"] = "smoothinfer"
         else:
             doc["default_agent"] = "smooth-radiance"
@@ -563,6 +582,121 @@ def ensure_trusted_proxy_secret(
     }
 
 
+
+
+def resolve_aimee_server_binary(
+    *,
+    embedded_bin: Path = DEFAULT_AIMEE_EMBEDDED_BIN,
+    server_bin: Path = Path("/usr/bin/aimee-server"),
+) -> Path:
+    """Prefer the v1.3.1 single native aimee-embedded binary, falling back to aimee-server."""
+    for candidate in (
+        embedded_bin,
+        Path("/usr/local/bin/aimee-embedded"),
+        server_bin,
+        Path("/usr/local/bin/aimee-server"),
+    ):
+        if candidate.is_file():
+            return candidate
+    return embedded_bin
+
+
+def _is_remote_mtls_enrolled(profile_dir: Path) -> bool:
+    """Return True if profile_dir holds an explicit non-loopback https:// remote.conf."""
+    remote_conf = profile_dir / "remote.conf"
+    if not remote_conf.is_file() or remote_conf.is_symlink():
+        return False
+    try:
+        first_line = remote_conf.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return False
+    if not first_line.startswith("https://"):
+        return False
+    host_part = first_line[len("https://") :].split("/", 1)[0].split(":", 1)[0].lower()
+    return host_part not in ("127.0.0.1", "localhost", "[::1]")
+
+
+def ensure_aimee_native_embedded_uds_config(
+    *,
+    native_root: Path = DEFAULT_AIMEE_NATIVE_ROOT,
+    socket_path: Path = DEFAULT_AIMEE_HTTP_SOCKET,
+    profile_dir: Path = DEFAULT_AIMEE_PROFILE_DIR,
+) -> dict[str, Any]:
+    """Idempotently wire aimee-native's config.json to co-located aimee-embedded UDS (zero HTTPS/mTLS).
+
+    Preserves explicit remote mTLS enrollments when remote.conf targets a non-loopback authority.
+    """
+    if _is_remote_mtls_enrolled(profile_dir):
+        return {
+            "configured": False,
+            "changed": False,
+            "transport": "mtls",
+            "reason": "remote_mtls_enrolled",
+            "config_path": str(native_root / "config.json"),
+        }
+
+    cfg_path = native_root / "config.json"
+    mem_root = native_root / "memory"
+    if cfg_path.is_symlink():
+        raise ValueError(f"refusing to write aimee-native config through symlink: {cfg_path}")
+
+    doc = {
+        "schema": 1,
+        "endpoint": f"unix:{socket_path}",
+        "token_file": str(native_root / "embedded-uds-managed"),
+        "memory_root": str(mem_root),
+        "ca_file": None,
+        "client_identity": None,
+        "connect_address": None,
+        "thinclient_home": None,
+    }
+    rendered = json.dumps(doc, indent=2) + "\n"
+    existing = cfg_path.read_text(encoding="utf-8", errors="replace") if cfg_path.is_file() else ""
+    changed = existing != rendered
+    native_root.mkdir(parents=True, exist_ok=True)
+    mem_root.mkdir(parents=True, exist_ok=True)
+    if changed:
+        fd, tmp_name = tempfile.mkstemp(prefix=".aimee-native-cfg-", dir=str(native_root))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(rendered)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, cfg_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    if os.geteuid() == 0:
+        try:
+            pw = pwd.getpwnam("smoothllm-aimee-native")
+            os.chown(cfg_path, pw.pw_uid, pw.pw_gid)
+            os.chmod(cfg_path, 0o600)
+            os.chown(mem_root, pw.pw_uid, pw.pw_gid)
+            os.chmod(mem_root, 0o700)
+            if shutil.which("usermod"):
+                subprocess.run(
+                    ["usermod", "-aG", "aimee", "smoothllm-aimee-native"],
+                    capture_output=True,
+                    check=False,
+                    timeout=5,
+                )
+        except (KeyError, PermissionError, OSError, subprocess.TimeoutExpired):
+            pass
+
+    return {
+        "configured": True,
+        "changed": changed,
+        "transport": "unix",
+        "endpoint": doc["endpoint"],
+        "config_path": str(cfg_path),
+    }
+
+
 def configure_embedded_aimee(
     *,
     aimee_home: Path = DEFAULT_AIMEE_HOME,
@@ -571,6 +705,8 @@ def configure_embedded_aimee(
     smoothinfer_config_path: Path = Path("/etc/smoothllm/smoothinfer.json"),
     proxy_secret_path: Path = DEFAULT_AIMEE_PROXY_SECRET_PATH,
     nginx_proxy_conf_path: Path = DEFAULT_AIMEE_NGINX_PROXY_SECRET_CONF,
+    native_root: Path | None = None,
+    profile_dir: Path = DEFAULT_AIMEE_PROFILE_DIR,
     probe_live: bool = True,
     apply: bool = False,
     overwrite_yaml: bool = False,
@@ -592,6 +728,11 @@ def configure_embedded_aimee(
     # Background synthesis/extraction must target direct inference (:8000) rather than
     # the :8001 aimee-native bridge so memory extraction never loops back into :8001 ingestion.
     synthesis_smoothinfer_endpoint = si_direct_endpoint or si_bridge_endpoint
+    # Prefer Smoothinfer when configured/live and smooth-radiance is not explicitly configured on disk
+    # (prevents discover_smooth_radiance's default :8000 live probe from misattributing Smoothinfer).
+    prefer_smoothinfer = smoothinfer_endpoint is not None and (
+        endpoint.source == "default_fallback" or not radiance_config_path.is_file()
+    )
     yaml_path = aimee_home / "aimee.yaml"
     models_json_path = aimee_home / "models.json"
     provider_json_path = aimee_home / "smoothllm-provider.json"
@@ -612,33 +753,29 @@ def configure_embedded_aimee(
         "AIMEE_WEB_TRUSTED_PROXY_USER_HEADER": DEFAULT_AIMEE_PROXY_USER_HEADER,
         "AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER": DEFAULT_AIMEE_PROXY_ADMIN_USER,
         "AIMEE_MEMORY_PROVISION": "on",
+        "AIMEE_EMBEDDED_SOCKET": str(aimee_home / "aimee-http.sock"),
+        "AIMEE_EMBEDDED_AUTO_CONFIGURE": "off",
         "AIMEE_MEMORY_TYPED_FACTS": "on" if has_embedder else "off",
-        "AIMEE_RESOURCE_BINARY": "/usr/bin/aimee-server",
+        "AIMEE_RESOURCE_BINARY": str(resolve_aimee_server_binary()),
         "AIMEE_MODULE_MANIFEST": "/opt/aimee/module-grants/embedded.modules",
         "AIMEE_MODULE_GRANT_SRC": "/opt/aimee/module-grants/embedded",
-        "AIMEE_DEFAULT_PROVIDER": (
-            "smoothinfer"
-            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
-            else "smooth-radiance"
-        ),
+        "AIMEE_DEFAULT_PROVIDER": ("smoothinfer" if prefer_smoothinfer else "smooth-radiance"),
         "AIMEE_LOCAL_LLM_URL": (
-            smoothinfer_endpoint.base_url
-            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
-            else endpoint.base_url
+            smoothinfer_endpoint.base_url if prefer_smoothinfer and smoothinfer_endpoint is not None else endpoint.base_url
         ),
         "AIMEE_LOCAL_LLM_MODEL": (
             smoothinfer_endpoint.default_model
-            if (smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            if prefer_smoothinfer and smoothinfer_endpoint is not None
             else endpoint.default_model
         ),
         "SYNTHESIS_ENDPOINT": (
             f"http://{synthesis_smoothinfer_endpoint.host}:{synthesis_smoothinfer_endpoint.port}"
-            if (synthesis_smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            if (prefer_smoothinfer and synthesis_smoothinfer_endpoint is not None)
             else f"http://{endpoint.host}:{endpoint.port}"
         ),
         "SYNTHESIS_MODEL": (
             synthesis_smoothinfer_endpoint.default_model
-            if (synthesis_smoothinfer_endpoint is not None and endpoint.source == "default_fallback")
+            if (prefer_smoothinfer and synthesis_smoothinfer_endpoint is not None)
             else endpoint.default_model
         ),
     }
@@ -658,9 +795,17 @@ def configure_embedded_aimee(
             managed_env[tkey] = tval
     merged_env = merge_env_file(existing_env, managed_env)
 
+    embedded_socket = aimee_home / "aimee-http.sock"
+    eff_native_root = (
+        native_root
+        if native_root is not None
+        else (DEFAULT_AIMEE_NATIVE_ROOT if aimee_home == DEFAULT_AIMEE_HOME else aimee_home.parent / "aimee-native")
+    )
     provider_doc = {
         "schema_version": 1,
         "deployment_profile": "embedded",
+        "embedded_socket": str(embedded_socket),
+        "local_transport": "unix",
         "web_bind": f"127.0.0.1:{DEFAULT_AIMEE_WEB_PORT}",
         "web_base_path": DEFAULT_AIMEE_WEB_BASE_PATH,
         "trusted_proxy_secret_file": str(proxy_secret_path),
@@ -716,13 +861,16 @@ def configure_embedded_aimee(
             endpoint,
             smoothinfer_endpoint=smoothinfer_endpoint,
             smoothinfer_direct_endpoint=si_direct_endpoint if si_bridge_endpoint is not None else None,
+            prefer_smoothinfer=prefer_smoothinfer,
         )
         provider_json_path.write_text(json.dumps(provider_doc, indent=2) + "\n", encoding="utf-8")
         env_file.write_text(merged_env, encoding="utf-8")
         try:
             pw = pwd.getpwnam("aimee")
             os.chown(aimee_home, pw.pw_uid, pw.pw_gid)
-            os.chmod(aimee_home, 0o700)
+            # Traverse-only for group aimee (0710) so smoothllm-aimee-native and local
+            # operators can reach aimee-http.sock (0660) without reading private 0600 files.
+            os.chmod(aimee_home, 0o710)
             for p in (yaml_path, models_json_path, provider_json_path):
                 if p.is_file():
                     os.chown(p, pw.pw_uid, pw.pw_gid)
@@ -734,9 +882,22 @@ def configure_embedded_aimee(
                 os.chmod(aims_root, 0o755)
         except (KeyError, PermissionError, OSError):
             pass
+        native_uds_info = ensure_aimee_native_embedded_uds_config(
+            native_root=eff_native_root,
+            socket_path=embedded_socket,
+            profile_dir=profile_dir,
+        )
         if os.geteuid() == 0:
             ensure_embedded_postgres_tuning()
         _ensure_local_postgres_vault_credentials(aimee_home)
+    else:
+        native_uds_info = {
+            "configured": False,
+            "changed": False,
+            "transport": "mtls" if _is_remote_mtls_enrolled(profile_dir) else "unix",
+            "endpoint": f"unix:{embedded_socket}",
+            "config_path": str(eff_native_root / "config.json"),
+        }
 
     return {
         "ok": True,
@@ -748,6 +909,9 @@ def configure_embedded_aimee(
         "models_json": str(models_json_path),
         "provider_json": str(provider_json_path),
         "env_file": str(env_file),
+        "embedded_socket": str(embedded_socket),
+        "local_transport": "unix",
+        "aimee_native_uds": native_uds_info,
         "trusted_proxy": proxy_secret_info,
         "conversation_ingest": provider_doc["conversation_ingest"],
         "radiance": endpoint.to_dict(),
@@ -889,10 +1053,9 @@ def _ensure_local_postgres_vault_credentials(
     if os.geteuid() != 0 or not Path("/usr/bin/psql").is_file():
         return False
     if server_bin is None:
-        for candidate in (Path("/usr/bin/aimee-server"), Path("/usr/local/bin/aimee-server")):
-            if candidate.is_file():
-                server_bin = candidate
-                break
+        resolved_bin = resolve_aimee_server_binary()
+        if resolved_bin.is_file():
+            server_bin = resolved_bin
     if server_bin is None or not server_bin.is_file():
         return False
 
@@ -1057,7 +1220,7 @@ def entrypoint_main(argv: list[str] | None = None) -> int:
     configure_embedded_aimee(aimee_home=aimee_home, apply=True)
     _ensure_local_postgres_db()
 
-    server_bin = Path(os.environ.get("AIMEE_SERVER_BIN", "/usr/bin/aimee-server"))
+    server_bin = Path(os.environ.get("AIMEE_SERVER_BIN", str(resolve_aimee_server_binary())))
     web_bin = Path(os.environ.get("AIMEE_RUNTIME_WEB_BIN", "/usr/bin/aimee-runtime-web"))
     spa_path = Path(os.environ.get("AIMEE_SPA_PATH", str(DEFAULT_AIMEE_SPA_PATH)))
     modules_dir = Path(os.environ.get("AIMEE_MODULES_DIR", str(DEFAULT_AIMEE_MODULES_DIR)))

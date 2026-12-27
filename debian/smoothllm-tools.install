@@ -37,3 +37,4 @@ packaging/systemd/smoothllm-aimee-server.service usr/lib/systemd/system
 packaging/systemd/smoothllm-power-apply.service usr/lib/systemd/system
 packaging/systemd/smoothllm-radiance-ngram.service usr/lib/systemd/system
 packaging/systemd/smoothllm-sleepd.service usr/lib/systemd/system
+packaging/profile.d/smoothllm-aimee.sh etc/profile.d

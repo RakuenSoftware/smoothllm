@@ -105,6 +105,9 @@ if [[ -n "$FIRST_USER" ]] && getent group sudo >/dev/null 2>&1; then
   echo "==> Adding first non-root user '${FIRST_USER}' to sudo group..."
   usermod -aG sudo "$FIRST_USER"
 fi
+if [[ -n "$FIRST_USER" ]] && getent group aimee >/dev/null 2>&1; then
+  usermod -aG aimee "$FIRST_USER" || true
+fi
 
 # 5. Enable SmoothLLM services for first boot and refresh GRUB boot parameters
 if command -v systemctl >/dev/null 2>&1; then
@@ -115,8 +118,11 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl enable tuned.service || true
   if [[ -f /usr/lib/systemd/system/smoothinfer.service && -f /etc/default/smoothinfer ]] && command -v smoothinfer >/dev/null 2>&1; then
     systemctl enable smoothinfer.service || true
+    if [[ -f /usr/lib/systemd/system/aimee-native-smoothinfer.service ]] && command -v aimee-native >/dev/null 2>&1; then
+      systemctl enable aimee-native-smoothinfer.service || true
+    fi
   fi
-  if [[ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ]] && command -v aimee-server >/dev/null 2>&1; then
+  if [[ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ]] && { command -v aimee-embedded >/dev/null 2>&1 || command -v aimee-server >/dev/null 2>&1; }; then
     systemctl enable postgresql.service || true
     if command -v smoothllm-aimee-configure >/dev/null 2>&1; then
       smoothllm-aimee-configure --apply --no-probe || true

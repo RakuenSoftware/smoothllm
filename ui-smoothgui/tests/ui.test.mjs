@@ -36,9 +36,10 @@ describe("AimeeNativeCheckbox (ADR-0007)", () => {
     "qwen4-35b-a3b",
     "muse-glimmer-1.5-30b",
     "nemochonk-nano-95b",
+    "inkling-2-mini",
   ];
 
-  it("defaults to checked ON for all 8 canonical supported models with Advanced disclosure", async () => {
+  it("defaults to checked ON for all 9 canonical supported models with Advanced disclosure", async () => {
     const { AimeeNativeCheckbox } = await vite.ssrLoadModule("/src/components/AimeeNativeCheckbox.tsx");
     for (const adapterId of SUPPORTED_MODELS) {
       const tier = adapterId === "qwen4-35b-a3b" ? "physically_qualified" : "software_verified";
@@ -88,7 +89,7 @@ describe("AimeeNativeCheckbox (ADR-0007)", () => {
     assert.match(html, /disabled=""/, "checkbox must be disabled on unsupported models");
     assert.doesNotMatch(html, /checked=""/, "checkbox must not be checked on unsupported models");
     assert.ok(
-      html.includes("Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, Qwen4 35B A3B, Muse Glimmer 1.5 30B, and NemoChonk Nano 95B"),
+      html.includes("Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, Qwen4 35B A3B, Muse Glimmer 1.5 30B, NemoChonk Nano 95B, and Inkling 2 Mini"),
       "plain-language unsupported explanation missing"
     );
   });

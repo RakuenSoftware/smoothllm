@@ -15,6 +15,12 @@ Environment=OMP_PROC_BIND=spread
 Environment=OMP_PLACES=cores
 Environment=GPU_MAX_ALLOC_PERCENT=100
 Environment=GPU_MAX_HEAP_SIZE=100
+Environment=XDG_CACHE_HOME=/var/lib/smoothllm/cache
+Environment=MESA_SHADER_CACHE_DIR=/var/lib/smoothllm/cache/mesa
+Environment=MESA_SHADER_CACHE_MAX_SIZE=2G
+Environment=AMD_COMGR_CACHE_DIR=/var/lib/smoothllm/cache/comgr
+Environment=CUDA_CACHE_PATH=/var/lib/smoothllm/cache/cuda
+Environment=CUDA_CACHE_MAXSIZE=2147483648
 EnvironmentFile=/etc/default/smoothinfer
 ExecStart=/usr/bin/smoothinfer $SMOOTHINFER_ARGS
 Restart=on-failure

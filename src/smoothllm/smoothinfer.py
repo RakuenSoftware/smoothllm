@@ -308,6 +308,11 @@ def inspect_smoothinfer(
                     else ingest_configured
                 ),
                 "bridge_port": bridge_port,
+                "aimee_transport": (
+                    str(bridge_telemetry.get("aimee_transport"))
+                    if isinstance(bridge_telemetry, dict) and bridge_telemetry.get("aimee_transport")
+                    else "unix"
+                ),
                 "telemetry": (
                     bridge_telemetry.get("conversation_ingest")
                     if isinstance(bridge_telemetry, dict)
@@ -448,6 +453,12 @@ def build_smoothinfer_service_argv_and_env(
         "MALLOC_ARENA_MAX": "2",
         "GPU_MAX_ALLOC_PERCENT": "100",
         "GPU_MAX_HEAP_SIZE": "100",
+        "XDG_CACHE_HOME": "/var/lib/smoothllm/cache",
+        "MESA_SHADER_CACHE_DIR": "/var/lib/smoothllm/cache/mesa",
+        "MESA_SHADER_CACHE_MAX_SIZE": "2G",
+        "AMD_COMGR_CACHE_DIR": "/var/lib/smoothllm/cache/comgr",
+        "CUDA_CACHE_PATH": "/var/lib/smoothllm/cache/cuda",
+        "CUDA_CACHE_MAXSIZE": "2147483648",
         **ram_env,
     }
     if therock_root.is_dir():
@@ -536,6 +547,8 @@ def configure_smoothinfer(
         an_args_str = " ".join(shlex.quote(tok) for tok in bridge_spec["argv"][1:])
         ingest_flag_val = "1" if an_policy.ingest_conversations else "0"
         rendered_an_env = (
+            f'AIMEE_HOME="{bridge_spec["env"]["AIMEE_HOME"]}"\n'
+            f'AIMEE_EMBEDDED_SOCKET="{bridge_spec["env"]["AIMEE_EMBEDDED_SOCKET"]}"\n'
             f'AIMEE_CLIENT_PROFILE_DIR="{an_policy.profile_dir}"\n'
             f'AIMEE_NATIVE_INGEST_CONVERSATIONS="{ingest_flag_val}"\n'
             f'AIMEE_NATIVE_ARGS="{an_args_str}"\n'
@@ -560,8 +573,27 @@ def configure_smoothinfer(
         _atomic_write_text(env_path, rendered_env, mode=0o644)
         if bridge_spec and rendered_an_env:
             _atomic_write_text(an_env_target, rendered_an_env, mode=0o644)
+        elif an_env_target.is_file() and not an_env_target.is_symlink():
+            an_env_target.unlink(missing_ok=True)
+        # Keep co-located Embedded Aimee models.json and UDS config synchronized on system installs
+        if config_path == DEFAULT_SMOOTHINFER_CONFIG_PATH and Path("/var/lib/aimee").is_dir():
+            try:
+                from smoothllm.aimee_embedded import configure_embedded_aimee
+
+                configure_embedded_aimee(
+                    smoothinfer_config_path=config_path,
+                    probe_live=False,
+                    apply=True,
+                )
+            except Exception:
+                pass
         if restart:
-            service_res = control_smoothinfer_service("restart", dry_run=False)
+            service_res = control_smoothinfer_service(
+                "restart",
+                dry_run=False,
+                aimee_native_env_path=an_env_target,
+                start_bridge=bool(bridge_spec),
+            )
 
     return {
         "ok": True,
@@ -582,14 +614,21 @@ def control_smoothinfer_service(
     *,
     dry_run: bool = False,
     unit: str = SMOOTHINFER_SERVICE_UNIT,
+    aimee_native_env_path: Path = DEFAULT_AIMEE_NATIVE_SMOOTHINFER_ENV_PATH,
+    start_bridge: bool | None = None,
 ) -> dict[str, Any]:
-    """Control smoothinfer.service, stopping aimee-native-smoothinfer.service first on stop/restart."""
+    """Control smoothinfer.service with ordered aimee-native-smoothinfer.service drain and restore."""
     if action not in VALID_SERVICE_ACTIONS:
         raise ValueError(f"action must be one of {', '.join(VALID_SERVICE_ACTIONS)}")
+    should_start_bridge = (
+        bool(start_bridge) if start_bridge is not None else aimee_native_env_path.is_file()
+    )
     commands: list[list[str]] = []
     if action in ("stop", "restart"):
         commands.append(["systemctl", "stop", AIMEE_NATIVE_SMOOTHINFER_UNIT])
     commands.append(["systemctl", action, unit])
+    if action in ("start", "restart") and should_start_bridge:
+        commands.append(["systemctl", "start", AIMEE_NATIVE_SMOOTHINFER_UNIT])
     if dry_run:
         return {"ok": True, "dry_run": True, "unit": unit, "action": action, "commands": commands}
 
@@ -598,7 +637,7 @@ def control_smoothinfer_service(
     last_err = ""
     for cmd in commands:
         rc, out, err = _run_cmd(cmd, timeout=30.0)
-        # Ignore stop failure on optional bridge unit when not installed/active
+        # Ignore stop/start failure on optional bridge unit when not installed/active
         if cmd[-1] == AIMEE_NATIVE_SMOOTHINFER_UNIT and rc != 0:
             continue
         last_rc, last_out, last_err = rc, out, err

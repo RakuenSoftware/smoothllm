@@ -289,7 +289,7 @@ case "${COMPONENT}" in
         memory_make="-f Makefile -f ${AIMEE_MEM_DIR}/link/overlay-link.mk AIMS_VENDOR=${AIMEE_MEM_DIR}"
       fi
       # shellcheck disable=SC2086
-      make -C src ${memory_make} ../aimee-server ../aimee ../aimee-forwarder -j"${JOBS}" \
+      make -C src ${memory_make} ../aimee-embedded ../aimee ../aimee-forwarder -j"${JOBS}" \
         AIMEE_TREESITTER=1 EXTRA_C_FLAGS="-O2 -g0" GIT_VERSION="v${AIMEE_VER}"
       cmake -S . -B "${AIMEE_THIN_DIR}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
       cmake --build "${AIMEE_THIN_DIR}" --target aimee-client -j"${JOBS}"
@@ -340,9 +340,15 @@ case "${COMPONENT}" in
         fi
         install -m 0755 "${mod_bin}" "${AIMEE_MODRT_DIR}/bin/aimee-module-${module_id}"
       done < "${AIMEE_MODRT_DIR}/go.modules"
-      # stage Makefile-built binaries into AIMEE_THIN_DIR so install-embedded.sh finds them
+      # Stage single-binary aimee-embedded (server + thin client with local UDS) into
+      # AIMEE_THIN_DIR so install-embedded.sh installs /usr/bin/aimee-embedded and symlinks
+      # /usr/bin/aimee-server -> aimee-embedded.
       install -m 0755 "${SRC_DIR}/aimee" "${AIMEE_THIN_DIR}/aimee"
-      install -m 0755 "${SRC_DIR}/aimee-server" "${AIMEE_THIN_DIR}/aimee-server"
+      if [[ -x "${SRC_DIR}/aimee-embedded" ]]; then
+        install -m 0755 "${SRC_DIR}/aimee-embedded" "${AIMEE_THIN_DIR}/aimee-embedded"
+      elif [[ -x "${SRC_DIR}/aimee-server" ]]; then
+        install -m 0755 "${SRC_DIR}/aimee-server" "${AIMEE_THIN_DIR}/aimee-server"
+      fi
       bash "${SRC_DIR}/install-embedded.sh" install \
         --smoothllm \
         --from-source "${SRC_DIR}" \
@@ -357,12 +363,21 @@ case "${COMPONENT}" in
       mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web"
       install -m 0644 "${SRC_DIR}/frontend/dist/index.html" \
         "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/share/smoothllm/aimee-runtime-web/index.html"
+      # Keep smoothllm-aimee-cli cleanly separated (standalone zero-DB /usr/bin/aimee + SDK)
+      # with zero dpkg file overlap against smoothllm-aimee-server (/usr/bin/aimee-embedded + aimee-server).
       mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/lib/smoothllm/aimee"
-      if [[ -f "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" ]]; then
-        mv "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"
-      else
-        install -m 0755 "${SRC_DIR}/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"
-      fi
+      rm -f "${PAYLOAD_DIR}/smoothllm-aimee-server/usr/bin/aimee"
+      install -m 0755 "${SRC_DIR}/aimee" "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/bin/aimee"
+      for rel_sdk in \
+        usr/lib/libaimee-client.so \
+        usr/include/aimee-client/cli_client.h \
+        usr/lib/pkgconfig/aimee-client.pc \
+        usr/lib/systemd/user/aimee-proxy.service; do
+        if [[ -f "${PAYLOAD_DIR}/smoothllm-aimee-server/${rel_sdk}" ]]; then
+          mkdir -p "${PAYLOAD_DIR}/smoothllm-aimee-cli/$(dirname "${rel_sdk}")"
+          mv "${PAYLOAD_DIR}/smoothllm-aimee-server/${rel_sdk}" "${PAYLOAD_DIR}/smoothllm-aimee-cli/${rel_sdk}"
+        fi
+      done
       install -m 0755 "${AIMEE_THIN_DIR}/libaimee-client.so" \
         "${PAYLOAD_DIR}/smoothllm-aimee-cli/usr/lib/smoothllm/aimee/libaimee-client.so"
     else

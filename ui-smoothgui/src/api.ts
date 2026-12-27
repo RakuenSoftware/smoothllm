@@ -194,6 +194,7 @@ export interface SmoothinferStatusResponse {
     conversation_ingest?: {
       enabled: boolean;
       bridge_port: number;
+      aimee_transport?: string;
       telemetry: {
         turns_enqueued?: number;
         transcripts_ok?: number;
@@ -295,14 +296,26 @@ export interface EngineSummary {
 }
 
 export interface AimeeStatusResponse {
+  transport?: "unix" | "mtls" | "unconfigured";
   cli: { installed: boolean; binary_path: string; version: string | null };
+  embedded_binary?: { installed: boolean; binary_path: string; version: string | null };
   native_launcher: { installed: boolean; binary_path: string; version: string | null };
   embedded_installer?: { installed: boolean; binary_path: string };
+  embedded_uds?: {
+    socket_path: string;
+    ready: boolean;
+    exists: boolean | null;
+    is_socket: boolean | null;
+    mode: string | null;
+    parent_mode: string | null;
+    issues: string[];
+  };
   local_server: {
     unit: string;
     active_state: string;
     active: boolean;
     deployment_profile?: string;
+    embedded_socket?: string;
     mtls_port: number;
     web_port: number;
     web_base_path?: string;

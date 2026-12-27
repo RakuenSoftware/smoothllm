@@ -192,6 +192,24 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
             }
           />
           <KeyValue
+            label="aimee-embedded Binary"
+            value={
+              d?.embedded_binary?.installed
+                ? `${d.embedded_binary.version ?? "installed"} (${d.embedded_binary.binary_path})`
+                : "not installed (/usr/bin/aimee-embedded)"
+            }
+            mono
+          />
+          <KeyValue
+            label="Local UDS Authority (Zero HTTPS/mTLS)"
+            value={
+              d?.embedded_uds?.ready
+                ? `Ready (${d.embedded_uds.socket_path}, mode ${d.embedded_uds.mode ?? "0660"})`
+                : (d?.embedded_uds?.issues ?? []).join("; ") || "Waiting for aimee-http.sock"
+            }
+            mono
+          />
+          <KeyValue
             label="aimee CLI"
             value={d?.cli.installed ? `${d.cli.version ?? "installed"} (${d.cli.binary_path})` : "not installed"}
             mono

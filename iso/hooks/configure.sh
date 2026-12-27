@@ -55,8 +55,11 @@ chroot "$TARGET" systemctl enable smoothllm-power-apply.service 2>/dev/null || t
 chroot "$TARGET" systemctl enable tuned.service 2>/dev/null || true
 if [ -f "$TARGET/usr/lib/systemd/system/smoothinfer.service" ] && [ -f "$TARGET/etc/default/smoothinfer" ] && [ -x "$TARGET/usr/bin/smoothinfer" ]; then
     chroot "$TARGET" systemctl enable smoothinfer.service 2>/dev/null || true
+    if [ -f "$TARGET/usr/lib/systemd/system/aimee-native-smoothinfer.service" ] && [ -x "$TARGET/usr/bin/aimee-native" ]; then
+        chroot "$TARGET" systemctl enable aimee-native-smoothinfer.service 2>/dev/null || true
+    fi
 fi
-if [ -f "$TARGET/usr/lib/systemd/system/smoothllm-aimee-server.service" ] && [ -x "$TARGET/usr/bin/aimee-server" ]; then
+if [ -f "$TARGET/usr/lib/systemd/system/smoothllm-aimee-server.service" ] && { [ -x "$TARGET/usr/bin/aimee-embedded" ] || [ -x "$TARGET/usr/bin/aimee-server" ]; }; then
     chroot "$TARGET" systemctl enable postgresql.service 2>/dev/null || true
     if [ -x "$TARGET/usr/bin/smoothllm-aimee-configure" ]; then
         chroot "$TARGET" smoothllm-aimee-configure --apply --no-probe >/dev/null 2>&1 || true

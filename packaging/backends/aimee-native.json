@@ -2,12 +2,15 @@
   "schema_version": 1,
   "component": "aimee-native",
   "upstream_repo": "https://github.com/RakuenSoftware/aimee-native",
-  "upstream_tag": "v0.3.5-3c27be2",
-  "upstream_commit": "3c27be25b170ded03bf4c0d38e57148490fbed57",
+  "upstream_tag": "v0.3.7-a2e924a",
+  "upstream_commit": "a2e924afe6dbd03d4628af9d10e7399acfd51fdc",
   "license": "AGPL-3.0-only",
   "agpl_isolated_packages": true,
-  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee-native/tree/3c27be25b170ded03bf4c0d38e57148490fbed57",
-  "license_files": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee-native/tree/a2e924afe6dbd03d4628af9d10e7399acfd51fdc",
+  "license_files": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "architecture": "amd64",
   "build_system": "cargo",
   "toolchain": {
@@ -19,7 +22,11 @@
     "cargo_profile_release_codegen_units": 1,
     "cargo_profile_release_panic": "abort"
   },
-  "supported_engines": ["radiance", "llamacpp", "smoothinfer"],
+  "supported_engines": [
+    "radiance",
+    "llamacpp",
+    "smoothinfer"
+  ],
   "supported_models": [
     "gemma4-e2b",
     "gemma4-e4b",
@@ -28,17 +35,25 @@
     "qwen3-8-27b",
     "qwen4-35b-a3b",
     "muse-glimmer-1.5-30b",
-    "nemochonk-nano-95b"
+    "nemochonk-nano-95b",
+    "inkling-2-mini"
   ],
   "packages": [
     {
       "name": "smoothllm-aimee-native",
       "role": "launcher",
       "license": "AGPL-3.0-only",
-      "description": "Pinned Rust aimee-native multi-engine launcher (serve-radiance, serve-smoothinfer 3-slot native banks, serve-llamacpp) with systemd template and 8-model SUPPORTED_MODELS manifest",
-      "depends": ["libc6", "libssl3t64"],
-      "binaries": ["/usr/bin/aimee-native"],
-      "systemd_units": ["smoothllm-aimee-native@.service"],
+      "description": "Pinned Rust aimee-native multi-engine launcher (serve-smoothinfer 3-slot native banks, serve-radiance, serve-llamacpp) with direct local aimee-embedded UDS transport, TCP_NODELAY keep-alive bridge, async :8001 conversation ingestion, systemd template, and 9-model SUPPORTED_MODELS manifest",
+      "depends": [
+        "libc6",
+        "libssl3t64"
+      ],
+      "binaries": [
+        "/usr/bin/aimee-native"
+      ],
+      "systemd_units": [
+        "smoothllm-aimee-native@.service"
+      ],
       "doc_files": [
         "/usr/share/doc/smoothllm-aimee-native/copyright",
         "/usr/share/doc/smoothllm-aimee-native/LICENSE",
@@ -55,6 +70,8 @@
     "service_user": "smoothllm-aimee-native",
     "mtls_profile_dir": "/var/lib/smoothllm/aimee-client",
     "mtls_file_mode": "0600",
-    "slot_save_root": "/var/lib/smoothllm/aimee-native/slots"
+    "slot_save_root": "/var/lib/smoothllm/aimee-native/slots",
+    "embedded_socket": "/var/lib/aimee/aimee-http.sock",
+    "local_transport": "unix"
   }
 }

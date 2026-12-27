@@ -14,12 +14,12 @@ flowchart TD
     subgraph Host["SmoothLLM Bare-Metal Host"]
         NG["nginx HTTPS (:443)"] --> AD["smoothllm-admin (:8420) + SmoothGUI"]
         NG --> GW["smoothllm-gateway (:8421)"]
-        NG -->|"/aimee-app (keepalive 32)"| AE["Embedded Aimee (:8743 mTLS / :8444 web)"]
+        NG -->|"/aimee-app (keepalive 32)"| AE["Embedded Aimee (aimee-embedded UDS / :8743 mTLS / :8444 web)"]
         AD --> HC["smoothllm-hostctl (/run/smoothllm/hostctl.sock)"]
         GW -->|"aimee_native enabled"| AN["aimee-native (:8001, 3-slot banks + async ingest)"]
         GW -->|"AF_UNIX / direct :8000"| APPS["Native Engines (Smoothinfer :8000, smooth-radiance, llama.cpp)"]
         AN --> APPS
-        AN -. "mTLS :8743 primitive, tools, record_transcript, memory/store" .-> AE
+        AN -. "Local UDS aimee-http.sock (SO_PEERCRED) recall, tools, record_transcript, memory/store" .-> AE
         AE -. "SYNTHESIS_ENDPOINT (:8000 direct)" .-> APPS
         SD["smoothllm-sleepd (Idle S3 + Pre/Post Hooks)"]
         RT["Pinned Runtimes (ROCm/TheRock, Mesa 26.1.6, CUDA 13.5, XDNA/IVPU)"]
@@ -44,7 +44,7 @@ As of 2026-12-27, seven repositories divide the work:
 - **[smoothiso](https://github.com/RakuenSoftware/smoothiso):** Builds the hybrid BIOS/UEFI Debian installer ISO. SmoothLLM supplies `iso/product.env` and hooks (`embed.sh`, `packages.sh`, `configure.sh`, `firstboot.sh`).
 - **[smoothapt](https://github.com/RakuenSoftware/smoothapt):** Publishes attested GitHub releases at `updates.rakuensoftware.com/public`. Kernels live in `common`; SmoothLLM, `Smoothinfer`, `smooth-radiance`, `aimee`, and `aimee-native` packages live in `smoothllm`.
 - **[SmoothGUI](https://github.com/RakuenSoftware/smoothgui):** Provides the `@rakuensoftware/smoothgui` (`0.13.0`) React/TypeScript component library and installer frontend. SmoothNAS and SmoothRouter are the ecosystem design references ([GUI-DESIGN.md](GUI-DESIGN.md)).
-- **[Smoothinfer](https://github.com/RakuenSoftware/Smoothinfer):** Provides the primary heterogeneous inference runtime (`v0.1.0-f93a75d`), supporting 7 model formats without conversion, NVFP4 KV cache, AMD XDNA and Intel NPU hybrid prefill, direct `:8000` + `--unix-socket` IPC, and native 3-slot Aimee banks.
+- **[Smoothinfer](https://github.com/RakuenSoftware/Smoothinfer):** Provides the primary heterogeneous inference runtime (`v0.1.0-b4d18a7`), supporting 7 model formats without conversion, unified HIP/CUDA/Vulkan/CPU kernels, NVFP4 KV cache, AMD XDNA and Intel NPU hybrid prefill, direct `:8000` + `--unix-socket` IPC, and native 3-slot Aimee banks.
 - **[smooth-radiance](https://github.com/RakuenSoftware/smooth-radiance):** Maintains Rakuen's bare-metal AMD Radiance engine (`2.11.0.53`), with fused RDNA3 kernels, native `/v1/native/banks` for Aimee Native, and `--load-workers`, packaged directly into `smoothapt`.
 - **SmoothLLM (this repository):** Owns tuple manifests, APT pinning, kernel fragments, sysctl/udev rules, TuneD profiles, diagnostics/benchmark/power/control CLIs, the local admin/hostctl/gateway services, first-class Smoothinfer runtime control (`smoothllm.smoothinfer`), engine adapters (`SmoothinferAdapter`, `RadianceAdapter`, `LlamaCppAdapter`), Embedded Aimee provisioning (`smoothllm-aimee-configure`), N-bank host RAM striping (`smoothllm.ram_banks`), installer hooks, and bare-metal qualification.
 
