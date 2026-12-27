@@ -25,6 +25,7 @@ const DEFAULT_AIMEE_POLICY: AimeeNativePolicyInput = {
   native_tools: true,
   native_budget_tokens: 16384,
   warm_on_cold: true,
+  ingest_conversations: true,
 };
 
 export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolean }): React.JSX.Element {

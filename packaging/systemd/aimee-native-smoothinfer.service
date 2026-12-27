@@ -10,7 +10,8 @@ Type=simple
 User=smoothllm-aimee-native
 Group=smoothllm-aimee-native
 Environment=AIMEE_CLIENT_PROFILE_DIR=/var/lib/smoothllm/aimee-client
-Environment="AIMEE_NATIVE_ARGS=serve-smoothinfer --listen 127.0.0.1:8001 --smoothinfer-url http://127.0.0.1:8000 --store all --limit-tokens 6144 --native-budget-tokens 16384 --native-tools"
+Environment=AIMEE_NATIVE_INGEST_CONVERSATIONS=1
+Environment="AIMEE_NATIVE_ARGS=serve-smoothinfer --listen 127.0.0.1:8001 --smoothinfer-url http://127.0.0.1:8000 --store all --limit-tokens 6144 --native-budget-tokens 16384 --native-tools --ingest-conversations"
 EnvironmentFile=-/etc/default/aimee-native-smoothinfer
 ExecStart=/usr/bin/aimee-native $AIMEE_NATIVE_ARGS
 Restart=on-failure

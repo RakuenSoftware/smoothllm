@@ -305,7 +305,7 @@ class TestPackaging(unittest.TestCase):
                 self.assertEqual(plan["upstream_commit"], "c3686eaf4c9fc2645a8c2c48c7da5ffc52d54524")
             if comp == "aimee-native":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee-native")
-                self.assertEqual(plan["upstream_commit"], "7dee0b8c0fa289369ef19004f53fc099bf5ef54a")
+                self.assertEqual(plan["upstream_commit"], "3c27be25b170ded03bf4c0d38e57148490fbed57")
             if comp == "smoothinfer":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/Smoothinfer")
                 self.assertEqual(plan["upstream_commit"], "f93a75dbedfca95c7b6d01a28e00cb2c6a591c6c")
@@ -428,6 +428,8 @@ class TestPackaging(unittest.TestCase):
         self.assertNotIn("aimee-native-smoothinfer.service", aimee_srv)
         an_si_unit = (REPO_ROOT / "packaging/systemd/aimee-native-smoothinfer.service").read_text(encoding="utf-8")
         self.assertIn("After=network-online.target smoothinfer.service smoothllm-aimee-server.service", an_si_unit)
+        self.assertIn("--ingest-conversations", an_si_unit)
+        self.assertIn("AIMEE_NATIVE_INGEST_CONVERSATIONS=1", an_si_unit)
 
         # Nginx TLS session cache, 64m body limit, and upstream socket keepalive in both templates
         for conf_rel in ("packaging/nginx/smoothllm-admin.conf", "docker/nginx-container.conf"):

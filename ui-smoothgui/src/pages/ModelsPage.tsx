@@ -54,6 +54,7 @@ export function ModelsPage({ mutationsEnabled }: { mutationsEnabled: boolean }):
     native_tools: true,
     native_budget_tokens: 16384,
     warm_on_cold: true,
+    ingest_conversations: true,
   });
   const [spacePreview, setSpacePreview] = useState<Record<string, unknown> | null>(null);
   const [compatView, setCompatView] = useState<{ model: ModelItem; compatibility: Record<string, unknown> } | null>(

@@ -344,6 +344,38 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
             self.assertIn("postgresql.service", script_txt, rel)
             self.assertIn("smoothllm-aimee-configure --apply --no-probe", script_txt, rel)
 
+    def test_bridge_policy_and_gateway_forward_8001_conversation_ingest_headers(self) -> None:
+        from smoothllm.aimee import AimeeNativePolicy, build_aimee_native_bridge_spec
+        from smoothllm.gateway import _AIMEE_FORWARD_HEADERS
+
+        default_policy = AimeeNativePolicy.from_dict({}, default_enabled=True)
+        self.assertTrue(default_policy.ingest_conversations)
+        spec_on = build_aimee_native_bridge_spec(
+            deployment_id="dep-si",
+            engine_id="smoothinfer",
+            adapter_id="qwen4-35b-a3b",
+            upstream_port=8000,
+            policy=default_policy,
+        )
+        self.assertTrue(spec_on["ingest_conversations"])
+        self.assertIn("--ingest-conversations", spec_on["argv"])
+        self.assertEqual(spec_on["env"]["AIMEE_NATIVE_INGEST_CONVERSATIONS"], "1")
+
+        off_policy = AimeeNativePolicy.from_dict({"ingest_conversations": False}, default_enabled=True)
+        spec_off = build_aimee_native_bridge_spec(
+            deployment_id="dep-si",
+            engine_id="smoothinfer",
+            adapter_id="qwen4-35b-a3b",
+            upstream_port=8000,
+            policy=off_policy,
+        )
+        self.assertFalse(spec_off["ingest_conversations"])
+        self.assertNotIn("--ingest-conversations", spec_off["argv"])
+        self.assertEqual(spec_off["env"]["AIMEE_NATIVE_INGEST_CONVERSATIONS"], "0")
+
+        for hdr in ("X-Aimee-Session", "X-SmoothLLM-Session", "X-Aimee-Ingest", "X-SmoothLLM-Skip-Ingest"):
+            self.assertIn(hdr, _AIMEE_FORWARD_HEADERS)
+
 
 if __name__ == "__main__":
     unittest.main()

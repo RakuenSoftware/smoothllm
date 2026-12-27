@@ -223,6 +223,7 @@ class AimeeNativePolicy:
     native_tools: bool = True
     native_budget_tokens: int = DEFAULT_NATIVE_BUDGET_TOKENS
     warm_on_cold: bool = True
+    ingest_conversations: bool = True
     listen_port: int | None = None
     profile_dir: str = str(DEFAULT_AIMEE_PROFILE_DIR)
 
@@ -257,6 +258,7 @@ class AimeeNativePolicy:
             native_tools=bool(data.get("native_tools", True)),
             native_budget_tokens=native_budget_tokens,
             warm_on_cold=bool(data.get("warm_on_cold", True)),
+            ingest_conversations=bool(data.get("ingest_conversations", True)),
             listen_port=listen_port,
             profile_dir=str(data.get("profile_dir") or DEFAULT_AIMEE_PROFILE_DIR),
         )
@@ -269,6 +271,7 @@ class AimeeNativePolicy:
             "native_tools": self.native_tools,
             "native_budget_tokens": self.native_budget_tokens,
             "warm_on_cold": self.warm_on_cold,
+            "ingest_conversations": self.ingest_conversations,
             "listen_port": self.listen_port,
             "profile_dir": self.profile_dir,
         }
@@ -628,11 +631,14 @@ def build_aimee_native_bridge_spec(
     ]
     if policy.native_tools:
         argv.append("--native-tools")
+    if policy.ingest_conversations:
+        argv.append("--ingest-conversations")
 
     return {
         "enabled": True,
         "adapter_id": adapter_id,
         "three_slot_banks": engine_id == "smoothinfer",
+        "ingest_conversations": policy.ingest_conversations,
         "systemd_unit": f"smoothllm-aimee-native@{deployment_id}.service",
         "binds_to": f"smoothllm-deploy@{deployment_id}.service",
         "after": [f"smoothllm-deploy@{deployment_id}.service"],
@@ -643,6 +649,7 @@ def build_aimee_native_bridge_spec(
         "argv": argv,
         "env": {
             "AIMEE_CLIENT_PROFILE_DIR": policy.profile_dir,
+            "AIMEE_NATIVE_INGEST_CONVERSATIONS": "1" if policy.ingest_conversations else "0",
         },
         "policy": policy.to_dict(),
     }

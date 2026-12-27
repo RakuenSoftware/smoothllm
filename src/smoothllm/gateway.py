@@ -177,6 +177,10 @@ _AIMEE_FORWARD_HEADERS = (
     "X-Aimee-Workspace",
     "X-Aimee-Cwd",
     "X-Aimee-Session",
+    "X-SmoothLLM-Session",
+    "X-Aimee-Ingest",
+    "X-SmoothLLM-Skip-Ingest",
+    "X-Aimee-Internal",
     "Anthropic-Version",
     "Anthropic-Beta",
 )
