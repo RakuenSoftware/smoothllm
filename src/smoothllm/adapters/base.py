@@ -22,7 +22,7 @@ from smoothllm.inventory import InventorySnapshot
 
 ADAPTER_API_VERSION = 1
 
-EngineId = Literal["llamacpp", "radiance"]
+EngineId = Literal["llamacpp", "radiance", "smoothinfer"]
 QualificationTier = Literal[
     "upstream_supported",
     "package_built",
@@ -262,7 +262,7 @@ class DeploymentIntent:
     max_tokens_per_seq: int = 8192
     max_num_seqs: int = 1
     kv_cache_dtype: str = "q8_0"
-    listen_port: int = 8081
+    listen_port: int = 8000
     backend: str | None = None
     quantization: str | None = None
     speculative_method: str | None = None
@@ -272,14 +272,14 @@ class DeploymentIntent:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DeploymentIntent:
         engine = str(data.get("engine") or data.get("engine_id") or "").lower()
-        if engine not in ("llamacpp", "radiance"):
-            raise ValueError(f"unsupported engine {engine!r}; expected llamacpp or radiance")
+        if engine not in ("llamacpp", "radiance", "smoothinfer"):
+            raise ValueError(f"unsupported engine {engine!r}; expected llamacpp, radiance, or smoothinfer")
         raw_pool = data.get("device_pool") or []
         if not isinstance(raw_pool, list) or not all(isinstance(x, str) and x for x in raw_pool):
             raise ValueError("device_pool must be a list of stable device IDs (e.g. PCI BDFs)")
         max_tokens = int(data.get("max_tokens_per_seq") or 8192)
         max_seqs = int(data.get("max_num_seqs") or 1)
-        listen_port = int(data.get("listen_port") or 8081)
+        listen_port = int(data.get("listen_port") or 8000)
         if max_tokens < 128:
             raise ValueError("max_tokens_per_seq must be >= 128")
         if max_seqs < 1:
@@ -584,7 +584,10 @@ def kv_bytes_per_element(kv_dtype: str) -> float:
         "q8_0": 1.0625,
         "i8": 1.0,
         "fp8": 1.0,
+        "i6r": 0.78125,
         "q4_0": 0.5625,
+        "i4r": 0.5625,
+        "nvfp4": 0.5625,
     }
     return mapping.get(kv_dtype.lower(), 1.0625)
 

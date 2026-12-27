@@ -45,13 +45,13 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
   // Local deployment draft (isolated from polling so edits are never overwritten)
   const [editingId, setEditingId] = useState<string | null>(null);
   const [alias, setAlias] = useState("primary");
-  const [engine, setEngine] = useState<"llamacpp" | "radiance">("radiance");
+  const [engine, setEngine] = useState<"smoothinfer" | "llamacpp" | "radiance">("smoothinfer");
   const [modelId, setModelId] = useState("");
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
   const [maxTokens, setMaxTokens] = useState(8192);
   const [maxSeqs, setMaxSeqs] = useState(2);
   const [kvDtype, setKvDtype] = useState("q8_0");
-  const [listenPort, setListenPort] = useState(8081);
+  const [listenPort, setListenPort] = useState(8000);
   const [priority, setPriority] = useState(50);
   const [startupPolicy, setStartupPolicy] = useState("manual");
   const [wakePolicy, setWakePolicy] = useState("restore_on_wake");
@@ -85,13 +85,13 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
     const anCfg = cfg.aimee_native as AimeeNativePolicyInput | undefined;
     setEditingId(dep.id);
     setAlias(dep.alias);
-    setEngine(dep.engine === "llamacpp" ? "llamacpp" : "radiance");
+    setEngine(dep.engine === "llamacpp" ? "llamacpp" : dep.engine === "radiance" ? "radiance" : "smoothinfer");
     setModelId(dep.model_id);
     setSelectedDevices([...dep.device_pool]);
     setMaxTokens(Number(cfg.max_tokens_per_seq ?? 8192));
     setMaxSeqs(Number(cfg.max_num_seqs ?? 2));
     setKvDtype(String(cfg.kv_cache_dtype ?? "q8_0"));
-    setListenPort(Number(cfg.listen_port ?? 8081));
+    setListenPort(Number(cfg.listen_port ?? 8000));
     setPriority(Number(dep.priority ?? 50));
     setStartupPolicy(dep.startup_policy || "manual");
     setWakePolicy(dep.wake_policy || "restore_on_wake");
@@ -103,13 +103,13 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
   const resetDraft = (): void => {
     setEditingId(null);
     setAlias("primary");
-    setEngine("radiance");
+    setEngine("smoothinfer");
     setModelId("");
     setSelectedDevices([]);
     setMaxTokens(8192);
     setMaxSeqs(2);
     setKvDtype("q8_0");
-    setListenPort(8081);
+    setListenPort(8000);
     setPriority(50);
     setStartupPolicy("manual");
     setWakePolicy("restore_on_wake");
@@ -392,9 +392,10 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
               <select
                 className="sg-select"
                 value={engine}
-                onChange={(e) => setEngine(e.target.value as "llamacpp" | "radiance")}
+                onChange={(e) => setEngine(e.target.value as "smoothinfer" | "llamacpp" | "radiance")}
               >
-                <option value="radiance">smooth-radiance (AMD)</option>
+                <option value="smoothinfer">Smoothinfer (Native Heterogeneous + NPU + 3-Slot Banks)</option>
+                <option value="radiance">smooth-radiance (AMD/CUDA)</option>
                 <option value="llamacpp">llama.cpp (GGUF)</option>
               </select>
             </Field>
@@ -457,8 +458,11 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
                 </Field>
                 <Field label="KV Cache Dtype">
                   <select className="sg-select" value={kvDtype} onChange={(e) => setKvDtype(e.target.value)}>
+                    <option value="nvfp4">nvfp4 (Smoothinfer FP4 KV)</option>
                     <option value="q8_0">q8_0</option>
                     <option value="i8">i8</option>
+                    <option value="i6r">i6r</option>
+                    <option value="i4r">i4r</option>
                     <option value="f16">f16</option>
                     <option value="bf16">bf16</option>
                     <option value="fp8">fp8</option>
@@ -469,7 +473,7 @@ export function DeploymentsPage({ mutationsEnabled }: { mutationsEnabled: boolea
                     className="sg-input"
                     type="number"
                     value={listenPort}
-                    onChange={(e) => setListenPort(Number(e.target.value) || 8081)}
+                    onChange={(e) => setListenPort(Number(e.target.value) || 8000)}
                   />
                 </Field>
                 <Field label="Scheduler Priority (higher runs first)">

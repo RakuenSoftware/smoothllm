@@ -216,7 +216,7 @@ class TestPackaging(unittest.TestCase):
     def test_backend_manifests_have_unique_package_names_and_match_debian_install(self) -> None:
         seen: dict[str, str] = {}
         manifests = sorted((REPO_ROOT / "packaging/backends").glob("*.json"))
-        self.assertEqual(len(manifests), 5)
+        self.assertEqual(len(manifests), 6)
         for p in manifests:
             data = json.loads(p.read_text(encoding="utf-8"))
             for pkg in data["packages"]:
@@ -279,7 +279,7 @@ class TestPackaging(unittest.TestCase):
     def test_compile_backend_plan_only_all_six_components(self) -> None:
         script = REPO_ROOT / "packaging/compile-backend.sh"
         self.assertTrue(script.is_file())
-        for comp in ("llamacpp", "radiance", "aimee", "aimee-native", "therock"):
+        for comp in ("llamacpp", "radiance", "smoothinfer", "aimee", "aimee-native", "therock"):
             proc = subprocess.run(
                 [str(script), "--component", comp, "--plan-only"],
                 capture_output=True,
@@ -302,7 +302,15 @@ class TestPackaging(unittest.TestCase):
                 self.assertEqual(plan["upstream_commit"], "e125ba63c258f7bf8fbc2889cc50468dbc8c5357")
             if comp == "aimee":
                 self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee")
-                self.assertEqual(plan["upstream_commit"], "5fb691884af414013dff591a51110a8099537e24")
+                self.assertEqual(plan["upstream_commit"], "c3686eaf4c9fc2645a8c2c48c7da5ffc52d54524")
+            if comp == "aimee-native":
+                self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/aimee-native")
+                self.assertEqual(plan["upstream_commit"], "7dee0b8c0fa289369ef19004f53fc099bf5ef54a")
+            if comp == "smoothinfer":
+                self.assertEqual(plan["upstream_repo"], "https://github.com/RakuenSoftware/Smoothinfer")
+                self.assertEqual(plan["upstream_commit"], "f93a75dbedfca95c7b6d01a28e00cb2c6a591c6c")
+                self.assertIn("smoothllm-backend-smoothinfer-hip", plan["packages"])
+                self.assertIn("smoothllm-backend-smoothinfer-xdna", plan["packages"])
 
     def test_gateway_service_and_nginx_streaming_v1_route(self) -> None:
         gw_unit = (REPO_ROOT / "packaging/systemd/smoothllm-gateway.service").read_text(encoding="utf-8")
@@ -336,7 +344,10 @@ class TestPackaging(unittest.TestCase):
             self.assertIn("include /etc/smoothllm/nginx-aimee-proxy-secret.conf*;", conf, conf_rel)
             self.assertIn("location = /aimee-app", conf, conf_rel)
             self.assertIn("location /aimee-app/", conf, conf_rel)
-            self.assertIn("proxy_pass http://127.0.0.1:8444/;", conf, conf_rel)
+            self.assertIn("upstream smoothllm_aimee_web", conf, conf_rel)
+            self.assertIn("server 127.0.0.1:8444;", conf, conf_rel)
+            self.assertIn("proxy_pass http://smoothllm_aimee_web/;", conf, conf_rel)
+            self.assertIn("tcp_nodelay on;", conf, conf_rel)
 
         manifest = json.loads((REPO_ROOT / "packaging/backends/aimee.json").read_text(encoding="utf-8"))
         srv_pkg = next(p for p in manifest["packages"] if p["name"] == "smoothllm-aimee-server")
@@ -349,6 +360,90 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("install-embedded.sh", compile_sh)
         self.assertIn("--smoothllm", compile_sh)
         subprocess.run(["bash", "-n", str(REPO_ROOT / "packaging/compile-backend.sh")], check=True)
+
+
+
+    def test_os_kernel_tuning_for_aimee_aimee_native_and_smoothinfer(self) -> None:
+        # SmoothKernel 7.4+ inference config fragment (NPU accel + opt-in shmem/tmpfs hugepages + P2P)
+        frag = (REPO_ROOT / "packaging/kernel/smoothllm-inference.fragment").read_text(encoding="utf-8")
+        for line in (
+            "CONFIG_DRM_ACCEL=y",
+            "CONFIG_DRM_ACCEL_AMDXDNA=m",
+            "CONFIG_DRM_ACCEL_IVPU=m",
+            "CONFIG_TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE=y",
+            "CONFIG_TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE=y",
+            "CONFIG_PCI_P2PDMA=y",
+            "CONFIG_HSA_AMD_P2P=y",
+            "CONFIG_SCHED_BORE=y",
+        ):
+            self.assertIn(line, frag)
+
+        # Baseline OS sysctl drop-in
+        sysctl = (REPO_ROOT / "packaging/sysctl/98-smoothllm-inference.conf").read_text(encoding="utf-8")
+        for token in (
+            "vm.max_map_count = 1048576",
+            "net.core.somaxconn = 4096",
+            "net.unix.max_dgram_qlen = 512",
+            "net.ipv4.tcp_slow_start_after_idle = 0",
+            "fs.inotify.max_user_watches = 524288",
+            "fs.aio-max-nr = 1048576",
+        ):
+            self.assertIn(token, sysctl)
+
+        # TuneD performance profile reversible kernel tuning (guardrails still verified by test_profiles.py)
+        tuned_perf = (REPO_ROOT / "packaging/tuned/profiles/smoothllm-performance/tuned.conf").read_text(encoding="utf-8")
+        for token in (
+            "kernel.numa_balancing=0",
+            "kernel.sched_autogroup_enabled=0",
+            "vm.compaction_proactiveness=0",
+            "vm.stat_interval=10",
+        ):
+            self.assertIn(token, tuned_perf)
+
+        # Udev rules: NPU /dev/accel/* least-privilege access + NVMe direct blk-mq scheduler
+        compute_rules = (REPO_ROOT / "packaging/udev/70-smoothllm-compute.rules").read_text(encoding="utf-8")
+        self.assertIn('SUBSYSTEM=="accel", KERNEL=="accel*", GROUP="render", MODE="0660"', compute_rules)
+        nvme_rules = (REPO_ROOT / "packaging/udev/72-smoothllm-nvme.rules").read_text(encoding="utf-8")
+        self.assertIn('ATTR{queue/scheduler}="none"', nvme_rules)
+        self.assertNotIn("ATTR{queue/read_ahead_kb}", nvme_rules)
+
+        # Systemd scheduling & runtime tuning for all 3 programs + gateway
+        aimee_srv = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-server.service").read_text(encoding="utf-8")
+        for token in ("Environment=GOGC=200", "Environment=GOMEMLIMIT=1GiB", "LimitNOFILE=65536", "OOMScoreAdjust=-200"):
+            self.assertIn(token, aimee_srv)
+        an_unit = (REPO_ROOT / "packaging/systemd/smoothllm-aimee-native@.service").read_text(encoding="utf-8")
+        for token in ("LimitNOFILE=65536", "LimitMEMLOCK=infinity", "Nice=-5", "CPUWeight=200", "/run/smoothllm"):
+            self.assertIn(token, an_unit)
+        dep_unit = (REPO_ROOT / "packaging/systemd/smoothllm-deploy@.service").read_text(encoding="utf-8")
+        for token in ("OOMScoreAdjust=-300", "CPUWeight=300", "IOWeight=300"):
+            self.assertIn(token, dep_unit)
+
+        # Reversible PCIe runtime PM in TuneD performance script
+        tuned_script = (REPO_ROOT / "packaging/tuned/profiles/smoothllm-performance/script.sh").read_text(encoding="utf-8")
+        self.assertIn("disable_accelerator_runtime_pm", tuned_script)
+        self.assertIn("restore_accelerator_runtime_pm", tuned_script)
+        self.assertIn("/sys/class/accel/accel[0-9]*", tuned_script)
+
+        # Acyclic boot ordering: aimee-native-smoothinfer (:8001) starts after smoothinfer + smoothllm-aimee-server
+        self.assertNotIn("aimee-native-smoothinfer.service", aimee_srv)
+        an_si_unit = (REPO_ROOT / "packaging/systemd/aimee-native-smoothinfer.service").read_text(encoding="utf-8")
+        self.assertIn("After=network-online.target smoothinfer.service smoothllm-aimee-server.service", an_si_unit)
+
+        # Nginx TLS session cache, 64m body limit, and upstream socket keepalive in both templates
+        for conf_rel in ("packaging/nginx/smoothllm-admin.conf", "docker/nginx-container.conf"):
+            conf = (REPO_ROOT / conf_rel).read_text(encoding="utf-8")
+            self.assertIn("ssl_session_cache shared:SSL:10m;", conf, conf_rel)
+            self.assertIn("client_max_body_size 64m;", conf, conf_rel)
+            self.assertIn("proxy_socket_keepalive on;", conf, conf_rel)
+
+        # Build optimizations in compile-backend.sh
+        compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
+        self.assertIn('EXTRA_C_FLAGS="-O2 -g0"', compile_sh)
+        self.assertIn('-ldflags="-s -w"', compile_sh)
+        self.assertIn("CARGO_PROFILE_RELEASE_PANIC=abort", compile_sh)
+        self.assertIn("-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON", compile_sh)
+        self.assertIn("-DSI_WITH_HIP=ON", compile_sh)
+        self.assertIn("-DSI_WITH_XDNA=ON", compile_sh)
 
 
 if __name__ == "__main__":

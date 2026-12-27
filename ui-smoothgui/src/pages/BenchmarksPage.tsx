@@ -30,7 +30,7 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
   const [overrideEngine, setOverrideEngine] = useState("");
   const [recommendation, setRecommendation] = useState<Record<string, unknown> | null>(null);
 
-  const [runEngine, setRunEngine] = useState<"radiance" | "llamacpp">("radiance");
+  const [runEngine, setRunEngine] = useState<"smoothinfer" | "radiance" | "llamacpp">("smoothinfer");
   const [runProfile, setRunProfile] = useState("short_ctx_single");
   const [runRepeats, setRunRepeats] = useState("3");
   const [runConcurrency, setRunConcurrency] = useState("1");
@@ -281,6 +281,7 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
                 onChange={(e) => setOverrideEngine(e.target.value)}
               >
                 <option value="">Automatic (measured + capability rank)</option>
+                <option value="smoothinfer">Smoothinfer (Native)</option>
                 <option value="radiance">smooth-radiance</option>
                 <option value="llamacpp">llama.cpp</option>
               </select>
@@ -316,8 +317,9 @@ export function BenchmarksPage({ mutationsEnabled = false }: { mutationsEnabled?
               <select
                 className="sg-select"
                 value={runEngine}
-                onChange={(e) => setRunEngine(e.target.value as "radiance" | "llamacpp")}
+                onChange={(e) => setRunEngine(e.target.value as "smoothinfer" | "radiance" | "llamacpp")}
               >
+                <option value="smoothinfer">Smoothinfer (Native)</option>
                 <option value="radiance">smooth-radiance</option>
                 <option value="llamacpp">llama.cpp</option>
               </select>

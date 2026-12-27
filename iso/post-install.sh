@@ -70,6 +70,15 @@ if apt-get update; then
     apt-get install -y --no-install-recommends smoothllm-backend-llamacpp || true
   fi
 
+  # First-class native heterogeneous engine: Smoothinfer (opt-out with SMOOTHLLM_INCLUDE_SMOOTHINFER=0)
+  if [[ "${SMOOTHLLM_INCLUDE_SMOOTHINFER:-1}" == "1" ]]; then
+    SI_PKGS=("smoothllm-backend-smoothinfer" "smoothllm-backend-smoothinfer-vulkan")
+    if [[ "${SMOOTHLLM_INCLUDE_ROCM:-1}" == "1" ]]; then
+      SI_PKGS+=("smoothllm-backend-smoothinfer-hip")
+    fi
+    apt-get install -y --no-install-recommends "${SI_PKGS[@]}" || true
+  fi
+
   # First-class Aimee & aimee-native appliance defaults (ADR-0007; opt-out with SMOOTHLLM_INCLUDE_AIMEE=0)
   if [[ "${SMOOTHLLM_INCLUDE_AIMEE:-1}" == "1" ]]; then
     apt-get install -y --no-install-recommends \
@@ -104,7 +113,14 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl enable smoothllm-gateway.service || true
   systemctl enable smoothllm-power-apply.service || true
   systemctl enable tuned.service || true
+  if [[ -f /usr/lib/systemd/system/smoothinfer.service && -f /etc/default/smoothinfer ]] && command -v smoothinfer >/dev/null 2>&1; then
+    systemctl enable smoothinfer.service || true
+  fi
   if [[ -f /usr/lib/systemd/system/smoothllm-aimee-server.service ]] && command -v aimee-server >/dev/null 2>&1; then
+    systemctl enable postgresql.service || true
+    if command -v smoothllm-aimee-configure >/dev/null 2>&1; then
+      smoothllm-aimee-configure --apply --no-probe || true
+    fi
     systemctl enable smoothllm-aimee-server.service || true
   fi
 fi

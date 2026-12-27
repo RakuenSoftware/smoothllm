@@ -8,6 +8,7 @@ packaging/apt/smoothllm-nvidia-cuda-pascal.sources usr/share/smoothllm/apt/optio
 packaging/apt/91-smoothllm-nvidia-pascal-pins.pref usr/share/smoothllm/apt/optional
 packaging/udev/70-smoothllm-compute.rules etc/udev/rules.d
 packaging/udev/71-smoothllm-wol.rules etc/udev/rules.d
+packaging/udev/72-smoothllm-nvme.rules etc/udev/rules.d
 scripts/setup-rocm-keyring.sh usr/share/smoothllm/scripts
 scripts/setup-smoothapt-keyring.sh usr/share/smoothllm/scripts
 scripts/setup-nvidia-drivers.sh usr/share/smoothllm/scripts

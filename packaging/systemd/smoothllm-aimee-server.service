@@ -1,8 +1,8 @@
 [Unit]
 Description=SmoothLLM Local Aimee Embedded Server (mTLS Authority :8743 & Embedded Dashboard /aimee-app)
 Documentation=https://github.com/RakuenSoftware/aimee
-After=network-online.target postgresql.service radiance.service
-Wants=network-online.target postgresql.service radiance.service
+After=network-online.target postgresql.service radiance.service smoothinfer.service smoothllm-gateway.service
+Wants=network-online.target postgresql.service smoothinfer.service radiance.service
 
 [Service]
 Type=simple
@@ -27,6 +27,8 @@ Environment=AIMEE_WEB_TRUSTED_PROXY_ADMIN_USER=admin
 Environment=AIMEE_MEMORY_PROVISION=on
 Environment=AIMEE_MEMORY_TYPED_FACTS=off
 Environment=MALLOC_ARENA_MAX=2
+Environment=GOGC=200
+Environment=GOMEMLIMIT=1GiB
 EnvironmentFile=-/etc/default/smoothllm-aimee-server
 ExecStartPre=-/usr/bin/smoothllm-aimee-configure --apply
 ExecStart=/usr/bin/aimee-embedded-entrypoint
@@ -35,7 +37,12 @@ RestartSec=5
 TimeoutStopSec=30
 LimitSTACK=67108864
 LimitMEMLOCK=infinity
+LimitNOFILE=65536
 LimitCORE=0
+TasksMax=4096
+OOMScoreAdjust=-200
+CPUWeight=150
+IOWeight=200
 PrivateTmp=yes
 RuntimeDirectory=aimee
 RuntimeDirectoryMode=0755

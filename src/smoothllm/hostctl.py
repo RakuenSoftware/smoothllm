@@ -60,10 +60,12 @@ _EXACT_ALLOWED_UNITS = frozenset(
     {
         "smoothllm-aimee-server.service",
         "radiance.service",
+        "smoothinfer.service",
         "smoothllm-radiance-ngram.service",
         "smoothllm-sleepd.service",
         "smoothllm-gateway.service",
         "aimee-native-radiance.service",
+        "aimee-native-smoothinfer.service",
     }
 )
 _TEMPLATE_UNIT_RES = (
@@ -75,7 +77,7 @@ _ALLOWED_SYSTEMCTL_ACTIONS = frozenset(
 )
 _ALLOWED_APT_PACKAGE_RE = re.compile(
     r"^(?:smooth-radiance|smoothllm-(ui|aimee-cli|aimee-server|aimee-native|"
-    r"backend-(llamacpp|radiance)(-[a-z0-9-]+)?|"
+    r"backend-(llamacpp|radiance|smoothinfer)(-[a-z0-9-]+)?|"
     r"rocm-therock(-[a-z0-9-]+)?))$"
 )
 _ALLOWED_APT_ACTIONS = frozenset({"install", "upgrade", "remove", "rollback"})

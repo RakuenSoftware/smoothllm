@@ -200,5 +200,150 @@ class TestEmbeddedAimeeAutoConfigure(unittest.TestCase):
                 th.join(timeout=2)
 
 
+
+    def test_discover_smoothinfer_sync_models_and_preserve_runtime_tuning_overrides(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from smoothllm.aimee_embedded import discover_smoothinfer, sync_embedded_models_json
+
+        class _MockSI(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/v1/models":
+                    body = json.dumps({"object": "list", "data": [{"id": "gemma4-26b-nvfp4"}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), _MockSI)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            si = discover_smoothinfer(port=port, probe_live=True)
+            self.assertIsNotNone(si)
+            assert si is not None
+            self.assertEqual(si.default_model, "gemma4-26b-nvfp4")
+            self.assertEqual(si.source, "live_smoothinfer_v1_models")
+
+            with tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp)
+                rad_ep = discover_smooth_radiance(radiance_config_path=t / "missing.yaml", probe_live=False)
+                models_json = t / "models.json"
+                changed = sync_embedded_models_json(models_json, rad_ep, smoothinfer_endpoint=si)
+                self.assertTrue(changed)
+                doc = json.loads(models_json.read_text(encoding="utf-8"))
+                prov_names = {p["name"] for p in doc["providers"]}
+                model_names = {m["name"] for m in doc["models"]}
+                self.assertIn("smooth-radiance", prov_names)
+                self.assertIn("smoothinfer", prov_names)
+                self.assertIn("smoothinfer", model_names)
+
+                # Default Go/allocator runtime tuning applied without clobbering operator overrides
+                env_file = t / "smoothllm-aimee-server"
+                env_file.write_text("GOGC=100\n", encoding="utf-8")
+                configure_embedded_aimee(
+                    aimee_home=t / "aimee",
+                    env_file=env_file,
+                    radiance_config_path=t / "missing.yaml",
+                    proxy_secret_path=t / "proxy.secret",
+                    nginx_proxy_conf_path=t / "nginx-secret.conf",
+                    probe_live=False,
+                    apply=True,
+                )
+                env_txt = env_file.read_text(encoding="utf-8")
+                self.assertIn("GOGC=100", env_txt)
+                self.assertNotIn("GOGC=200", env_txt)
+                self.assertIn("GOMEMLIMIT=1GiB", env_txt)
+                self.assertIn("MALLOC_ARENA_MAX=2", env_txt)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+
+
+    def test_embedded_postgres_tuning_socket_barrier_dual_ports_and_iso_hooks(self) -> None:
+        from unittest import mock
+        from smoothllm.aimee_embedded import (
+            RadianceEndpointInfo,
+            _wait_for_socket,
+            ensure_embedded_postgres_tuning,
+            sync_embedded_models_json,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 1. PostgreSQL drop-in atomic write + idempotency
+            pg_conf_d = t / "etc-postgresql" / "18" / "main" / "conf.d"
+            pg_conf_d.mkdir(parents=True)
+            r1 = ensure_embedded_postgres_tuning(pg_root=t / "etc-postgresql", reload_service=False)
+            self.assertTrue(r1["applied"])
+            dropin = pg_conf_d / "90-smoothllm-aimee.conf"
+            self.assertTrue(dropin.is_file())
+            txt = dropin.read_text(encoding="utf-8")
+            self.assertIn("shared_buffers = 512MB", txt)
+            self.assertIn("random_page_cost = 1.1", txt)
+            self.assertIn("jit = off", txt)
+            self.assertIn("synchronous_commit = on", txt)
+            # Second call is a no-op
+            r2 = ensure_embedded_postgres_tuning(pg_root=t / "etc-postgresql", reload_service=False)
+            self.assertFalse(r2["applied"])
+
+            # 2. _wait_for_socket handles both ready socket and early-exited process
+            sock_marker = t / "aimee.sock"
+            sock_marker.write_text("", encoding="utf-8")
+            alive_proc = mock.Mock()
+            alive_proc.poll.return_value = None
+            self.assertTrue(_wait_for_socket(sock_marker, alive_proc, timeout_s=0.2))
+
+            dead_proc = mock.Mock()
+            dead_proc.poll.return_value = 1
+            self.assertFalse(_wait_for_socket(t / "missing.sock", dead_proc, timeout_s=0.2))
+
+            # 3. Dual registration: :8001 aimee-native bridge ('smoothinfer') + :8000 direct ('smoothinfer-direct')
+            rad_ep = discover_smooth_radiance(radiance_config_path=t / "missing.yaml", probe_live=False)
+            bridge_ep = RadianceEndpointInfo(
+                host="127.0.0.1",
+                port=8001,
+                base_url="http://127.0.0.1:8001/v1",
+                default_model="gemma4-26b",
+                models=("gemma4-26b",),
+                source="live_aimee_native_smoothinfer",
+            )
+            direct_ep = RadianceEndpointInfo(
+                host="127.0.0.1",
+                port=8000,
+                base_url="http://127.0.0.1:8000/v1",
+                default_model="gemma4-26b",
+                models=("gemma4-26b",),
+                source="live_smoothinfer_v1_models",
+            )
+            models_json = t / "models.json"
+            sync_embedded_models_json(
+                models_json,
+                rad_ep,
+                smoothinfer_endpoint=bridge_ep,
+                smoothinfer_direct_endpoint=direct_ep,
+            )
+            doc = json.loads(models_json.read_text(encoding="utf-8"))
+            self.assertEqual(doc["default_agent"], "smoothinfer")
+            provs = {p["name"]: p["endpoint"] for p in doc["providers"]}
+            self.assertEqual(provs["smoothinfer"], "http://127.0.0.1:8001/v1")
+            self.assertEqual(provs["smoothinfer-direct"], "http://127.0.0.1:8000/v1")
+
+        # 4. ISO default install enables postgresql.service and pre-configures Embedded Aimee
+        for rel in ("iso/post-install.sh", "iso/hooks/configure.sh"):
+            script_txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("postgresql.service", script_txt, rel)
+            self.assertIn("smoothllm-aimee-configure --apply --no-probe", script_txt, rel)
+
+
 if __name__ == "__main__":
     unittest.main()

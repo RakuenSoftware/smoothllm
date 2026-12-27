@@ -1,4 +1,4 @@
-"""Versioned EngineAdapter registry for SmoothLLM (default: llama.cpp and smooth-radiance)."""
+"""Versioned EngineAdapter registry for SmoothLLM (llama.cpp, smooth-radiance, and Smoothinfer)."""
 
 from __future__ import annotations
 
@@ -35,17 +35,23 @@ from smoothllm.adapters.radiance import (
     plan_rad_tune_command,
     resolve_rad_tune_binary,
 )
+from smoothllm.adapters.smoothinfer import (
+    SmoothinferAdapter,
+    normalize_smoothinfer_kv_dtype,
+)
 
 
 def create_default_registry(
     *,
     llamacpp: LlamaCppAdapter | None = None,
     radiance: RadianceAdapter | None = None,
+    smoothinfer: SmoothinferAdapter | None = None,
 ) -> EngineRegistry:
-    """Create the default engine registry (llama.cpp and smooth-radiance)."""
+    """Create the default engine registry (llama.cpp, smooth-radiance, and Smoothinfer)."""
     adapters: list[EngineAdapter] = [
         llamacpp or LlamaCppAdapter(),
         radiance or RadianceAdapter(),
+        smoothinfer or SmoothinferAdapter(),
     ]
     return EngineRegistry(tuple(adapters))
 
@@ -69,6 +75,7 @@ __all__ = [
     "ModelRecord",
     "QualificationTier",
     "RadianceAdapter",
+    "SmoothinferAdapter",
     "ProgressSink",
     "RenderedLaunchSpec",
     "ResourcePlan",
@@ -80,6 +87,7 @@ __all__ = [
     "choose_llamacpp_threads",
     "create_default_registry",
     "detect_legacy_radiance_setup",
+    "normalize_smoothinfer_kv_dtype",
     "plan_rad_tune_command",
     "read_gguf_metadata",
     "resolve_rad_tune_binary",

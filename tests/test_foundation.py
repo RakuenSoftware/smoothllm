@@ -250,7 +250,7 @@ class TestHostCtl(unittest.TestCase):
 
 class TestAimeeAndInventoryBridge(unittest.TestCase):
     def test_supported_models_match_and_mtls_verification(self) -> None:
-        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 6)
+        self.assertEqual(len(SUPPORTED_AIMEE_MODELS), 8)
         qwen4 = match_aimee_native_model(
             {"architecture": "qwen4exp_fp8", "num_local_experts": 128, "has_gated_deltanet": True},
             aimee_native_installed=True,
@@ -283,6 +283,21 @@ class TestAimeeAndInventoryBridge(unittest.TestCase):
         self.assertEqual(bridge["systemd_unit"], "smoothllm-aimee-native@dep1.service")
         self.assertEqual(bridge["binds_to"], "smoothllm-deploy@dep1.service")
         self.assertTrue(bridge["stop_before_engine"])
+        self.assertIn("--radiance-url", bridge["argv"])
+        self.assertNotIn("--upstream-url", bridge["argv"])
+
+        si_bridge = build_aimee_native_bridge_spec(
+            deployment_id="dep-si",
+            engine_id="smoothinfer",
+            adapter_id="nemochonk-nano-95b",
+            upstream_port=8000,
+            policy=AimeeNativePolicy(),
+        )
+        self.assertIn("serve-smoothinfer", si_bridge["argv"])
+        self.assertIn("--smoothinfer-url", si_bridge["argv"])
+        self.assertTrue(si_bridge["three_slot_banks"])
+        self.assertIn("127.0.0.1:8001", si_bridge["argv"])
+        self.assertIn("http://127.0.0.1:8000", si_bridge["argv"])
 
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "aimee-client"

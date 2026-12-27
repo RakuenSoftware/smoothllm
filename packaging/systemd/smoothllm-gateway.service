@@ -17,6 +17,9 @@ ExecStart=/usr/bin/smoothllm-gateway --host ${SMOOTHLLM_GATEWAY_HOST} --port ${S
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65536
+OOMScoreAdjust=-200
+CPUWeight=200
+Nice=-5
 
 NoNewPrivileges=yes
 PrivateTmp=yes

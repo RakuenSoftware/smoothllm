@@ -1,0 +1,33 @@
+# SmoothKernel 7.4+ config fragment for SmoothLLM (aimee + aimee-native + Smoothinfer).
+# Pass to SmoothKernel via: KERNEL_CONFIG_FRAGMENT=/usr/share/smoothllm/kernel/smoothllm-inference.fragment
+#
+# 1. NPU compute accelerators for Smoothinfer --npu-hybrid (DMA-BUF zero-copy prefill):
+CONFIG_DRM_ACCEL=y
+CONFIG_DRM_ACCEL_AMDXDNA=m
+CONFIG_DRM_ACCEL_IVPU=m
+#
+# 2. Opt-in hugepage TLB acceleration for shmem/memfd/tmpfs (PostgreSQL shared_buffers,
+#    aims-db, Radiance/Smoothinfer shared IPC) without blanket compaction stalls:
+CONFIG_TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE=y
+CONFIG_TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE=y
+CONFIG_HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON=y
+#
+# 3. Asserted SmoothLLM GPU P2P, DMA-BUF, ROCm KFD, scheduler, I/O, and network invariants:
+CONFIG_DRM_AMDGPU=m
+CONFIG_DRM_AMDGPU_USERPTR=y
+CONFIG_HSA_AMD=y
+CONFIG_HSA_AMD_SVM=y
+CONFIG_HSA_AMD_P2P=y
+CONFIG_PCI_P2PDMA=y
+CONFIG_DMABUF_MOVE_NOTIFY=y
+CONFIG_SCHED_BORE=y
+CONFIG_PREEMPT_DYNAMIC=y
+CONFIG_HZ_1000=y
+CONFIG_RCU_NOCB_CPU=y
+CONFIG_IO_URING=y
+CONFIG_BLK_WBT_MQ=y
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_RX_BUSY_POLL=y

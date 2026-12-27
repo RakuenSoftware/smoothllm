@@ -1,6 +1,8 @@
 # SmoothLLM least-privilege compute device permissions
-# Grants access to /dev/kfd and DRM render nodes to members of the 'render' group
-# without exposing devices world-writable or requiring root for inference workloads.
+# Grants access to /dev/kfd, DRM render nodes, and NPU accelerator nodes (/dev/accel/accel*,
+# e.g. AMD XDNA amdxdna and Intel NPU ivpu for Smoothinfer --npu-hybrid) to members of the
+# 'render' group without exposing devices world-writable or requiring root.
 
 SUBSYSTEM=="kfd", KERNEL=="kfd", GROUP="render", MODE="0660"
 SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="render", MODE="0660"
+SUBSYSTEM=="accel", KERNEL=="accel*", GROUP="render", MODE="0660"

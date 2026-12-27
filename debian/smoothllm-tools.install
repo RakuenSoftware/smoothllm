@@ -9,6 +9,7 @@ bench/suites/0.2-vllm-serving.json usr/share/smoothllm/suites
 bench/suites/0.5-managed-engines.json usr/share/smoothllm/suites
 packaging/backends/llamacpp.json usr/share/smoothllm/backends
 packaging/backends/radiance.json usr/share/smoothllm/backends
+packaging/backends/smoothinfer.json usr/share/smoothllm/backends
 packaging/backends/aimee.json usr/share/smoothllm/backends
 packaging/backends/aimee-native.json usr/share/smoothllm/backends
 packaging/backends/therock.json usr/share/smoothllm/backends
@@ -20,7 +21,9 @@ packaging/systemd/smoothllm-wake-proxy.service usr/share/doc/smoothllm-tools/exa
 packaging/power/power.json etc/smoothllm
 packaging/grub/90-smoothllm.cfg etc/default/grub.d
 packaging/modprobe/90-smoothllm-amdgpu.conf etc/modprobe.d
+packaging/sysctl/98-smoothllm-inference.conf etc/sysctl.d
 packaging/sysctl/99-smoothllm-watchdog.conf etc/sysctl.d
+packaging/kernel/smoothllm-inference.fragment usr/share/smoothllm/kernel
 packaging/systemd/10-smoothllm-sync.conf etc/systemd/journald.conf.d
 packaging/systemd/90-smoothllm-power usr/lib/systemd/system-sleep
 packaging/systemd/smoothllm-admin.service usr/lib/systemd/system
@@ -28,6 +31,8 @@ packaging/systemd/smoothllm-gateway.service usr/lib/systemd/system
 packaging/systemd/smoothllm-hostctl.service usr/lib/systemd/system
 packaging/systemd/smoothllm-deploy@.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-native@.service usr/lib/systemd/system
+packaging/systemd/smoothinfer.service usr/lib/systemd/system
+packaging/systemd/aimee-native-smoothinfer.service usr/lib/systemd/system
 packaging/systemd/smoothllm-aimee-server.service usr/lib/systemd/system
 packaging/systemd/smoothllm-power-apply.service usr/lib/systemd/system
 packaging/systemd/smoothllm-radiance-ngram.service usr/lib/systemd/system

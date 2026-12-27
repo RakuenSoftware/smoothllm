@@ -9,12 +9,48 @@ set -euo pipefail
 
 STATE_FILE="/run/smoothllm-amd-dpm-state.json"
 
+PCIE_PM_STATE_DIR="/run/smoothllm-pcie-pm-state"
+
+disable_accelerator_runtime_pm() {
+    mkdir -p "$PCIE_PM_STATE_DIR"
+    local node dev_dir ctrl key prev
+    for node in /sys/class/drm/card[0-9]* /sys/class/accel/accel[0-9]*; do
+        dev_dir="$node/device"
+        ctrl="$dev_dir/power/control"
+        [ -w "$ctrl" ] || continue
+        key="$(basename "$(readlink -f "$dev_dir" 2>/dev/null || echo "$node")")"
+        if [ ! -f "$PCIE_PM_STATE_DIR/$key" ]; then
+            prev="$(cat "$ctrl" 2>/dev/null || echo auto)"
+            printf '%s\n' "$prev" > "$PCIE_PM_STATE_DIR/$key"
+        fi
+        echo on > "$ctrl" 2>/dev/null || true
+    done
+}
+
+restore_accelerator_runtime_pm() {
+    [ -d "$PCIE_PM_STATE_DIR" ] || return 0
+    local node dev_dir ctrl key prev
+    for node in /sys/class/drm/card[0-9]* /sys/class/accel/accel[0-9]*; do
+        dev_dir="$node/device"
+        ctrl="$dev_dir/power/control"
+        [ -w "$ctrl" ] || continue
+        key="$(basename "$(readlink -f "$dev_dir" 2>/dev/null || echo "$node")")"
+        if [ -f "$PCIE_PM_STATE_DIR/$key" ]; then
+            prev="$(cat "$PCIE_PM_STATE_DIR/$key" 2>/dev/null || echo auto)"
+            echo "${prev:-auto}" > "$ctrl" 2>/dev/null || true
+            rm -f "$PCIE_PM_STATE_DIR/$key"
+        fi
+    done
+}
+
 if command -v python3 >/dev/null 2>&1 && python3 -c "import smoothllm.power" >/dev/null 2>&1; then
     case "${1:-}" in
         start)
             python3 -c "from pathlib import Path; from smoothllm.power import apply_amd_dpm_policy, apply_persisted_gpu_settings; apply_amd_dpm_policy('compute_auto', state_path=Path('$STATE_FILE')); apply_persisted_gpu_settings()"
+            disable_accelerator_runtime_pm
             ;;
         stop)
+            restore_accelerator_runtime_pm
             python3 -c "from pathlib import Path; from smoothllm.power import restore_amd_dpm_state; restore_amd_dpm_state(state_path=Path('$STATE_FILE'))"
             ;;
     esac
@@ -73,8 +109,10 @@ restore_saved_state() {
 case "${1:-}" in
     start)
         save_and_apply_compute
+        disable_accelerator_runtime_pm
         ;;
     stop)
+        restore_accelerator_runtime_pm
         restore_saved_state
         ;;
 esac

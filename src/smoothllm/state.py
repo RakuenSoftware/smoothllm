@@ -302,6 +302,8 @@ class StateStore:
     def __init__(self, db_path: Path = DEFAULT_STATE_DB_PATH) -> None:
         self.db_path = Path(db_path)
         self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+        self._conn_inode: int | None = None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._apply_migrations()
 
@@ -309,22 +311,67 @@ class StateStore:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA cache_size=-16000;")
+        conn.execute("PRAGMA mmap_size=67108864;")
         return conn
+
+    def _get_conn(self) -> sqlite3.Connection:
+        cur_inode = self.db_path.stat().st_ino if self.db_path.exists() else None
+        if self._conn is not None and cur_inode == self._conn_inode:
+            return self._conn
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
+            self._conn = None
+        self._conn = self._open_conn()
+        self._conn_inode = self.db_path.stat().st_ino if self.db_path.exists() else None
+        return self._conn
+
+    def close(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return
+        with lock:
+            conn = getattr(self, "_conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+                self._conn_inode = None
+
+    def __enter__(self) -> StateStore:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            conn = self._open_conn()
+            conn = self._get_conn()
             try:
                 yield conn
                 conn.commit()
             except Exception:
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
                 raise
-            finally:
-                conn.close()
 
     def _apply_migrations(self) -> None:
         with self._lock:

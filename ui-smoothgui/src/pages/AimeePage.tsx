@@ -139,7 +139,7 @@ export function AimeePage({ mutationsEnabled }: { mutationsEnabled: boolean }): 
     <div className="sg-page">
       <PageHeader
         title="Aimee & Aimee Native"
-        status={formatPollStatus(state, "Embedded Aimee Server (/aimee-app) + aimee-native (serve-radiance, serve-llamacpp)")}
+        status={formatPollStatus(state, "Embedded Aimee Server (/aimee-app) + aimee-native (serve-smoothinfer 3-slot, serve-radiance, serve-llamacpp)")}
       />
 
       {d?.fail_closed_warning && <div className="sg-banner error">{d.fail_closed_warning}</div>}

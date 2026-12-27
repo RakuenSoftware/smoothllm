@@ -5,7 +5,7 @@ Implements ADR-0007:
 - Checkpoint metadata matching (no brittle filename-only guessing)
 - Default-on Enable Aimee Native intent resolution on supported models
 - Strict owner-only (0600, non-symlink) mTLS profile verification without reading secrets
-- Multi-engine aimee-native bridge launch specs (serve-radiance, serve-llamacpp)
+- Multi-engine aimee-native bridge launch specs (serve-radiance, serve-smoothinfer, serve-llamacpp)
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ DEFAULT_AIMEE_NATIVE_BIN = Path("/usr/bin/aimee-native")
 DEFAULT_AIMEE_EMBEDDED_INSTALLER = Path("/usr/bin/aimee-embedded-install")
 DEFAULT_AIMEE_PROFILE_DIR = Path("/var/lib/smoothllm/aimee-client")
 DEFAULT_AIMEE_SLOTS_ROOT = Path("/var/lib/smoothllm/aimee-native/slots")
+DEFAULT_INFERENCE_PORT = 8000
+DEFAULT_AIMEE_NATIVE_PORT = 8001
 DEFAULT_AIMEE_WEB_PORT = 8444
 DEFAULT_AIMEE_WEB_BASE_PATH = "/aimee-app"
 AIMEE_SERVER_UNIT = "smoothllm-aimee-server.service"
@@ -146,6 +148,34 @@ SUPPORTED_AIMEE_MODELS: tuple[SupportedAimeeModel, ...] = (
         expected_num_layers=(40, 48),
         is_moe=True,
     ),
+    SupportedAimeeModel(
+        adapter_id="muse-glimmer-1.5-30b",
+        display_name="Muse Glimmer 1.5 30B",
+        family="muse",
+        architecture_summary="MoE Attention (ATEM)",
+        is_hybrid_deltanet=False,
+        recommended_prefix_cache_mib=2048,
+        checkpoint_slots=0,
+        estimated_slot_snapshot_bytes=512 * 1024 * 1024,
+        default_qualification_tier="upstream_supported",
+        expected_hidden_sizes=(2048, 4096),
+        expected_num_layers=(32, 48),
+        is_moe=True,
+    ),
+    SupportedAimeeModel(
+        adapter_id="nemochonk-nano-95b",
+        display_name="NemoChonk Nano 95B",
+        family="nemochonk",
+        architecture_summary="Hybrid MoE Attention (Mistral Tekken v15)",
+        is_hybrid_deltanet=True,
+        recommended_prefix_cache_mib=4096,
+        checkpoint_slots=32,
+        estimated_slot_snapshot_bytes=1024 * 1024 * 1024,
+        default_qualification_tier="upstream_supported",
+        expected_hidden_sizes=(4096, 5120),
+        expected_num_layers=(40, 56),
+        is_moe=True,
+    ),
 )
 
 SUPPORTED_MODELS_BY_ID: dict[str, SupportedAimeeModel] = {
@@ -154,7 +184,8 @@ SUPPORTED_MODELS_BY_ID: dict[str, SupportedAimeeModel] = {
 
 UNSUPPORTED_MODEL_EXPLANATION = (
     "Aimee Native is currently supported for Gemma4 E2B/E4B/12B/26B, Qwen 3.8 27B, "
-    "and Qwen4 35B A3B; standard inference will run without native memory banks."
+    "Qwen4 35B A3B, Muse Glimmer 1.5 30B, and NemoChonk Nano 95B; "
+    "standard inference will run without native memory banks."
 )
 
 
@@ -321,6 +352,19 @@ def match_aimee_native_model(
             ):
                 matched = SUPPORTED_MODELS_BY_ID["qwen3-8-27b"]
 
+        # Muse Glimmer 1.5 30B (ATEM) topology matching
+        elif (
+            "muse" in arch
+            or "glimmer" in arch
+            or "muse" in family_hint
+            or "glimmer" in family_hint
+        ):
+            matched = SUPPORTED_MODELS_BY_ID["muse-glimmer-1.5-30b"]
+
+        # NemoChonk Nano 95B (Mistral Tekken v15) topology matching
+        elif "nemochonk" in arch or "nemochonk" in family_hint:
+            matched = SUPPORTED_MODELS_BY_ID["nemochonk-nano-95b"]
+
     if matched is None:
         return AimeeNativeMatch(
             supported=False,
@@ -339,6 +383,8 @@ def match_aimee_native_model(
         tier = "upstream_supported"
     elif matched.adapter_id == "qwen4-35b-a3b" and (not engine_id or engine_id == "radiance"):
         tier = "physically_qualified"
+    elif engine_id == "smoothinfer":
+        tier = "software_verified"
     else:
         tier = "package_built"
 
@@ -523,6 +569,11 @@ def inspect_aimee_status(
     }
 
 
+def default_aimee_native_port(upstream_port: int) -> int:
+    """Return canonical aimee-native listen port: 8001 for standard port 8000, else upstream_port + 100."""
+    return DEFAULT_AIMEE_NATIVE_PORT if upstream_port == DEFAULT_INFERENCE_PORT else upstream_port + 100
+
+
 def build_aimee_native_bridge_spec(
     *,
     deployment_id: str,
@@ -537,17 +588,20 @@ def build_aimee_native_bridge_spec(
     if adapter_id not in SUPPORTED_MODELS_BY_ID:
         raise ValueError(f"unsupported aimee-native adapter_id {adapter_id!r}")
 
-    listen_port = policy.listen_port if policy.listen_port is not None else upstream_port + 100
+    listen_port = policy.listen_port if policy.listen_port is not None else default_aimee_native_port(upstream_port)
     upstream_url = f"http://127.0.0.1:{upstream_port}"
 
     if engine_id == "radiance":
         subcommand = "serve-radiance"
-        engine_args = ["--upstream-url", upstream_url]
+        engine_args = ["--radiance-url", upstream_url]
+    elif engine_id == "smoothinfer":
+        subcommand = "serve-smoothinfer"
+        engine_args = ["--smoothinfer-url", upstream_url]
     elif engine_id == "llamacpp":
         subcommand = "serve-llamacpp"
         sdir = slot_save_dir or (DEFAULT_AIMEE_SLOTS_ROOT / deployment_id)
         engine_args = [
-            "--upstream-url",
+            "--llamacpp-url",
             upstream_url,
             "--slot-id",
             "0",
@@ -574,12 +628,11 @@ def build_aimee_native_bridge_spec(
     ]
     if policy.native_tools:
         argv.append("--native-tools")
-    if not policy.warm_on_cold:
-        argv.append("--no-warm-on-cold")
 
     return {
         "enabled": True,
         "adapter_id": adapter_id,
+        "three_slot_banks": engine_id == "smoothinfer",
         "systemd_unit": f"smoothllm-aimee-native@{deployment_id}.service",
         "binds_to": f"smoothllm-deploy@{deployment_id}.service",
         "after": [f"smoothllm-deploy@{deployment_id}.service"],

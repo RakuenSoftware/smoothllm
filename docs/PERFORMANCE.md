@@ -22,6 +22,25 @@ All figures below come from controlled bare-metal runs on `.252` (Threadripper 3
   - **Optane cold read-ahead (`512` / `4096` / `16384 KiB`):** All three saturate `2.53 GiB/s`.
   - **BTF and `sched_ext`:** Kept disabled in production SmoothKernel.
 
+## Integrated Aimee, aimee-native, and Smoothinfer OS/kernel tuning (2026-12-27)
+
+- **Pinned upstream stack & compiler optimization:** `aimee` (`c3686eaf4`, C `-O2 -g0` parallel LTO + stripped Go binaries `-trimpath -buildvcs=false -ldflags="-s -w"` + Release `libaimee-client.so`), `aimee-native` (`7dee0b8`, fat-LTO `panic=abort`, 8 canonical models incl. Muse Glimmer 1.5 30B & NemoChonk Nano 95B, `serve-smoothinfer` true 3-slot native banks on `:8001`), and `Smoothinfer` (`f93a75d`, `-O3 -DNDEBUG` + CMake LTO `CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, 7 universal formats, multi-ISA HIP/Vulkan/CUDA/XDNA/XPU/Intel-NPU split packages, NVFP4 KV cache, direct serving on `:8000` + zero-TCP `--unix-socket` IPC).
+- **Zero-TCP IPC, streaming & reverse-proxy hot path:**
+  - `smoothllm-gateway`: pools persistent `AF_UNIX` connections to Smoothinfer's `--unix-socket` (and serves Anthropic `/v1/messages` alongside OpenAI `/v1/*`) while preserving fail-closed routing through `aimee-native` (`:8001`) whenever enabled; supports `64 MiB` request bodies and `Transfer-Encoding: chunked` request streams with `16 KiB` streaming chunks.
+  - `smoothllm-wake`: enables `TCP_NODELAY=1` and `SO_KEEPALIVE=1` on both client and target streaming sockets to prevent Nagle-delayed SSE token flushes.
+  - `smoothllm-state` (`StateStore`): maintains a persistent inode-verified SQLite WAL connection with `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-16000`, and `mmap_size=67108864` instead of opening/closing per transaction.
+  - Both bare-metal (`packaging/nginx/smoothllm-admin.conf`) and container (`docker/nginx-container.conf`) nginx templates pool `keepalive 32` + `tcp_nodelay on` + `proxy_socket_keepalive on` to Embedded Aimee (`smoothllm_aimee_web`), enable `ssl_session_cache shared:SSL:10m` (`ssl_session_tickets off`), raise `client_max_body_size 64m`, and set `keepalive_timeout 120s` / `keepalive_requests 10000`.
+- **Embedded Aimee default-install smoothness & DB tuning:**
+  - `smoothllm-aimee-configure` installs `/etc/postgresql/*/main/conf.d/90-smoothllm-aimee.conf` (`shared_buffers=512MB`, `work_mem=16MB`, `random_page_cost=1.1`, `effective_io_concurrency=200`, `jit=off`, `synchronous_commit=on`) for fast NVMe OLTP + pgvector without relaxing crash durability.
+  - Boot-time readiness barriers wait for PostgreSQL before sealing Vault credentials (`_wait_for_local_postgres`) and wait for `aimee-server`'s local UDS socket before starting `aimee-runtime-web` (`_wait_for_socket`); `iso/post-install.sh` and `iso/hooks/configure.sh` enable `postgresql.service` and pre-run `smoothllm-aimee-configure --apply --no-probe`.
+  - Embedded `models.json` automatically registers both `smoothinfer` (`:8001` 3-slot `aimee-native` bridge when active) and `smoothinfer-direct` (`:8000`) alongside `smooth-radiance`.
+- **OS & kernel tuning for the 3-program workload:**
+  - `packaging/sysctl/98-smoothllm-inference.conf`: raises `vm.max_map_count=1048576` (multi-shard model mmaps + DMA-BUF + `aims-db`), tunes `vm.vfs_cache_pressure=50`, `vm.dirty_background_ratio=5`/`vm.dirty_ratio=15`, `net.core.somaxconn=4096`, `net.unix.max_dgram_qlen=512`, `net.ipv4.tcp_slow_start_after_idle=0`, `tcp_tw_reuse=1`, `tcp_fastopen=3`, 16 MiB socket buffers, `fs.inotify.max_user_watches=524288`, and `fs.aio-max-nr=1048576`.
+  - `packaging/tuned/profiles/smoothllm-performance/tuned.conf` & `script.sh`: adds reversible `kernel.numa_balancing=0`, `kernel.sched_autogroup_enabled=0`, `vm.compaction_proactiveness=0`, `vm.stat_interval=10`, and reversible PCIe runtime PM `power/control=on` across `/sys/class/drm/card*` and `/sys/class/accel/accel*` to avoid D3hot cold-wake spikes (all guardrails intact).
+  - `packaging/udev/70-smoothllm-compute.rules` & `72-smoothllm-nvme.rules`: grants `render` group least-privilege access to `/dev/accel/accel*` (AMD XDNA / Intel NPU for Smoothinfer `--npu-hybrid`) and sets NVMe `queue/scheduler="none"` without blanket `read_ahead_kb` overrides.
+  - Systemd service tuning: `GOGC=200` + `GOMEMLIMIT=1GiB` + `LimitNOFILE=65536` + `OOMScoreAdjust`/`CPUWeight`/`IOWeight`/`Nice=-5` across `smoothinfer`, `aimee-native-smoothinfer`, `smoothllm-aimee-server`, `smoothllm-aimee-native@`, `smoothllm-deploy@`, and `smoothllm-gateway`.
+  - SmoothKernel config fragment (`packaging/kernel/smoothllm-inference.fragment`): enables `CONFIG_DRM_ACCEL=y`, `CONFIG_DRM_ACCEL_AMDXDNA=m`, `CONFIG_DRM_ACCEL_IVPU=m`, opt-in `TRANSPARENT_HUGEPAGE_SHMEM/TMPFS_HUGE_ADVISE=y`, and `HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON=y`.
+
 ## Shared kernel scope
 
 SmoothKernel supplies BORE, dynamic preemption, `HZ=1000`, NUMA, THP, HMM, KFD, IOMMU, DMA-BUF, and PSI. Compiler and microarchitecture experiments (Clang ThinLTO, `CONFIG_X86_NATIVE_CPU=y`, Linux `7.4-rc6`) run strictly as `VARIANT=` builds before any shared kernel promotion.

@@ -25,7 +25,7 @@ usage() {
 Usage: $(basename "$0") --component <name> [--plan-only] [--version <ver>] [--work-dir <dir>] [--out-dir <dir>] [--jobs <n>] [--gpu-backends <csv>] [--therock-targets <csv>]
 
 Components:
-  llamacpp | radiance | aimee | aimee-native | therock
+  llamacpp | radiance | smoothinfer | aimee | aimee-native | therock
 
 Options:
   --component <name>       Required component matching packaging/backends/<name>.json.
@@ -177,6 +177,13 @@ stage_licenses() {
   if [[ -d "${SRC_DIR}/notices" ]]; then
     cp -a "${SRC_DIR}/notices" "${doc_dir}/notices"
   fi
+  if [[ ! -f "${doc_dir}/NOTICE" ]]; then
+    cat > "${doc_dir}/NOTICE" <<EOF
+SmoothLLM package: ${pkg_name}
+Upstream component: ${COMPONENT} (${UPSTREAM_COMMIT})
+Upstream repository: ${UPSTREAM_REPO}
+EOF
+  fi
 }
 
 case "${COMPONENT}" in
@@ -244,7 +251,7 @@ case "${COMPONENT}" in
 
   aimee-native)
     manifest_path="${SRC_DIR}/distribution/launcher/Cargo.toml"
-    cargo build --release --locked --manifest-path "${manifest_path}" --target-dir "${BUILD_DIR}"
+    CARGO_PROFILE_RELEASE_PANIC=abort cargo build --release --locked --manifest-path "${manifest_path}" --target-dir "${BUILD_DIR}"
     pkg="smoothllm-aimee-native"
     mkdir -p "${PAYLOAD_DIR}/${pkg}/usr/bin" "${PAYLOAD_DIR}/${pkg}/usr/lib/systemd/system"
     install -m 0755 "${BUILD_DIR}/release/aimee-native" "${PAYLOAD_DIR}/${pkg}/usr/bin/aimee-native"
@@ -262,16 +269,17 @@ case "${COMPONENT}" in
     mkdir -p "${AIMEE_MOD_DIR}" "${AIMEE_MEM_DIR}" "${AIMEE_THIN_DIR}"
     rm -rf "${AIMEE_MODRT_DIR}"
 
-    # 1. Build Go control-plane, module runtime, and delegate egress binaries
+    # 1. Build stripped Go control-plane, module runtime, and delegate egress binaries
     (
       cd "${SRC_DIR}/server-go"
-      CGO_ENABLED=0 go build -trimpath -o "${AIMEE_MOD_DIR}/aimee-module" ./cmd/aimee-module
-      CGO_ENABLED=0 go build -trimpath -o "${AIMEE_MOD_DIR}/aimee-module-config" github.com/RakuenSoftware/aimee-module-config/runtime
-      CGO_ENABLED=0 go build -trimpath -o "${AIMEE_MOD_DIR}/aimee-wfe" ./cmd/aimee-server
-      CGO_ENABLED=0 go build -trimpath -o "${AIMEE_MOD_DIR}/aimee-delegate-egress" ./modules/delegates/cmd/aimee-delegate-egress
+      GO_BUILD_FLAGS=(-trimpath -buildvcs=false -ldflags="-s -w")
+      CGO_ENABLED=0 go build "${GO_BUILD_FLAGS[@]}" -o "${AIMEE_MOD_DIR}/aimee-module" ./cmd/aimee-module
+      CGO_ENABLED=0 go build "${GO_BUILD_FLAGS[@]}" -o "${AIMEE_MOD_DIR}/aimee-module-config" github.com/RakuenSoftware/aimee-module-config/runtime
+      CGO_ENABLED=0 go build "${GO_BUILD_FLAGS[@]}" -o "${AIMEE_MOD_DIR}/aimee-wfe" ./cmd/aimee-server
+      CGO_ENABLED=0 go build "${GO_BUILD_FLAGS[@]}" -o "${AIMEE_MOD_DIR}/aimee-delegate-egress" ./modules/delegates/cmd/aimee-delegate-egress
     )
 
-    # 2. Build C CLI, server, forwarder, and thin-client shared library
+    # 2. Build LTO -O2 C CLI, server, forwarder, and Release thin-client shared library
     (
       cd "${SRC_DIR}"
       sh scripts/fetch-treesitter.sh
@@ -282,8 +290,8 @@ case "${COMPONENT}" in
       fi
       # shellcheck disable=SC2086
       make -C src ${memory_make} ../aimee-server ../aimee ../aimee-forwarder -j"${JOBS}" \
-        AIMEE_TREESITTER=1 GIT_VERSION="v${AIMEE_VER}"
-      cmake -S . -B "${AIMEE_THIN_DIR}" -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX=/usr
+        AIMEE_TREESITTER=1 EXTRA_C_FLAGS="-O2 -g0" GIT_VERSION="v${AIMEE_VER}"
+      cmake -S . -B "${AIMEE_THIN_DIR}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
       cmake --build "${AIMEE_THIN_DIR}" --target aimee-client -j"${JOBS}"
       python3 scripts/export_c_repositories.py --runtime-bundle "${AIMEE_MODRT_DIR}"
     )
@@ -310,7 +318,7 @@ case "${COMPONENT}" in
       PKG_CONFIG_PATH="${AIMEE_PC_DIR}" \
       CGO_CFLAGS="-I${AIMEE_PC_DIR}/include/aimee-client" \
       CGO_LDFLAGS="-L${AIMEE_PC_DIR}/lib -laimee-client -Wl,-rpath,/usr/lib/smoothllm/aimee" \
-      CGO_ENABLED=1 go build -trimpath -o "${AIMEE_MOD_DIR}/aimee-runtime-web" .
+      CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "${AIMEE_MOD_DIR}/aimee-runtime-web" .
     )
 
     # 5. Stage smoothllm-aimee-cli and smoothllm-aimee-server payloads
@@ -449,6 +457,81 @@ case "${COMPONENT}" in
         cp -a "${BUILD_DIR}/radiance_home/kernels/${soname}" \
           "${PAYLOAD_DIR}/${kpkg}/usr/lib/smoothllm/radiance/kernels/${soname}"
         stage_licenses "${kpkg}"
+      fi
+    done
+    ;;
+
+  smoothinfer)
+    SI_CMAKE_ARGS=(
+      -S "${SRC_DIR}"
+      -B "${BUILD_DIR}"
+      -G Ninja
+      -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG"
+      -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG"
+      -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
+      -DSI_BUILD_TESTS=OFF
+    )
+    if [[ ",${GPU_BACKENDS}," == *",vulkan,"* ]]; then
+      SI_CMAKE_ARGS+=(-DSI_WITH_VULKAN=ON)
+    else
+      SI_CMAKE_ARGS+=(-DSI_WITH_VULKAN=OFF)
+    fi
+    if [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && [[ -d "${THEROCK_ROOT}" || -n "$(command -v hipcc || true)" ]]; then
+      SI_HIP="${SI_HIP_TARGETS:-gfx906;gfx1100;gfx1103;gfx1151;gfx1201}"
+      SI_CMAKE_ARGS+=(-DSI_WITH_HIP=ON -DSI_HIP_TARGETS="${SI_HIP}")
+      if [[ -d "${THEROCK_ROOT}" ]]; then
+        SI_CMAKE_ARGS+=(
+          -DCMAKE_PREFIX_PATH="${THEROCK_ROOT}"
+          -DROCM_PATH="${THEROCK_ROOT}"
+          -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--disable-new-dtags -Wl,-rpath,${THEROCK_ROOT}/lib"
+        )
+        export ROCM_PATH="${THEROCK_ROOT}"
+      fi
+    else
+      SI_CMAKE_ARGS+=(-DSI_WITH_HIP=OFF)
+    fi
+    if [[ ",${GPU_BACKENDS}," == *",cuda,"* ]]; then
+      SI_CUDA="${SI_CUDA_ARCHITECTURES:-75;80;86;89;90;120a}"
+      SI_CMAKE_ARGS+=(-DSI_WITH_CUDA=ON -DSI_CUDA_ARCHITECTURES="${SI_CUDA}")
+    else
+      SI_CMAKE_ARGS+=(-DSI_WITH_CUDA=OFF)
+    fi
+    if [[ ",${GPU_BACKENDS}," == *",xdna,"* ]]; then
+      SI_CMAKE_ARGS+=(-DSI_WITH_XDNA=ON)
+    else
+      SI_CMAKE_ARGS+=(-DSI_WITH_XDNA=OFF)
+    fi
+    if [[ ",${GPU_BACKENDS}," == *",xpu,"* ]]; then
+      SI_CMAKE_ARGS+=(-DSI_WITH_XPU=ON)
+    else
+      SI_CMAKE_ARGS+=(-DSI_WITH_XPU=OFF)
+    fi
+    if [[ ",${GPU_BACKENDS}," == *",intel_npu,"* ]]; then
+      SI_CMAKE_ARGS+=(-DSI_WITH_INTEL_NPU=ON)
+    else
+      SI_CMAKE_ARGS+=(-DSI_WITH_INTEL_NPU=OFF)
+    fi
+
+    cmake "${SI_CMAKE_ARGS[@]}"
+    cmake --build "${BUILD_DIR}" -j "${JOBS}"
+
+    base_pkg="smoothllm-backend-smoothinfer"
+    mkdir -p "${PAYLOAD_DIR}/${base_pkg}/usr/bin" "${PAYLOAD_DIR}/${base_pkg}/usr/lib/smoothllm/smoothinfer/backends"
+    install -m 0755 "${BUILD_DIR}/smoothinfer" "${PAYLOAD_DIR}/${base_pkg}/usr/bin/smoothinfer"
+    stage_licenses "${base_pkg}"
+
+    for bspec in vulkan:libsi_vulkan.so hip:libsi_hip.so cuda:libsi_cuda.so xdna:libsi_xdna.so xpu:libsi_xpu.so intel-npu:libsi_intel_npu.so; do
+      slug="${bspec%%:*}"
+      soname="${bspec#*:}"
+      if [[ -f "${BUILD_DIR}/backends/${soname}" ]]; then
+        plug_pkg="smoothllm-backend-smoothinfer-${slug}"
+        mkdir -p "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/smoothinfer/backends"
+        install -m 0755 "${BUILD_DIR}/backends/${soname}"           "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/smoothinfer/backends/${soname}"
+        if [[ "${slug}" == "xdna" && -d "${BUILD_DIR}/backends/xdna_kernels" ]]; then
+          cp -a "${BUILD_DIR}/backends/xdna_kernels"             "${PAYLOAD_DIR}/${plug_pkg}/usr/lib/smoothllm/smoothinfer/backends/xdna_kernels"
+        fi
+        stage_licenses "${plug_pkg}"
       fi
     done
     ;;

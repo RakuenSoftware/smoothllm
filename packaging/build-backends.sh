@@ -93,6 +93,8 @@ expected_aimee_models = {
     "gemma4-26b",
     "qwen3-8-27b",
     "qwen4-35b-a3b",
+    "muse-glimmer-1.5-30b",
+    "nemochonk-nano-95b",
 }
 
 seen_packages: dict[str, str] = {}
@@ -130,8 +132,15 @@ for path in manifests:
     if comp == "aimee-native":
         if set(data.get("supported_models") or []) != expected_aimee_models:
             raise SystemExit(f"{path.name}: supported_models mismatch")
-        if set(data.get("supported_engines") or []) != {"radiance", "llamacpp"}:
-            raise SystemExit(f"{path.name}: supported_engines must cover radiance, llamacpp")
+        if set(data.get("supported_engines") or []) != {"radiance", "llamacpp", "smoothinfer"}:
+            raise SystemExit(f"{path.name}: supported_engines must cover radiance, llamacpp, smoothinfer")
+
+    if comp == "smoothinfer":
+        if data.get("install_prefix") != "/usr/lib/smoothllm/smoothinfer/backends":
+            raise SystemExit(f"{path.name}: smoothinfer install_prefix must be /usr/lib/smoothllm/smoothinfer/backends")
+        expected_formats = {"gguf", "safetensors", "rad", "basalt", "strata", "onnx", "pytorch"}
+        if not expected_formats.issubset(set(data.get("supported_formats") or [])):
+            raise SystemExit(f"{path.name}: smoothinfer supported_formats must cover all 7 universal formats")
 
     if comp in ("therock", "rocm-therock", "therock-gfx906", "rocm-therock-gfx906"):
         inv = data.get("isolation_invariants") or data.get("isolation_policy") or {}
@@ -195,6 +204,8 @@ for deb in debs:
         raise SystemExit(f"{deb.name}: missing SUPPORTED_MODELS.json manifest")
     if pkg_name.startswith("smoothllm-backend-radiance") and f"/usr/share/doc/{pkg_name}/NOTICE" not in contents:
         raise SystemExit(f"{deb.name}: Apache-2.0 Radiance package missing NOTICE")
+    if pkg_name.startswith("smoothllm-backend-smoothinfer") and f"/usr/share/doc/{pkg_name}/NOTICE" not in contents:
+        raise SystemExit(f"{deb.name}: Apache-2.0 Smoothinfer package missing NOTICE")
     has_payload = False
     for line in contents.splitlines():
         if not line or line.startswith("d"):

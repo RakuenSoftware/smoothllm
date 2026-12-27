@@ -167,12 +167,40 @@ export interface DeploymentRuntime {
   updated_at: string;
 }
 
+export type EngineId = "smoothinfer" | "radiance" | "llamacpp";
+
+export interface SmoothinferStatusResponse {
+  schema_version: number;
+  installed: boolean;
+  binary_path: string;
+  version: string;
+  backends_dir: string;
+  backends: string[];
+  plugins: string[];
+  xdna_kernels_present: boolean;
+  supported_formats: string[];
+  config_path: string;
+  config_exists: boolean;
+  config: Record<string, unknown>;
+  port: number;
+  unix_socket: string;
+  live: {
+    healthy: boolean;
+    endpoint: string;
+    models: string[];
+    native_banks: unknown[];
+    native_bank_count: number;
+  };
+  service: { unit: string; enabled: boolean; active: boolean; enabled_state: string; active_state: string };
+  aimee_native_service: { unit: string; enabled: boolean; active: boolean; enabled_state: string; active_state: string };
+}
+
 export interface DeploymentItem {
   id: string;
   alias: string;
   model_id: string;
   artifact_id: string | null;
-  engine: "llamacpp" | "radiance";
+  engine: EngineId;
   engine_version: string;
   config: Record<string, unknown>;
   device_pool: string[];
@@ -229,7 +257,7 @@ export interface PackageSnapshotItem {
 }
 
 export interface EngineSummary {
-  engine_id: "llamacpp" | "radiance";
+  engine_id: EngineId;
   installation: {
     installed: boolean;
     binary_path: string;
@@ -380,10 +408,30 @@ export class SmoothLLMApiClient {
   // Managed inference: engines, models, deployments, scheduling, operations, Aimee
   engines(): Promise<{
     engines: EngineSummary[];
+    smoothinfer?: SmoothinferStatusResponse;
     legacy_radiance: Record<string, unknown>;
     package_snapshots?: PackageSnapshotItem[];
   }> {
     return this.request("/api/v1/engines");
+  }
+
+  smoothinfer(probeLive = true): Promise<SmoothinferStatusResponse> {
+    return this.request(`/api/v1/smoothinfer?probe_live=${probeLive ? "1" : "0"}`);
+  }
+
+  smoothinferDevices(reprobe = false): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/smoothinfer/devices${reprobe ? "?reprobe=1" : ""}`);
+  }
+
+  smoothinferConfigure(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/smoothinfer/configure", "POST", payload);
+  }
+
+  smoothinferService(
+    action: "start" | "stop" | "restart" | "enable" | "disable",
+    dryRun = false
+  ): Promise<Record<string, unknown>> {
+    return this.request("/api/v1/smoothinfer/service", "POST", { action, dry_run: dryRun });
   }
 
   installEnginePackages(

@@ -171,13 +171,13 @@ class TestManagedInferenceAPI(unittest.TestCase):
                 code, _, raw = self._req(f"{base}/api/v1/engines", headers={"Cookie": cookie_pair})
                 self.assertEqual(code, 200)
                 eng_data = json.loads(raw)
-                self.assertEqual(len(eng_data["engines"]), 2)
+                self.assertEqual(len(eng_data["engines"]), 3)
                 self.assertTrue(eng_data["legacy_radiance"]["has_sibling_models"])
 
                 code, _, raw = self._req(f"{base}/api/v1/aimee", headers={"Cookie": cookie_pair})
                 self.assertEqual(code, 200)
                 aimee_data = json.loads(raw)
-                self.assertEqual(len(aimee_data["supported_models"]), 6)
+                self.assertEqual(len(aimee_data["supported_models"]), 8)
 
                 # Reject secret in Aimee enrollment
                 code, _, _ = self._req(

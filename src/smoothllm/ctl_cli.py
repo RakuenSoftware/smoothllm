@@ -98,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mdl.add_argument("--async", dest="run_async", action="store_true")
     p_mp = ms.add_parser("prepare", help="Prepare derived engine artifact (RAD)")
     p_mp.add_argument("model_id")
-    p_mp.add_argument("--engine", choices=("radiance", "llamacpp"), default="radiance")
+    p_mp.add_argument("--engine", choices=("smoothinfer", "radiance", "llamacpp"), default="smoothinfer")
     p_mp.add_argument("--dry-run", action="store_true")
     p_mp.add_argument("--async", dest="run_async", action="store_true")
 
@@ -144,6 +144,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_g = sub.add_parser("gateway", help="Inspect managed OpenAI gateway routes")
     gsub = p_g.add_subparsers(dest="action", required=True)
     gsub.add_parser("routes", help="List managed alias and direct loopback routes")
+
+    # smoothinfer
+    p_si = sub.add_parser("smoothinfer", help="First-class Smoothinfer heterogeneous inference control")
+    sisub = p_si.add_subparsers(dest="action", required=True)
+    sisub.add_parser("status", help="Inspect Smoothinfer binary, plugins, live models, 3-slot banks, and service state")
+    p_sid = sisub.add_parser("devices", help="Probe Smoothinfer heterogeneous GPU/NPU/CPU topology")
+    p_sid.add_argument("--reprobe", action="store_true")
+    p_sis = sisub.add_parser("service", help="Control smoothinfer.service (drains aimee-native-smoothinfer first)")
+    p_sis.add_argument("svc_action", choices=("start", "stop", "restart", "enable", "disable"))
+    p_sis.add_argument("--dry-run", action="store_true")
 
     # radiance
     p_rad = sub.add_parser("radiance", help="smooth-radiance maintenance helpers")
@@ -237,6 +247,22 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(*_api_call(base, "/api/v1/aimee", token=tok))
         if args.group == "gateway":
             return _emit(*_api_call(base, "/api/v1/gateway/routes", token=tok))
+        if args.group == "smoothinfer":
+            if args.action == "status":
+                return _emit(*_api_call(base, "/api/v1/smoothinfer", token=tok))
+            if args.action == "devices":
+                qs = "?reprobe=1" if args.reprobe else ""
+                return _emit(*_api_call(base, f"/api/v1/smoothinfer/devices{qs}", token=tok))
+            if args.action == "service":
+                return _emit(
+                    *_api_call(
+                        base,
+                        "/api/v1/smoothinfer/service",
+                        method="POST",
+                        body={"action": args.svc_action, "dry_run": bool(args.dry_run)},
+                        token=tok,
+                    )
+                )
         if args.group == "radiance":
             body_rt: dict[str, Any] = {"dry_run": bool(args.dry_run)}
             if args.arch:

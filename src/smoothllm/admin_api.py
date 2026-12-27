@@ -41,6 +41,7 @@ from smoothllm.aimee import (
     DEFAULT_AIMEE_CLI_BIN,
     DEFAULT_AIMEE_NATIVE_BIN,
     SUPPORTED_AIMEE_MODELS,
+    default_aimee_native_port,
     inspect_aimee_status,
 )
 from smoothllm.apt_check import inspect_apt_config
@@ -90,6 +91,18 @@ from smoothllm.radiance import (
     parse_radiance_yaml_all_models,
     snapshot_radiance_config,
 )
+from smoothllm.smoothinfer import (
+    AIMEE_NATIVE_SMOOTHINFER_UNIT,
+    DEFAULT_SMOOTHINFER_BACKENDS_DIR,
+    DEFAULT_SMOOTHINFER_BIN,
+    DEFAULT_SMOOTHINFER_CONFIG_PATH,
+    DEFAULT_SMOOTHINFER_ENV_PATH,
+    SMOOTHINFER_SERVICE_UNIT,
+    configure_smoothinfer,
+    control_smoothinfer_service,
+    inspect_smoothinfer,
+    probe_smoothinfer_devices,
+)
 from smoothllm.recommend import recommend_tuples
 from smoothllm.rollback import (
     DEFAULT_SNAPSHOT_DIR,
@@ -127,6 +140,10 @@ class AdminConfig:
     networkd_dir: Path = DEFAULT_NETWORKD_DIR
     radiance_config_path: Path = DEFAULT_RADIANCE_CONFIG_PATH
     radiance_binary_path: Path = DEFAULT_RADIANCE_BINARY
+    smoothinfer_config_path: Path = DEFAULT_SMOOTHINFER_CONFIG_PATH
+    smoothinfer_env_path: Path = DEFAULT_SMOOTHINFER_ENV_PATH
+    smoothinfer_binary_path: Path = DEFAULT_SMOOTHINFER_BIN
+    smoothinfer_backends_dir: Path = DEFAULT_SMOOTHINFER_BACKENDS_DIR
     system_root: Path = Path("/")
     state_db_path: Path | None = None
     models_root: Path = DEFAULT_MODELS_ROOT
@@ -625,6 +642,31 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/v1/smoothinfer":
+            probe_live = (query.get("probe_live", ["1"])[0] != "0")
+            self._send_json(
+                HTTPStatus.OK,
+                inspect_smoothinfer(
+                    config_path=self.server.config.smoothinfer_config_path,
+                    binary_path=self.server.config.smoothinfer_binary_path,
+                    backends_dir=self.server.config.smoothinfer_backends_dir,
+                    probe_live=probe_live,
+                ),
+            )
+            return
+
+        if path == "/api/v1/smoothinfer/devices":
+            reprobe = (query.get("reprobe", ["0"])[0] == "1")
+            self._send_json(
+                HTTPStatus.OK,
+                probe_smoothinfer_devices(
+                    binary_path=self.server.config.smoothinfer_binary_path,
+                    backends_dir=self.server.config.smoothinfer_backends_dir,
+                    reprobe=reprobe,
+                ),
+            )
+            return
+
         if path == "/api/v1/power":
             pstatus = probe_power_status(root=self.server.config.system_root)
             report = collect_sleep_eligibility_report(root=self.server.config.system_root)
@@ -788,6 +830,12 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "engines": engines_out,
+                    "smoothinfer": inspect_smoothinfer(
+                        config_path=self.server.config.smoothinfer_config_path,
+                        binary_path=self.server.config.smoothinfer_binary_path,
+                        backends_dir=self.server.config.smoothinfer_backends_dir,
+                        probe_live=False,
+                    ),
                     "legacy_radiance": legacy_rad,
                     "package_snapshots": self.server.store.list_package_snapshots(limit=25),
                 },
@@ -1181,10 +1229,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             routes = []
             for d in self.server.store.list_deployments():
                 cfg = d.get("config") or {}
-                port = int(cfg.get("listen_port") or 8081)
+                port = int(cfg.get("listen_port") or 8000)
                 an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
                 an_enabled = bool(an_cfg.get("enabled"))
-                an_port = int(an_cfg.get("listen_port") or (port + 100))
+                an_port = int(an_cfg.get("listen_port") or default_aimee_native_port(port))
                 routes.append(
                     {
                         "deployment_id": d["id"],
@@ -1378,10 +1426,10 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"deployment '{dep_id}' not found"})
                 return
             cfg = dep.get("config") or {}
-            port = int(cfg.get("listen_port") or 8081)
+            port = int(cfg.get("listen_port") or 8000)
             an_cfg = cfg.get("aimee_native") if isinstance(cfg.get("aimee_native"), dict) else {}
             an_enabled = bool(an_cfg.get("enabled"))
-            an_port = int(an_cfg.get("listen_port") or (port + 100))
+            an_port = int(an_cfg.get("listen_port") or default_aimee_native_port(port))
             use_direct = bool(body.get("use_direct", False))
             target_port = port if (use_direct or not an_enabled) else an_port
             url = f"http://127.0.0.1:{target_port}/v1/chat/completions"
@@ -1865,6 +1913,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 if bool(body.get("dry_run", False)):
                     self._send_json(HTTPStatus.OK, {"dry_run": True, **preview})
                     return
+                eff_cfg = (preview["launch_spec"].get("effective_config") or {})
                 saved_cfg = {
                     "max_tokens_per_seq": intent.max_tokens_per_seq,
                     "max_num_seqs": intent.max_num_seqs,
@@ -1874,6 +1923,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                     "quantization": intent.quantization,
                     "aimee_native": preview["resource_plan"]["aimee_native_policy"],
                     "extra_options": intent.extra_options,
+                    **({"unix_socket": eff_cfg["unix_socket"]} if eff_cfg.get("unix_socket") else {}),
+                    **({"replica_group": eff_cfg["replica_group"]} if eff_cfg.get("replica_group") else {}),
                     **({"mutex_group": mutex_group} if mutex_group else {}),
                 }
                 dep = self.server.store.save_deployment(
@@ -2964,6 +3015,77 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, result)
             return
 
+        if path == "/api/v1/smoothinfer/configure":
+            dry_run = bool(body.get("dry_run", False))
+            restart = bool(body.get("restart", True))
+            cfg_payload = {
+                k: v for k, v in body.items() if k not in ("dry_run", "restart")
+            }
+            try:
+                result = configure_smoothinfer(
+                    cfg_payload,
+                    restart=restart,
+                    dry_run=dry_run,
+                    config_path=self.server.config.smoothinfer_config_path,
+                    env_path=self.server.config.smoothinfer_env_path,
+                    binary_path=self.server.config.smoothinfer_binary_path,
+                    backends_dir=self.server.config.smoothinfer_backends_dir,
+                    therock_root=self.server.config.therock_root,
+                    aimee_native_bin=self.server.config.aimee_native_bin,
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except (RuntimeError, OSError) as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action="smoothinfer.configure",
+                target_id=str(self.server.config.smoothinfer_config_path),
+                dry_run=dry_run,
+            )
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/api/v1/smoothinfer/service":
+            action = body.get("action")
+            dry_run = bool(body.get("dry_run", False))
+            if not isinstance(action, str) or not action:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "field 'action' is required"})
+                return
+            try:
+                if not dry_run and self.server.hostctl.is_available():
+                    if action not in ("start", "stop", "restart"):
+                        raise ValueError("field 'action' must be one of: start, stop, restart")
+                    if action in ("stop", "restart"):
+                        self.server.hostctl.call(
+                            {"action": "systemctl", "subaction": "stop", "unit": AIMEE_NATIVE_SMOOTHINFER_UNIT}
+                        )
+                    result = self.server.hostctl.call(
+                        {"action": "systemctl", "subaction": action, "unit": SMOOTHINFER_SERVICE_UNIT}
+                    )
+                    if not result.get("ok"):
+                        raise RuntimeError(str(result.get("stderr") or result.get("error") or "smoothinfer service failed"))
+                else:
+                    result = control_smoothinfer_service(action=action, dry_run=dry_run)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+            self.server.store.record_audit_event(
+                actor=principal.actor,
+                source="api",
+                action=f"smoothinfer.service.{action}",
+                target_id=SMOOTHINFER_SERVICE_UNIT,
+                dry_run=dry_run,
+            )
+            self._send_json(HTTPStatus.OK, result)
+            return
+
         # /api/v1/profiles/select
         profile_name = body.get("profile")
         dry_run = bool(body.get("dry_run", False))
@@ -3047,6 +3169,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if not preview["launch_spec"]["valid"]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid deployment config", **preview})
                 return
+            eff_cfg = (preview["launch_spec"].get("effective_config") or {})
             saved_cfg = {
                 "max_tokens_per_seq": intent.max_tokens_per_seq,
                 "max_num_seqs": intent.max_num_seqs,
@@ -3056,6 +3179,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 "quantization": intent.quantization,
                 "aimee_native": preview["resource_plan"]["aimee_native_policy"],
                 "extra_options": intent.extra_options,
+                **({"unix_socket": eff_cfg["unix_socket"]} if eff_cfg.get("unix_socket") else {}),
+                **({"replica_group": eff_cfg["replica_group"]} if eff_cfg.get("replica_group") else {}),
                 **({"mutex_group": mutex_group} if mutex_group else {}),
             }
             dep = self.server.store.save_deployment(
@@ -3172,6 +3297,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             "/api/v1/network/configure",
             "/api/v1/radiance/configure",
             "/api/v1/radiance/service",
+            "/api/v1/smoothinfer/configure",
+            "/api/v1/smoothinfer/service",
             "/api/v1/auth/password",
             "/api/v1/auth/tokens",
             "/api/v1/models/import",

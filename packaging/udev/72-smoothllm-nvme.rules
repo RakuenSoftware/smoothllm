@@ -1,0 +1,5 @@
+# SmoothLLM direct blk-mq NVMe scheduling (zero elevator overhead).
+# Minimizes I/O submission latency for Smoothinfer 3-tier NVMe MoE paging, cold model
+# shard loads, PostgreSQL WAL, and aims-db without overriding per-device read_ahead_kb.
+
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none"

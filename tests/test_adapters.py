@@ -249,7 +249,7 @@ class TestEngineAdapters(unittest.TestCase):
 
     def test_registry_has_default_llamacpp_and_radiance_engines(self) -> None:
         reg = create_default_registry()
-        self.assertEqual({a.engine_id for a in reg.all()}, {"llamacpp", "radiance"})
+        self.assertEqual({a.engine_id for a in reg.all()}, {"llamacpp", "radiance", "smoothinfer"})
 
     def test_adapters_prepare_artifact_probe_runtime_and_reject_dropped_options(self) -> None:
         class _HealthHandler(BaseHTTPRequestHandler):
@@ -559,6 +559,142 @@ class TestEngineAdapters(unittest.TestCase):
             self.assertTrue(rt_plan["output_db"].endswith("gfx1100.db"))
             self.assertEqual(rt_plan["env"].get("ROCM_PATH"), str(host.therock_root))
             self.assertNotIn("HSA_OVERRIDE_GFX_VERSION", rt_plan["env"])
+
+
+
+    def test_smoothinfer_adapter_7_formats_hetero_npu_uds_and_3slot_bridge(self) -> None:
+        from smoothllm.adapters.smoothinfer import SmoothinferAdapter
+        from smoothllm.hostctl import validate_apt_package, validate_unit_name
+        from smoothllm.models import _detect_format_and_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            si_bin = t / "bin/smoothinfer"
+            si_bin.parent.mkdir(parents=True)
+            si_bin.write_text("#!/bin/sh\necho Smoothinfer 0.1.0\n", encoding="utf-8")
+            si_bin.chmod(0o755)
+            backends_dir = t / "backends"
+            backends_dir.mkdir(parents=True)
+            for so in ("libsi_hip.so", "libsi_vulkan.so", "libsi_xdna.so"):
+                (backends_dir / so).write_bytes(b"\x7fELF" + b"\x00" * 16)
+            (backends_dir / "xdna_kernels/npu1").mkdir(parents=True)
+            therock = t / "therock"
+            therock.mkdir()
+
+            host = HostInventory(
+                devices=(
+                    HostDevice("0000:c3:00.0", "amd", "gfx1100", "RX 7900 XTX", 24 * 1024**3, 23 * 1024**3),
+                    HostDevice("0000:c4:00.0", "amd", "gfx906", "MI50", 32 * 1024**3, 31 * 1024**3),
+                ),
+                total_ram_bytes=256 * 1024**3,
+                available_ram_bytes=200 * 1024**3,
+                therock_root=therock,
+                aimee_native_installed=True,
+                aimee_native_binary=Path("/usr/bin/aimee-native"),
+            )
+            adapter = SmoothinferAdapter(
+                binary_path=si_bin,
+                backends_dir=backends_dir,
+                run_dir=t / "run",
+            )
+            install = adapter.probe_installation(host)
+            self.assertTrue(install.installed)
+            self.assertIn("hip", install.backends)
+            self.assertIn("vulkan", install.backends)
+            self.assertIn("xdna", install.backends)
+            self.assertTrue(install.details["xdna_kernels_present"])
+
+            caps = adapter.describe_capabilities(install, host)
+            self.assertEqual(caps.aimee_native_subcommand, "serve-smoothinfer")
+            feats = {e.feature for e in caps.entries}
+            self.assertIn("hip_graph_2stream_overlap", feats)
+            self.assertIn("xdna_npu_hybrid_dmabuf", feats)
+            self.assertIn("hetero_tp_pp_auto_parallel", feats)
+            self.assertIn("aimee_native_3slot", feats)
+
+            # Universal 7-format zero-conversion model support + ModelLibrary format detection
+            for fmt, ext in (
+                ("gguf", ".gguf"),
+                ("safetensors", ".safetensors"),
+                ("rad", ".rad"),
+                ("basalt", ".basalt"),
+                ("strata", ".strata"),
+                ("onnx", ".onnx"),
+                ("pytorch", ".pt"),
+            ):
+                fpath = t / f"sample{ext}"
+                fpath.write_bytes(b"placeholder")
+                detected_fmt, _, _ = _detect_format_and_files(fpath)
+                self.assertEqual(detected_fmt, fmt)
+                mdl = ModelRecord(
+                    id=f"mdl-{fmt}",
+                    name=f"Model {fmt}",
+                    architecture="qwen4exp",
+                    local_path=str(fpath),
+                    size_bytes=18 * 1024**3,
+                    format=fmt,
+                    metadata={"num_hidden_layers": 40, "num_key_value_heads": 8, "head_dim": 128, "num_local_experts": 128, "has_gated_deltanet": True},
+                )
+                compat = adapter.inspect_model(mdl, install, host)
+                self.assertTrue(compat.compatible, fmt)
+                self.assertFalse(compat.requires_conversion, fmt)
+
+            # Mixed-ISA AMD + NVFP4 KV + NPU hybrid + UDS + auto MTP + true 3-slot serve-smoothinfer bridge
+            qwen4 = ModelRecord(
+                id="mdl-qwen4",
+                name="Qwen4 35B A3B",
+                architecture="qwen4exp",
+                local_path=str(t / "qwen4.gguf"),
+                size_bytes=20 * 1024**3,
+                format="gguf",
+                metadata={"num_hidden_layers": 40, "num_key_value_heads": 8, "head_dim": 128, "num_local_experts": 128, "has_gated_deltanet": True},
+            )
+            intent = DeploymentIntent(
+                deployment_id="dep-si-1",
+                alias="qwen4-si",
+                engine_id="smoothinfer",
+                model_id=qwen4.id,
+                device_pool=("0000:c3:00.0", "0000:c4:00.0"),
+                max_tokens_per_seq=32768,
+                max_num_seqs=1,
+                kv_cache_dtype="nvfp4",
+                listen_port=8000,
+                extra_options={"npu_hybrid": True},
+            )
+            plan = adapter.estimate_resources(intent, qwen4, host)
+            spec = adapter.validate_and_render(intent, qwen4, plan, install, host)
+            self.assertTrue(spec.valid, spec.issues)
+            self.assertIn("--devices-use", spec.argv)
+            self.assertIn("hip:0,hip:1", spec.argv)
+            self.assertIn("--auto-parallel", spec.argv)
+            self.assertIn("--kv-dtype", spec.argv)
+            self.assertIn("nvfp4", spec.argv)
+            self.assertIn("--unix-socket", spec.argv)
+            self.assertIn(str(t / "run/smoothinfer-dep-si-1.sock"), spec.argv)
+            self.assertIn("--npu-hybrid", spec.argv)
+            self.assertIn("--mtp", spec.argv)
+            self.assertIn("3", spec.argv)
+            self.assertEqual(spec.env.get("ROCM_PATH"), str(therock))
+            self.assertEqual(spec.env.get("MALLOC_ARENA_MAX"), "2")
+            self.assertEqual(spec.env.get("OMP_PROC_BIND"), "spread")
+            self.assertNotIn("HSA_OVERRIDE_GFX_VERSION", spec.env)
+
+            bridge = spec.aimee_native_bridge
+            self.assertIsNotNone(bridge)
+            assert bridge is not None
+            self.assertTrue(bridge["three_slot_banks"])
+            self.assertIn("serve-smoothinfer", bridge["argv"])
+            self.assertIn("--smoothinfer-url", bridge["argv"])
+            self.assertIn("http://127.0.0.1:8000", bridge["argv"])
+            self.assertIn("127.0.0.1:8001", bridge["argv"])
+            self.assertNotIn("--upstream-url", bridge["argv"])
+
+            # hostctl allowlists Smoothinfer packages and units
+            self.assertEqual(validate_apt_package("smoothllm-backend-smoothinfer"), "smoothllm-backend-smoothinfer")
+            self.assertEqual(validate_apt_package("smoothllm-backend-smoothinfer-hip"), "smoothllm-backend-smoothinfer-hip")
+            self.assertEqual(validate_apt_package("smoothllm-backend-smoothinfer-xdna"), "smoothllm-backend-smoothinfer-xdna")
+            self.assertEqual(validate_unit_name("smoothinfer.service"), "smoothinfer.service")
+            self.assertEqual(validate_unit_name("aimee-native-smoothinfer.service"), "aimee-native-smoothinfer.service")
 
 
 if __name__ == "__main__":

@@ -245,10 +245,10 @@ class PowerConfig:
     max_gpu_busy_percent: int = 5
     max_vram_used_ratio: float = 0.15
     ignore_vram_residency: bool = False
-    watched_tcp_ports: list[int] = field(default_factory=lambda: [22, 8000, 8080, 11434])
+    watched_tcp_ports: list[int] = field(default_factory=lambda: [22, 8000, 8001, 8080, 11434])
     require_wol_armed: bool = True
     sleep_command: list[str] = field(default_factory=lambda: ["systemctl", "suspend"])
-    stop_services_before_sleep: list[str] = field(default_factory=lambda: ["radiance.service"])
+    stop_services_before_sleep: list[str] = field(default_factory=lambda: ["aimee-native-smoothinfer.service", "smoothinfer.service", "radiance.service"])
     pre_sleep_settle_s: float = 3.0
     post_resume_settle_s: float = 1.0
     drain_timeout_s: float = 15.0

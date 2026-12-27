@@ -2,11 +2,11 @@
   "schema_version": 1,
   "component": "aimee-native",
   "upstream_repo": "https://github.com/RakuenSoftware/aimee-native",
-  "upstream_tag": "2c1a75619d70c382d042a7589ae11a901b6cb8ec",
-  "upstream_commit": "2c1a75619d70c382d042a7589ae11a901b6cb8ec",
+  "upstream_tag": "v0.3.4-7dee0b8",
+  "upstream_commit": "7dee0b8c0fa289369ef19004f53fc099bf5ef54a",
   "license": "AGPL-3.0-only",
   "agpl_isolated_packages": true,
-  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee-native/tree/2c1a75619d70c382d042a7589ae11a901b6cb8ec",
+  "corresponding_source_url": "https://github.com/RakuenSoftware/aimee-native/tree/7dee0b8c0fa289369ef19004f53fc099bf5ef54a",
   "license_files": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
   "architecture": "amd64",
   "build_system": "cargo",
@@ -14,21 +14,28 @@
     "rust": "1.98.1"
   },
   "cargo_manifest_path": "distribution/launcher/Cargo.toml",
-  "supported_engines": ["radiance", "llamacpp"],
+  "optimization_flags": {
+    "cargo_profile_release_lto": "fat",
+    "cargo_profile_release_codegen_units": 1,
+    "cargo_profile_release_panic": "abort"
+  },
+  "supported_engines": ["radiance", "llamacpp", "smoothinfer"],
   "supported_models": [
     "gemma4-e2b",
     "gemma4-e4b",
     "gemma4-12b",
     "gemma4-26b",
     "qwen3-8-27b",
-    "qwen4-35b-a3b"
+    "qwen4-35b-a3b",
+    "muse-glimmer-1.5-30b",
+    "nemochonk-nano-95b"
   ],
   "packages": [
     {
       "name": "smoothllm-aimee-native",
       "role": "launcher",
       "license": "AGPL-3.0-only",
-      "description": "Pinned Rust aimee-native multi-engine launcher (serve-radiance, serve-llamacpp) with systemd template and SUPPORTED_MODELS manifest",
+      "description": "Pinned Rust aimee-native multi-engine launcher (serve-radiance, serve-smoothinfer 3-slot native banks, serve-llamacpp) with systemd template and 8-model SUPPORTED_MODELS manifest",
       "depends": ["libc6", "libssl3t64"],
       "binaries": ["/usr/bin/aimee-native"],
       "systemd_units": ["smoothllm-aimee-native@.service"],
