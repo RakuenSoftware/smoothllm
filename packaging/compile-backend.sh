@@ -259,7 +259,9 @@ case "${COMPONENT}" in
     ;;
 
   aimee)
-    AIMEE_VER="$(cat "${SRC_DIR}/src/core/VERSION" 2>/dev/null || echo "${VERSION}")"
+    UPSTREAM_TAG="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["upstream_tag"])' "${PLAN_JSON}")"
+    AIMEE_VER="${UPSTREAM_TAG#v}"
+    [[ -n "${AIMEE_VER}" ]] || AIMEE_VER="$(cat "${SRC_DIR}/src/core/VERSION" 2>/dev/null || echo "${VERSION}")"
     AIMEE_MOD_DIR="${BUILD_DIR}/go-bins"
     AIMEE_MEM_DIR="${BUILD_DIR}/memory-bundle"
     AIMEE_THIN_DIR="${BUILD_DIR}/thinclient-build"
@@ -299,9 +301,46 @@ case "${COMPONENT}" in
         cp -a "src/modules/process-contracts.json" "${AIMEE_MEM_IMG_DIR}/source/src/modules/"
         cp -a "tests/baselines/modules/canonical-inventory.yaml" "${AIMEE_MEM_IMG_DIR}/source/tests/baselines/modules/"
       fi
+      # Preserve upstream -Os -flto (matching Dockerfile.server) so GCC LTO never inlines
+      # prepare.py's required SOURCE_CUSTODY_SYMBOLS out of aimee-embedded.
       # shellcheck disable=SC2086
       make -C src ${memory_make} ../aimee-embedded ../aimee ../aimee-forwarder -j"${JOBS}" \
-        AIMEE_TREESITTER=1 EXTRA_C_FLAGS="-O2 -g0" GIT_VERSION="v${AIMEE_VER}"
+        AIMEE_TREESITTER=1 GIT_VERSION="v${AIMEE_VER}"
+      # Build-time gate: verify every custody and recall-activation symbol required by aims-memory prepare.py.
+      if [[ -x "${SRC_DIR}/aimee-embedded" && -d "${AIMEE_MEM_IMG_DIR}" ]]; then
+        python3 - "${SRC_DIR}/aimee-embedded" <<'PYEOF'
+import subprocess, sys
+bin_path = sys.argv[1]
+syms = {
+    parts[-1]
+    for line in subprocess.check_output(["nm", bin_path], text=True).splitlines()
+    if len(parts := line.split()) >= 2
+}
+required = {
+    "aimee_source_custody_contract_v1",
+    "aimee_source_completion_contract_v1",
+    "server_native_history_tool_sources_preserved",
+    "server_native_history_accept_message_tool_sources",
+    "server_native_history_verify_message_tool_sources",
+    "aimee_ir_session_emit_tool_result_with_source",
+    "db1_session_tool_source_append",
+    "db1_session_tool_source_history_save",
+    "aimee_tool_source_visible_valid",
+    "agent_tool_source_scope_begin",
+    "agent_tool_source_scope_finish",
+    "aimee_module_tool_source_verify",
+    "aimee_module_history_tool_source_accept",
+    "aimee_module_tool_source_mode",
+    "aimee_module_commands_dispatch_declared_raw_context_timeout",
+    "aims_recall_activation_v1",
+    "aimee_memory_opaque_fields_contract_v1",
+}
+missing = sorted(required - syms)
+if missing:
+    raise SystemExit(f"aimee-embedded missing prepare.py contract symbols: {missing}")
+print(f"OK: verified all {len(required)} aims-memory custody/recall symbols in {bin_path}")
+PYEOF
+      fi
       cmake -S . -B "${AIMEE_THIN_DIR}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
       cmake --build "${AIMEE_THIN_DIR}" --target aimee-client -j"${JOBS}"
       python3 scripts/export_c_repositories.py --runtime-bundle "${AIMEE_MODRT_DIR}"

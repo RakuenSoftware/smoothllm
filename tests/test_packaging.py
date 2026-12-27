@@ -445,7 +445,8 @@ class TestPackaging(unittest.TestCase):
 
         # Build optimizations in compile-backend.sh
         compile_sh = (REPO_ROOT / "packaging/compile-backend.sh").read_text(encoding="utf-8")
-        self.assertIn('EXTRA_C_FLAGS="-O2 -g0"', compile_sh)
+        self.assertNotIn('EXTRA_C_FLAGS="-O2 -g0"', compile_sh)
+        self.assertIn("server_native_history_accept_message_tool_sources", compile_sh)
         self.assertIn('-ldflags="-s -w"', compile_sh)
         self.assertIn("CARGO_PROFILE_RELEASE_PANIC=abort", compile_sh)
         self.assertIn("-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON", compile_sh)
