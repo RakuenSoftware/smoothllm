@@ -46,6 +46,9 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      aimee_version: ${{ steps.meta.outputs.aimee_version }}
+      aimee_native_version: ${{ steps.meta.outputs.aimee_native_version }}
+      smoothinfer_version: ${{ steps.meta.outputs.smoothinfer_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,6 +63,20 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          python3 - "${version}" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          rel_ver = sys.argv[1]
+          for key, mf in (
+              ("aimee_version", "packaging/backends/aimee.json"),
+              ("aimee_native_version", "packaging/backends/aimee-native.json"),
+              ("smoothinfer_version", "packaging/backends/smoothinfer.json"),
+          ):
+              tag_str = json.loads(Path(mf).read_text())["upstream_tag"]
+              m = re.search(r"(\d+\.\d+\.\d+)", tag_str)
+              base = m.group(1) if m else "0.1.0"
+              print(f"{key}={base}+smoothllm{rel_ver}")
+          PY
 
       - name: Validate backend packaging manifests
         run: ./packaging/build-backends.sh --validate-only
@@ -189,7 +206,7 @@ jobs:
           export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"
           ./packaging/compile-backend.sh \
             --component aimee \
-            --version "${{ needs.build.outputs.version }}" \
+            --version "${{ needs.build.outputs.aimee_version }}" \
             --out-dir packaging/out/backends
           ls -lh packaging/out/backends/*.deb
 
@@ -223,7 +240,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           ./packaging/compile-backend.sh \
             --component aimee-native \
-            --version "${{ needs.build.outputs.version }}" \
+            --version "${{ needs.build.outputs.aimee_native_version }}" \
             --out-dir packaging/out/backends
           ls -lh packaging/out/backends/*.deb
 
@@ -296,7 +313,7 @@ jobs:
           echo "Building Smoothinfer with backends: ${si_backends}"
           ./packaging/compile-backend.sh \
             --component smoothinfer \
-            --version "${{ needs.build.outputs.version }}" \
+            --version "${{ needs.build.outputs.smoothinfer_version }}" \
             --gpu-backends "${si_backends}" \
             --out-dir packaging/out/backends
           ls -lh packaging/out/backends/*.deb
