@@ -16,7 +16,8 @@
   "optimization_flags": {
     "c_extra_flags": "-O2 -g0",
     "cmake_build_type": "Release",
-    "go_ldflags": "-s -w"
+    "go_ldflags": "-s -w",
+    "c_flags": "-Os -flto (upstream default preserving aims-memory custody symbols)"
   },
   "packages": [
     {
