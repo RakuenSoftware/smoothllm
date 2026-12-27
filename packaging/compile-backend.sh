@@ -569,7 +569,7 @@ PYEOF
       fi
     done
     if [[ ",${GPU_BACKENDS}," == *",hip,"* ]] && [[ -n "${SI_ROCM_DIR}" || -n "$(command -v hipcc || true)" ]]; then
-      SI_HIP="${SI_HIP_TARGETS:-gfx906;gfx1100;gfx1103;gfx1151;gfx1201}"
+      SI_HIP="${SI_HIP_TARGETS:-gfx906;gfx1100;gfx1103;gfx1151}"
       SI_CMAKE_ARGS+=(-DSI_WITH_HIP=ON -DSI_HIP_TARGETS="${SI_HIP}")
       if [[ -n "${SI_ROCM_DIR}" ]]; then
         export ROCM_PATH="${SI_ROCM_DIR}"
